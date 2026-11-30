@@ -9,7 +9,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { sendEmail } from '../utils/notifications.js';
 import AppError from '../utils/AppError.js';
 import { visibleEmail } from '../utils/portalAccount.js';
-import { canAssignRole, canManageMember } from '../config/permissions.js';
+import { PERMISSIONS, canAssignRole, canManageMember, hasPermission } from '../config/permissions.js';
 
 /**
  * Get all users (memberships) within the current tenant.
@@ -288,6 +288,11 @@ export const updateUser = async (req, res, next) => {
 
     if (role && role !== membership.role && role === 'cliente') {
       return next(new AppError('Los compradores se crean desde Clientes, no desde Usuarios', 400));
+    }
+
+    // Changing someone's role is its own permission: editing a member is not enough
+    if (role && role !== membership.role && !hasPermission(req.user.role, PERMISSIONS.EQUIPO_ROLES)) {
+      return next(new AppError('Tu rol no puede cambiar el rol de otras personas', 403));
     }
 
     if (role && role !== membership.role && !canAssignRole(req.user.role, role)) {

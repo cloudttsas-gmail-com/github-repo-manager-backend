@@ -36,7 +36,7 @@ router.get('/sellers', (req, res, next) => (
 router.post('/create', checkPermission(PERMISSIONS.EQUIPO_MANAGE), createUser);
 router.put('/update/:id', checkPermission(PERMISSIONS.EQUIPO_MANAGE), updateUser);
 router.put('/change-password/:id', checkPermission(PERMISSIONS.EQUIPO_MANAGE), changeUserPassword);
-router.delete('/delete/:id', checkPermission(PERMISSIONS.EQUIPO_MANAGE), deleteUser);
+router.delete('/delete/:id', checkPermission(PERMISSIONS.EQUIPO_DELETE), deleteUser);
 
 // Profile routes (any authenticated user can update their own profile)
 router.put('/profile', updateProfile);
