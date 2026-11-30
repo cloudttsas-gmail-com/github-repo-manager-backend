@@ -548,7 +548,7 @@ router.put('/:id/contact-consent', companyMiddleware, checkPermission(PERMISSION
 });
 
 // DELETE /clients/:id
-router.delete('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_EXPORT), async (req, res) => {
+router.delete('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_DELETE), async (req, res) => {
   try {
     const { tenantId, companyId } = req.user;
     const { id } = req.params;

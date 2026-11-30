@@ -213,6 +213,7 @@ describe('Payment plan rules (API)', () => {
   let b;
   let gerenteToken;
   let jefeToken;
+  let auxContableToken;
   let client;
   let lotCounter = 0;
 
@@ -233,6 +234,7 @@ describe('Payment plan rules (API)', () => {
     b = await registerTenant('b');
     gerenteToken = await createMemberToken(a, 'gerente');
     jefeToken = await createMemberToken(a, 'jefe_cartera');
+    auxContableToken = await createMemberToken(a, 'auxiliar_contable');
     client = await Client.create({ tenantId: a.tenantId, companyId: a.companyId, name: 'Plan Buyer', idNumber: `PL${stamp}`, phone: '3000000000' });
   });
 
@@ -260,7 +262,7 @@ describe('Payment plan rules (API)', () => {
         allowEarlyStart: false, initialQuotaMode: 'free', allowInitialModeOverride: false, maxOrdinaryQuotas: null,
       });
 
-      const denied = await request(app).put(`/api/payment-plan/policy?companyId=${a.companyId}`).set(auth(gerenteToken)).send({ allowEarlyStart: true });
+      const denied = await request(app).put(`/api/payment-plan/policy?companyId=${a.companyId}`).set(auth(jefeToken)).send({ allowEarlyStart: true });
       expect(denied.statusCode).toBe(403);
 
       const invalid = await request(app).put(`/api/payment-plan/policy?companyId=${a.companyId}`).set(auth(a.token)).send({ allowedPaymentDays: [0, 40] });
@@ -384,7 +386,7 @@ describe('Payment plan rules (API)', () => {
     });
 
     it('only authorized roles register it, and the reason is mandatory', async () => {
-      expect((await extension(jefeToken)).statusCode).toBe(403);
+      expect((await extension(auxContableToken)).statusCode).toBe(403);
       expect((await extension(gerenteToken, { reason: '  ' })).statusCode).toBe(400);
     });
 
@@ -430,7 +432,7 @@ describe('Payment plan rules (API)', () => {
       await firstOrdinary.save();
       const paidDate = iso(firstOrdinary.dueDate);
 
-      const denied = await request(app).post(`/api/contracts/${contractId}/otrosi?companyId=${a.companyId}`).set(auth(jefeToken))
+      const denied = await request(app).post(`/api/contracts/${contractId}/otrosi?companyId=${a.companyId}`).set(auth(auxContableToken))
         .field('paymentDay', '5').field('reason', 'x').field('approvedByName', 'y').field('approvedAt', '2026-12-01');
       expect(denied.statusCode).toBe(403);
 
