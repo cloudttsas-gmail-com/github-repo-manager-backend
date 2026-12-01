@@ -18,16 +18,16 @@ const TEAM = [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contado
 const SELLERS = ['ejecutivo_comercial', 'vendedor', 'agent'];
 
 /**
- * What each role may do, area by area, as agreed with Sebastián on 30 nov 2026 (the tables of
- * «Permisos por rol» in the help center). Roles left out of a permission's list must not have it.
+ * What each role may do, area by area, as agreed with Sebastián on 30 nov 2026 and corrected the same
+ * day: where his «Quién hace qué» list and his per-role tables disagreed, «Quién hace qué» wins. Roles left out of a permission's list must not have it.
  */
 const EXPECTED = {
   // Inventario
   [P.LOTES_VIEW]: TEAM,
   [P.LOTES_EDIT]: [...ADMINS, 'gerente', 'contador'],
   [P.LOTES_DELETE]: [...ADMINS, 'gerente'],
-  [P.LOTES_SALE]: TEAM,
-  [P.LOTES_ASSIGN_SELLER]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],
+  [P.LOTES_SALE]: [...ADMINS, 'gerente', 'jefe_cartera', 'contador', ...SELLERS],
+  [P.LOTES_ASSIGN_SELLER]: [...ADMINS, 'gerente', 'jefe_cartera', 'contador'],
   [P.LOTES_RELEASE]: [...ADMINS, 'gerente'],
   [P.LOTES_CATALOG]: [...ADMINS, 'gerente', 'contador'],
   // Clientes y contratos
@@ -43,7 +43,7 @@ const EXPECTED = {
   [P.PAGOS_APPROVE]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],
   [P.PAGOS_REJECT]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],
   [P.PAGOS_CREATE]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],
-  [P.PAGOS_EDIT]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],
+  [P.PAGOS_EDIT]: [...ADMINS, 'gerente', 'contador'],
   // Cartera y cobranza
   [P.CARTERA_DASHBOARD]: TEAM,
   [P.CARTERA_FOLLOWUP]: TEAM,
@@ -51,7 +51,7 @@ const EXPECTED = {
   [P.COBRANZA_CAMPAIGNS]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'auxiliar_contable'],
   // Comisiones
   [P.COMISIONES_VIEW]: [...ADMINS, 'gerente', 'contador', 'auxiliar_contable', ...SELLERS],
-  [P.COMISIONES_RADICAR]: [...ADMINS, 'gerente', 'contador', 'auxiliar_contable', ...SELLERS],
+  [P.COMISIONES_RADICAR]: [...ADMINS, ...SELLERS],
   [P.COMISIONES_APPROVE]: [...ADMINS, 'gerente', 'contador', 'auxiliar_contable'],
   [P.COMISIONES_REJECT]: [...ADMINS, 'gerente', 'contador', 'auxiliar_contable'],
   [P.COMISIONES_PAY]: [...ADMINS, 'gerente', 'contador', 'auxiliar_contable'],
@@ -61,9 +61,9 @@ const EXPECTED = {
   [P.EQUIPO_MANAGE]: [...ADMINS, 'gerente', 'jefe_cartera'],
   [P.EQUIPO_ROLES]: [...ADMINS, 'gerente'],
   [P.EQUIPO_DELETE]: [...ADMINS, 'gerente'],
-  [P.IMPORT_MANAGE]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador'],
+  [P.IMPORT_MANAGE]: [...ADMINS, 'gerente', 'jefe_cartera', 'contador'],
   // Configuración
-  [P.CONFIG_TENANT]: [...ADMINS, 'gerente'],
+  [P.CONFIG_TENANT]: ADMINS,
   [P.BANCOS_MANAGE]: [...ADMINS, 'gerente', 'jefe_cartera', 'contador', 'auxiliar_contable'],
   [P.SYSTEM_AUDIT]: [...ADMINS, 'gerente', 'contador'],
   [P.IA_CHAT]: TEAM,
@@ -182,8 +182,10 @@ describe('The API enforces each permission by role', () => {
     expect(byGerente.status).toBe(200);
   });
 
-  it('the Gerente configures his project', async () => {
-    const res = await request(app).put(`/api/companies/${org.companyId}`).set('Authorization', `Bearer ${tokens.gerente}`).send({ address: 'Calle de prueba 1' });
-    expect(res.status).toBe(200);
+  it('only administrators configure the project; the Gerente cannot', async () => {
+    const byGerente = await request(app).put(`/api/companies/${org.companyId}`).set('Authorization', `Bearer ${tokens.gerente}`).send({ address: 'Calle de prueba 1' });
+    expect(byGerente.status).toBe(403);
+    const byAdmin = await request(app).put(`/api/companies/${org.companyId}`).set('Authorization', `Bearer ${tokens.administrador}`).send({ address: 'Calle de prueba 1' });
+    expect(byAdmin.status).toBe(200);
   });
 });
