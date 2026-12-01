@@ -51,7 +51,7 @@ const EXPECTED = {
   [P.COBRANZA_CAMPAIGNS]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'auxiliar_contable'],
   // Comisiones
   [P.COMISIONES_VIEW]: [...ADMINS, 'gerente', 'contador', 'auxiliar_contable', ...SELLERS],
-  [P.COMISIONES_RADICAR]: [...ADMINS, ...SELLERS],
+  [P.COMISIONES_RADICAR]: [...ADMINS, 'gerente', 'contador', 'auxiliar_contable', ...SELLERS],
   [P.COMISIONES_APPROVE]: [...ADMINS, 'gerente', 'contador', 'auxiliar_contable'],
   [P.COMISIONES_REJECT]: [...ADMINS, 'gerente', 'contador', 'auxiliar_contable'],
   [P.COMISIONES_PAY]: [...ADMINS, 'gerente', 'contador', 'auxiliar_contable'],
