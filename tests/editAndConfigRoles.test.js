@@ -97,7 +97,10 @@ describe('Who corrects payments and who saves the project configuration', () => 
     expect((await Company.findById(owner.companyId)).status).not.toBe('inactive');
   });
 
+  // Since 30 Nov the gerente configures his projects; contador and jefe de cartera still don't
   it('roles without configuration still cannot save a project', async () => {
-    expect((await saveCompany('gerente', owner.companyId, { phone: '1' })).statusCode).toBe(403);
+    expect((await saveCompany('contador', owner.companyId, { phone: '1' })).statusCode).toBe(403);
+    expect((await saveCompany('jefe_cartera', owner.companyId, { phone: '1' })).statusCode).toBe(403);
+    expect((await saveCompany('gerente', owner.companyId, { phone: `32${stamp % 100000000}` })).statusCode).toBe(200);
   });
 });
