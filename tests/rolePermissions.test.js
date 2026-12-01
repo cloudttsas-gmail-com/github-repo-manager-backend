@@ -43,7 +43,7 @@ const EXPECTED = {
   [P.PAGOS_APPROVE]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],
   [P.PAGOS_REJECT]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],
   [P.PAGOS_CREATE]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],
-  [P.PAGOS_EDIT]: [...ADMINS, 'gerente', 'contador'],
+  [P.PAGOS_EDIT]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],
   // Cartera y cobranza
   [P.CARTERA_DASHBOARD]: TEAM,
   [P.CARTERA_FOLLOWUP]: TEAM,

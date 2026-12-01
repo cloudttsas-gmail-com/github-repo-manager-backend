@@ -79,8 +79,9 @@ describe('Who corrects payments and who saves the project configuration', () => 
     expect((await edit('contador', (await approvedPayment())._id)).statusCode).toBe(200);
   });
 
-  it('jefe de cartera still cannot correct one', async () => {
-    expect((await edit('jefe_cartera', (await approvedPayment())._id)).statusCode).toBe(403);
+  // Since 30 Nov the cartera team also corrects approved payments
+  it('jefe de cartera corrects one too', async () => {
+    expect((await edit('jefe_cartera', (await approvedPayment())._id)).statusCode).toBe(200);
   });
 
   it('company_admin and administrador save the configuration of their project', async () => {
