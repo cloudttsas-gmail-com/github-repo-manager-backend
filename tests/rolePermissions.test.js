@@ -26,8 +26,8 @@ const EXPECTED = {
   [P.LOTES_VIEW]: TEAM,
   [P.LOTES_EDIT]: [...ADMINS, 'gerente', 'contador'],
   [P.LOTES_DELETE]: [...ADMINS, 'gerente'],
-  [P.LOTES_SALE]: [...ADMINS, 'gerente', 'jefe_cartera', 'contador', ...SELLERS],
-  [P.LOTES_ASSIGN_SELLER]: [...ADMINS, 'gerente', 'jefe_cartera', 'contador'],
+  [P.LOTES_SALE]: TEAM,
+  [P.LOTES_ASSIGN_SELLER]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],
   [P.LOTES_RELEASE]: [...ADMINS, 'gerente'],
   [P.LOTES_CATALOG]: [...ADMINS, 'gerente', 'contador'],
   // Clientes y contratos
