@@ -22,6 +22,8 @@ const templateVersionSchema = new mongoose.Schema({
   },
   action: { type: String, enum: ['found', 'created', 'edited', 'restored'], required: true },
   restoredFrom: { type: mongoose.Schema.Types.ObjectId, ref: 'TemplateVersion' },
+  // Meta's status when the edit was sent: only edits of approved templates count for Meta's limits
+  fromStatus: String,
   // Who did it; empty for `found` and for Operix itself (default templates on connecting)
   by: {
     userId: { type: mongoose.Schema.Types.ObjectId },

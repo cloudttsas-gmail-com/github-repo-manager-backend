@@ -11,7 +11,7 @@ import Message from '../models/Message.js';
 import Client from '../models/Client.js';
 import Company from '../models/Company.js';
 import TemplateMedia from '../models/TemplateMedia.js';
-import { actorOf, ensureBaseline, findVersion, listVersions, recordVersion } from '../services/templateHistory.service.js';
+import { actorOf, assertEditAllowed, ensureBaseline, findVersion, listVersions, recordVersion } from '../services/templateHistory.service.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
 import AppError from '../utils/AppError.js';
@@ -530,6 +530,7 @@ export const editTemplate = async (req, res, next) => {
       return next(new AppError('Solo la administración puede editar las plantillas de los avisos.', 403));
     }
     const payload = await buildTemplateEdit(company, current, req.body, templateFieldsFor(company, await projectSamples(company)));
+    await assertEditAllowed(company, current);
     // The version Meta has now stays in the history before it changes
     await ensureBaseline(company, current);
     const result = await whatsappService.editTemplate(waConfig, current.id, payload);
@@ -541,7 +542,9 @@ export const editTemplate = async (req, res, next) => {
       if (mediaHeaderOf(edited)) await saveTemplateMedia(company, edited, req.body.headerMedia);
       else await TemplateMedia.deleteOne(key);
     }
-    await recordVersion(company, { ...current, ...payload, category: payload.category || current.category }, { action: 'edited', actor: actorOf(req.user) });
+    await recordVersion(company, { ...current, ...payload, category: payload.category || current.category }, {
+      action: 'edited', actor: actorOf(req.user), fromStatus: current.status,
+    });
     res.status(200).json({ success: true, data: result });
   } catch (error) {
     next(error);
@@ -602,6 +605,7 @@ export const restoreTemplateVersion = async (req, res, next) => {
     if (!version) return next(new AppError('Esa versión no es de esta plantilla.', 404));
 
     const payload = await buildRestoreEdit(company, current, version);
+    await assertEditAllowed(company, current);
     await ensureBaseline(company, current);
     const result = await whatsappService.editTemplate(waConfig, current.id, payload);
     // What the header attaches goes back to that version too
@@ -609,7 +613,7 @@ export const restoreTemplateVersion = async (req, res, next) => {
       await saveTemplateMedia(company, { ...current, components: payload.components }, version.media);
     }
     await recordVersion(company, { ...current, ...payload, category: payload.category || current.category }, {
-      action: 'restored', actor: actorOf(req.user), restoredFrom: version._id,
+      action: 'restored', actor: actorOf(req.user), restoredFrom: version._id, fromStatus: current.status,
     });
     res.status(200).json({ success: true, data: result });
   } catch (error) {

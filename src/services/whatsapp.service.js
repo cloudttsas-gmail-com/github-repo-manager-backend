@@ -1,4 +1,31 @@
 import { GRAPH_API_URL } from '../config/meta.js';
+import AppError from '../utils/AppError.js';
+
+// Meta's codes for too many calls or too many changes in a short time
+const META_RATE_LIMIT_CODES = new Set([4, 17, 32, 613, 80007, 130429]);
+
+/**
+ * The error to answer with when Meta refuses a call about templates. Meta explains the reason in
+ * error_user_title / error_user_msg (message alone often says only «Invalid parameter»). What Meta
+ * refuses (4xx) is an answer the person can act on, never an internal error: 400, or 429 for its
+ * rate limits; Meta failing on its side (5xx) is 502.
+ */
+export const metaError = (status, body, fallback, lead = 'Meta no aceptó el cambio') => {
+  const error = body?.error || {};
+  const detail = [error.error_user_title, error.error_user_msg].filter(Boolean).join(': ') || error.message || fallback;
+  const message = `${lead}: ${detail}`;
+  if (status === 429 || META_RATE_LIMIT_CODES.has(Number(error.code))) return new AppError(message, 429);
+  if (status >= 400 && status < 500) return new AppError(message, 400);
+  return new AppError(`WhatsApp (Meta) no respondió bien: ${detail}. Intenta de nuevo en unos minutos.`, 502);
+};
+
+/** A call that never reached Meta (timeout, network): 502 with what happened. */
+const unreachable = (error) => (error instanceof AppError
+  ? error
+  : new AppError('No se pudo conectar con WhatsApp (Meta). Intenta de nuevo en unos minutos.', 502));
+
+/** Meta's JSON answer, or an empty object when it did not send JSON (an outage page, a proxy error). */
+const readJson = (response) => response.json().catch(() => ({}));
 
 class WhatsAppService {
   getGraphUrl(config) {
@@ -18,7 +45,8 @@ class WhatsAppService {
   async getTemplates(config) {
     try {
       const { wabaUrl, accessToken } = this.getGraphUrl(config);
-      const fields = 'id,name,language,status,category,rejected_reason,quality_score,components';
+      // parameter_format says whether the variables go by name or by position: an edit must repeat it
+      const fields = 'id,name,language,status,category,parameter_format,rejected_reason,quality_score,components';
       // Meta pages the list: follow it (a few pages at most) so no template goes missing
       const templates = [];
       let url = `${wabaUrl}/message_templates?fields=${fields}&limit=200`;
@@ -30,10 +58,8 @@ class WhatsAppService {
           },
           signal: AbortSignal.timeout(30000),
         });
-        const data = await response.json();
-        if (!response.ok) {
-          throw new Error(data.error?.message || 'Error fetching WhatsApp templates');
-        }
+        const data = await readJson(response);
+        if (!response.ok) throw metaError(response.status, data, 'Error fetching WhatsApp templates', 'Meta no entregó las plantillas');
         templates.push(...(data.data || []));
         url = data.paging?.next || null;
       }
@@ -56,12 +82,8 @@ class WhatsAppService {
         body: JSON.stringify(data),
       });
 
-      const result = await response.json();
-      if (!response.ok) {
-        // Meta explains the rejection in error_user_msg; message alone says «Invalid parameter»
-        const detail = [result.error?.error_user_title, result.error?.error_user_msg].filter(Boolean).join(': ');
-        throw new Error(detail || result.error?.message || 'Error creating WhatsApp template');
-      }
+      const result = await readJson(response);
+      if (!response.ok) throw metaError(response.status, result, 'Error creating WhatsApp template');
 
       return result;
     } catch (error) {
@@ -79,11 +101,12 @@ class WhatsAppService {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${config.accessToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
-    });
-    const result = await response.json();
+      signal: AbortSignal.timeout(30000),
+    }).catch((error) => { throw unreachable(error); });
+    const result = await readJson(response);
     if (!response.ok) {
-      const detail = [result.error?.error_user_title, result.error?.error_user_msg].filter(Boolean).join(': ');
-      throw new Error(detail || result.error?.message || 'Error editing WhatsApp template');
+      console.error('WhatsApp Service Error (editTemplate):', response.status, JSON.stringify(result.error || result));
+      throw metaError(response.status, result, 'Error editing WhatsApp template');
     }
     return result;
   }
@@ -98,10 +121,8 @@ class WhatsAppService {
         },
       });
 
-      const result = await response.json();
-      if (!response.ok) {
-        throw new Error(result.error?.message || 'Error deleting WhatsApp template');
-      }
+      const result = await readJson(response);
+      if (!response.ok) throw metaError(response.status, result, 'Error deleting WhatsApp template', 'Meta no borró la plantilla');
 
       return result;
     } catch (error) {

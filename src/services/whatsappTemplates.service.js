@@ -637,6 +637,28 @@ const restoredHeaderHandle = async (company, format, media) => {
 };
 
 /**
+ * How the variables of a restored body go. Versions found in Meta before 2 Dec 2026 did not keep
+ * `parameter_format` (the list of templates did not ask for it): a body with variables by name is
+ * NAMED, or Meta reads {{nombre_comprador}} as a position and refuses the edit. A NAMED body also
+ * needs a sample for each variable; the missing ones take the project's sample of that data.
+ */
+const restoredParameterFormat = (company, version, body) => {
+  const names = body?.text ? [...new Set([...body.text.matchAll(VARIABLE)].map((m) => m[1]))] : [];
+  const format = version.parameterFormat || (names.some((n) => !/^\d+$/.test(n)) ? 'NAMED' : undefined);
+  if (format !== 'NAMED' || !names.length) return format;
+  const given = new Map((body.example?.body_text_named_params || []).map((p) => [p.param_name, p.example]));
+  const fields = templateFieldsFor(company);
+  body.example = {
+    body_text_named_params: names.map((name) => {
+      const example = String(given.get(name) ?? '').trim() || fields.find((f) => f.key === name)?.example;
+      if (!example) fail(`Esa versión usa {{${name}}}, que no es un dato de Operix: no se puede restaurar desde Operix.`);
+      return { param_name: name, example: String(example) };
+    }),
+  };
+  return format;
+};
+
+/**
  * Meta's edit payload that brings a template back to an earlier version. The notices of Operix only
  * take back their text (their data stay where the send side expects them); the rest take back every
  * part, with a fresh sample for a media header.
@@ -650,9 +672,10 @@ export const buildRestoreEdit = async (company, current, version) => {
   const components = JSON.parse(JSON.stringify(version.components || []));
   const header = components.find((c) => c.type === 'HEADER' && MEDIA_FORMATS.includes(c.format));
   if (header) header.example = { header_handle: [await restoredHeaderHandle(company, header.format, version.media)] };
+  const parameterFormat = restoredParameterFormat(company, version, components.find((c) => c.type === 'BODY'));
   return {
     ...(current.status === 'APPROVED' || !version.category ? {} : { category: version.category }),
-    ...(version.parameterFormat ? { parameter_format: version.parameterFormat } : {}),
+    ...(parameterFormat ? { parameter_format: parameterFormat } : {}),
     components,
   };
 };
