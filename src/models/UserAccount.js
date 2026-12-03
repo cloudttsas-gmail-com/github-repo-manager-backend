@@ -51,14 +51,23 @@ userAccountSchema.pre('save', async function (next) {
   if (!this.isModified('passwordHash')) {
     return next();
   }
+  // Spaces at the edges are dropped: a password copied from a PDF or a message often brings one
+  // along, and nobody can see it in the field
+  const password = String(this.passwordHash);
+  const trimmed = password.trim();
   const salt = await bcrypt.genSalt(12);
-  this.passwordHash = await bcrypt.hash(this.passwordHash, salt);
+  this.passwordHash = await bcrypt.hash(trimmed || password, salt);
   next();
 });
 
 // Compare password method
+// A password typed or pasted with a space at either edge still matches; accounts created before
+// edges were trimmed keep matching with the exact text
 userAccountSchema.methods.comparePassword = async function (candidatePassword) {
-  return bcrypt.compare(candidatePassword, this.passwordHash);
+  const candidate = String(candidatePassword);
+  if (await bcrypt.compare(candidate, this.passwordHash)) return true;
+  const trimmed = candidate.trim();
+  return Boolean(trimmed) && trimmed !== candidate && bcrypt.compare(trimmed, this.passwordHash);
 };
 
 // Remove sensitive data from JSON
