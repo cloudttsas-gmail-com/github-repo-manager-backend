@@ -5,9 +5,70 @@ import Lot from '../models/Lot.js';
 import Contract from '../models/Contract.js';
 import Quota from '../models/Quota.js';
 import Company from '../models/Company.js';
+import PaymentAttempt from '../models/PaymentAttempt.js';
+import { getSequenceBlock } from '../models/Counter.js';
 import { buildUnitKey, buildNomenclature, missingIdentityFields, normalizePropertyType, stripFieldPrefix, identityFieldLabel } from '../utils/propertyIdentifier.js';
 import { parseNumStringWithLocalization } from '../utils/math.js';
 import { parseExcelDate, formatDateSmall } from '../utils/date.js';
+
+const quotaSlot = (q) => `${q.contract}|${q.type}|${q.number}`;
+
+/**
+ * Gives every imported paid quota its receipt number. A quota that already had one (the same
+ * contract, type and number, from an earlier import or payment) keeps it; the rest take a block of
+ * new consecutive numbers. Runs before the old quotas are deleted.
+ */
+async function assignImportReceipts(importedPayments, contractIds, { tenantId, companyId }) {
+  if (importedPayments.length === 0) return;
+  const previous = await Quota.find({ contract: { $in: contractIds }, receiptNumber: { $gt: 0 } })
+    .select('contract type number receiptNumber').lean();
+  const previousReceipts = new Map(previous.map((q) => [quotaSlot(q), q.receiptNumber]));
+
+  const missing = importedPayments.filter(({ quota }) => {
+    const kept = previousReceipts.get(quotaSlot(quota));
+    if (kept) quota.receiptNumber = kept;
+    return !kept;
+  });
+  if (missing.length === 0) return;
+  const first = await getSequenceBlock(companyId, tenantId, 'RECEIPT', missing.length);
+  missing.forEach(({ quota }, i) => { quota.receiptNumber = first + i; });
+}
+
+/**
+ * Replaces the payments created by earlier imports of these contracts with one approved payment
+ * per imported paid quota, so Pagos, receipts and Siigo see them like any registered payment.
+ * @returns {Promise<number>} Payments created
+ */
+async function replaceImportedPayments(importedPayments, contractIds, { tenantId, companyId, userId }) {
+  await PaymentAttempt.deleteMany({ companyId, contractId: { $in: contractIds }, source: 'import' });
+  if (importedPayments.length === 0) return 0;
+  const now = new Date();
+  const attempts = importedPayments.map(({ quota, clientId }) => ({
+    tenantId,
+    companyId,
+    contractId: quota.contract,
+    clientId,
+    quotas: [{ quotaId: quota._id, amount: quota.amountPaid }],
+    amount: quota.amountPaid,
+    paymentType: quota.amountPaid < quota.value ? 'PARCIAL' : 'TOTAL',
+    quotaValue: quota.value,
+    banco: quota.paymentBank,
+    paymentMethod: quota.paymentMethod,
+    fechaPago: quota.paymentDate,
+    observations: quota.paymentObservations,
+    status: 'APROBADO',
+    appliedToQuotas: true,
+    receiptNumber: quota.receiptNumber,
+    approvedBy: userId,
+    approvedAt: now,
+    source: 'import',
+  }));
+  const chunk = 1000;
+  for (let i = 0; i < attempts.length; i += chunk) {
+    await PaymentAttempt.insertMany(attempts.slice(i, i + chunk), { ordered: false });
+  }
+  return attempts.length;
+}
 
 /**
  * Parses an Excel file and imports clients, lots, contracts and quotas
@@ -125,6 +186,21 @@ export const importExcel = async (req, res) => {
     const contractOps = [];
     const quotasToInsert = [];
     const contractIdsToClearQuotas = new Set();
+    // Quotas the file says were (partly) paid: each one becomes an approved payment with a receipt
+    const importedPayments = [];
+    const markImportedPayment = (quota, { method, date, clientId }) => {
+      const paymentMethod = method !== undefined && method !== null && String(method).trim()
+        ? String(method).trim()
+        : 'Importado';
+      Object.assign(quota, {
+        _id: new mongoose.Types.ObjectId(),
+        paymentMethod,
+        paymentBank: paymentMethod,
+        paymentDate: date || new Date(),
+        paymentObservations: 'Pago importado desde Excel',
+      });
+      importedPayments.push({ quota, clientId });
+    };
 
     // Process each row of the Excel file
     for (let i = 0; i < data.length; i++) {
@@ -138,13 +214,14 @@ export const importExcel = async (req, res) => {
         const clienteNombre = getValMulti(row, 'CLIENTE', 'NOMBRE')?.toString().trim();
 
         const stage = getVal(row, 'ETAPA')?.toString().trim() || 'Desconocida';
-        const manzana = getValMulti(row, 'MANZANA', 'Manzana', 'Block', 'block', 'Manzana (Block)')?.toString().trim() || undefined;
-        const tower = getValMulti(row, 'TORRE', 'Torre', 'tower', 'BLOQUE', 'Bloque', 'EDIFICIO', 'Edificio')?.toString().trim() || undefined;
-        const floor = getValMulti(row, 'PISO', 'Piso', 'floor', 'NIVEL', 'Nivel')?.toString().trim() || undefined;
-        const lotNumber = getValMulti(
+        // «Mz A» or «Lote 5» in the cell keep only «A» and «5»: the label is added when shown
+        const manzana = stripFieldPrefix(getValMulti(row, 'MANZANA', 'Manzana', 'Block', 'block', 'Manzana (Block)'), 'manzana') || undefined;
+        const tower = stripFieldPrefix(getValMulti(row, 'TORRE', 'Torre', 'tower', 'BLOQUE', 'Bloque', 'EDIFICIO', 'Edificio'), 'tower') || undefined;
+        const floor = stripFieldPrefix(getValMulti(row, 'PISO', 'Piso', 'floor', 'NIVEL', 'Nivel'), 'floor') || undefined;
+        const lotNumber = stripFieldPrefix(getValMulti(
           row,
-          'LOTE', 'Lote', 'CASA', 'Casa', 'APARTAMENTO', 'Apartamento', 'APTO', 'Apto', 'LOCAL', 'Local', 'UNIDAD', 'Unidad', 'Número'
-        )?.toString().trim() || 'N/A';
+          'LOTE', 'Lote', 'CASA', 'Casa', 'APARTAMENTO', 'Apartamento', 'APTO', 'Apto', 'LOCAL', 'Local', 'UNIDAD', 'Unidad', 'Número',
+        ), 'unit') || 'N/A';
 
         const referenceInput = getValMulti(row, 'REFERENCIA', 'Referencia')?.toString().trim() || undefined;
         const nomenclatureInput = getValMulti(row, 'NOMENCLATURA', 'Nomenclatura')?.toString() || undefined;
@@ -398,7 +475,7 @@ export const importExcel = async (req, res) => {
                 const targetInitialVal = singleInitialQuotaValue > 0 ? singleInitialQuotaValue : val;
                 const isInitialPaid = val >= targetInitialVal;
 
-                quotasToInsert.push({
+                const initialQuota = {
                   tenantId,
                   companyId,
                   contract: contract._id,
@@ -407,9 +484,14 @@ export const importExcel = async (req, res) => {
                   value: targetInitialVal,
                   amountPaid: val,
                   status: isInitialPaid ? 'pagado' : 'pendiente',
-                  paymentMethod: paymentMethod,
                   excelRowId: excelRowId,
+                };
+                markImportedPayment(initialQuota, {
+                  method: paymentMethod,
+                  date: contractInfo.contractDate || contractInfo.startDate,
+                  clientId: client._id,
                 });
+                quotasToInsert.push(initialQuota);
                 summary.initialQuotasCreated++;
                 if (isInitialPaid) {
                   summary.quotasMarkedPaid++;
@@ -448,7 +530,7 @@ export const importExcel = async (req, res) => {
                 const targetValue = installmentValue > 0 ? installmentValue : valFromExcel;
                 const isFullyPaid = valFromExcel >= targetValue;
 
-                quotasToInsert.push({
+                const paidQuota = {
                   tenantId,
                   companyId,
                   contract: contract._id,
@@ -458,9 +540,10 @@ export const importExcel = async (req, res) => {
                   amountPaid: valFromExcel,
                   dueDate,
                   status: isFullyPaid ? 'pagado' : 'pendiente',
-                  paymentMethod: paymentMethod,
                   excelRowId: excelRowId,
-                });
+                };
+                markImportedPayment(paidQuota, { method: paymentMethod, date: dueDate, clientId: client._id });
+                quotasToInsert.push(paidQuota);
                 summary.normalQuotasCreated++;
                 if (isFullyPaid) {
                   summary.quotasMarkedPaid++;
@@ -502,7 +585,9 @@ export const importExcel = async (req, res) => {
 
     // Replace Quotas in bulk for touched contracts
     if (contractIdsToClearQuotas.size > 0) {
-      await Quota.deleteMany({ contract: { $in: Array.from(contractIdsToClearQuotas) } });
+      const touchedContracts = Array.from(contractIdsToClearQuotas);
+      await assignImportReceipts(importedPayments, touchedContracts, { tenantId, companyId });
+      await Quota.deleteMany({ contract: { $in: touchedContracts } });
       if (quotasToInsert.length > 0) {
         // Use chunks for very large files to avoid memory/packet limits
         const chunk = 1000;
@@ -510,6 +595,11 @@ export const importExcel = async (req, res) => {
           await Quota.insertMany(quotasToInsert.slice(i, i + chunk), { ordered: false });
         }
       }
+      summary.paymentsRegistered = await replaceImportedPayments(importedPayments, touchedContracts, {
+        tenantId,
+        companyId,
+        userId: req.user.userId,
+      });
     }
 
     res.status(200).json({
@@ -744,11 +834,11 @@ export const downloadTemplate = async (req, res) => {
       locales: ['', 'ETAPA', 'LOCAL'],
     }[propertyType] || ['', 'ETAPA', 'MANZANA', 'LOTE'];
     const identitySample = {
-      lotes: ['', 'Etapa 1', 'Mz A', 'Lote 5'],
-      casas: ['', 'Etapa 1', 'Mz A', 'Casa 5'],
-      apartamentos: ['', 'Etapa 1', 'Torre A', '3', '301'],
+      lotes: ['', 'Etapa 1', 'A', '5'],
+      casas: ['', 'Etapa 1', 'A', '5'],
+      apartamentos: ['', 'Etapa 1', 'A', '3', '301'],
       locales: ['', 'Centro Comercial Plaza', '102-1'],
-    }[propertyType] || ['', 'Etapa 1', 'Mz A', 'Lote 5'];
+    }[propertyType] || ['', 'Etapa 1', 'A', '5'];
 
     const headers = [
       ...identityColumns, 'FECHA CONTRATO (SELECCIONAR)', 'AREA TOTAL', 'CONTRATOS', 'OTRO SI', 'NEGOCIACIÓN', 'VALOR TOTAL', 'VALOR M2', 'ASESOR', 'CEDULA', 'LUGAR DE EXPEDICIÓN', 'NOMBRE', 'DIRECCIÓN', 'CORREO ELECTRONICO', 'TELEFONO N1', 'TELEFONO N2', 'NUMERO DE CUOTAS ', 'FECHA INICIO CUOTAS', 'VALOR CUOTA', 'DIA DE PAGO', 'BONO', 'VALOR BONO', '# CUOTA INICIAL', 'CUOTA INICIAL 1', 'METODO DE PAGO', 'CUOTA INICIAL 2', 'METODO DE PAGO', 'CUOTA INICIAL 3', 'METODO DE PAGO', 'CUOTA INICIAL CONSOLIDADA', 'METODO DE PAGO'
