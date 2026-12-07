@@ -99,8 +99,16 @@ describe('Full import: lot identity and payments of the paid quotas', () => {
     expect(quota1.paymentMethod).toBe('Efectivo');
     expect(quota1.paymentDate.toISOString()).toBe(attempts[1].fechaPago.toISOString());
 
+    // Pagos links each payment to its receipt PDF, which opens with the signed link
     const list = await auth(request(app).get(`/api/payments/all?${q()}&limit=20`));
     expect(list.statusCode).toBe(200);
+    const rows = list.body.data.payments || list.body.data;
+    expect(rows).toHaveLength(4);
+    expect(rows.every((r) => Boolean(r.receiptUrl))).toBe(true);
+    const receiptPath = new URL(rows[0].receiptUrl).pathname + new URL(rows[0].receiptUrl).search;
+    const pdf = await request(app).get(receiptPath);
+    expect(pdf.statusCode).toBe(200);
+    expect(pdf.headers['content-type']).toContain('pdf');
     expect(JSON.stringify(list.body)).toContain('Comprador Importado');
   });
 

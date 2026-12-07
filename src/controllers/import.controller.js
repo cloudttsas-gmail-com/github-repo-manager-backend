@@ -7,6 +7,7 @@ import Quota from '../models/Quota.js';
 import Company from '../models/Company.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import { getSequenceBlock } from '../models/Counter.js';
+import { publicLinkUrl } from '../utils/publicLinks.js';
 import { buildUnitKey, buildNomenclature, missingIdentityFields, normalizePropertyType, stripFieldPrefix, identityFieldLabel } from '../utils/propertyIdentifier.js';
 import { parseNumStringWithLocalization } from '../utils/math.js';
 import { parseExcelDate, formatDateSmall } from '../utils/date.js';
@@ -188,12 +189,15 @@ export const importExcel = async (req, res) => {
     const contractIdsToClearQuotas = new Set();
     // Quotas the file says were (partly) paid: each one becomes an approved payment with a receipt
     const importedPayments = [];
+    const apiUrl = process.env.API_URL || `${req.protocol}://${req.get('host')}`;
     const markImportedPayment = (quota, { method, date, clientId }) => {
       const paymentMethod = method !== undefined && method !== null && String(method).trim()
         ? String(method).trim()
         : 'Importado';
+      const _id = new mongoose.Types.ObjectId();
       Object.assign(quota, {
-        _id: new mongoose.Types.ObjectId(),
+        _id,
+        receiptUrl: publicLinkUrl('receipt', _id, apiUrl),
         paymentMethod,
         paymentBank: paymentMethod,
         paymentDate: date || new Date(),
