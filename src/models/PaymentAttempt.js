@@ -132,6 +132,12 @@ const paymentAttemptSchema = new mongoose.Schema({
   editReason: {
     type: String,
   },
+  // 'import' for the payments created from the paid quotas of an Excel import; a new import of
+  // the same contract replaces them
+  source: {
+    type: String,
+    index: true,
+  },
 }, { timestamps: true });
 
 paymentAttemptSchema.index({ tenantId: 1, companyId: 1, status: 1 });

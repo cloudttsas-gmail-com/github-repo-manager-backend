@@ -45,4 +45,20 @@ export async function getNextSequence(companyId, tenantId, type = 'RECEIPT') {
   return counter.seq;
 }
 
+/**
+ * Reserves `count` consecutive numbers at once (for bulk imports)
+ * @returns {Promise<number>} The first number of the block
+ */
+export async function getSequenceBlock(companyId, tenantId, type = 'RECEIPT', count = 1) {
+  const counter = await mongoose.model('Counter').findOneAndUpdate(
+    { companyId, type },
+    {
+      $inc: { seq: count },
+      $setOnInsert: { tenantId },
+    },
+    { new: true, upsert: true },
+  );
+  return counter.seq - count + 1;
+}
+
 export default mongoose.model('Counter', counterSchema);

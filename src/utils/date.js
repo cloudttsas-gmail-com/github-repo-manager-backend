@@ -12,6 +12,16 @@ export const parseExcelDate = (val) => {
     return new Date(Math.round((val - 25569) * 86400 * 1000));
   }
 
+  // Text dates are day first, as the export writes them (formatDateSmall): «10-04-26» is 10 April 2026.
+  // Stored at noon in Bogotá so the day never shifts
+  const dayFirst = String(val).trim().match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+  if (dayFirst) {
+    const [, day, month, rawYear] = dayFirst.map(Number);
+    const year = rawYear < 100 ? 2000 + rawYear : rawYear;
+    const d = new Date(Date.UTC(year, month - 1, day, 17));
+    return d.getUTCDate() === day && d.getUTCMonth() === month - 1 ? d : null;
+  }
+
   const d = new Date(val);
   return isNaN(d.getTime()) ? null : d;
 };
