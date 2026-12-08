@@ -9,6 +9,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { sendEmail } from '../utils/notifications.js';
 import AppError from '../utils/AppError.js';
 import { visibleEmail } from '../utils/portalAccount.js';
+import { teamPhone, PHONE_ERROR } from '../utils/teamPhone.js';
 import { PERMISSIONS, canAssignRole, canManageMember, hasPermission } from '../config/permissions.js';
 
 /**
@@ -67,6 +68,7 @@ export const getAllUsers = async (req, res, next) => {
       email: visibleEmail(m.accountId.email),
       ...(m.role === 'cliente' ? { cedula: m.accountId.documentoIdentidad || '' } : {}),
       fullName: m.accountId.fullName,
+      phone: m.accountId.phone || '',
       role: m.role,
       status: m.status,
       accountStatus: m.accountId.status,
@@ -172,6 +174,8 @@ const canAssignCompanies = async (reqUser, companyIds) => {
 export const createUser = async (req, res, next) => {
   try {
     const { fullName, email, password, role } = req.body;
+    const phone = teamPhone(req.body.phone);
+    if (phone === null) return next(new AppError(PHONE_ERROR, 400));
     let { companyIds, companyId } = req.body;
     const { tenantId } = req.user;
 
@@ -217,7 +221,13 @@ export const createUser = async (req, res, next) => {
         email,
         passwordHash: password,
         fullName,
+        phone,
       });
+    }
+    // An account that already exists (another inmobiliaria) keeps its mobile unless it had none
+    if (phone && !account.phone) {
+      account.phone = phone;
+      await account.save({ validateBeforeSave: false });
     }
 
     // Create membership
@@ -248,6 +258,7 @@ export const createUser = async (req, res, next) => {
           accountId: account._id,
           email: account.email,
           fullName: account.fullName,
+          phone: account.phone || '',
           role: membership.role,
           status: membership.status,
         },
@@ -264,6 +275,8 @@ export const createUser = async (req, res, next) => {
 export const updateUser = async (req, res, next) => {
   try {
     const { role, status, fullName } = req.body;
+    const phone = req.body.phone === undefined ? undefined : teamPhone(req.body.phone);
+    if (phone === null) return next(new AppError(PHONE_ERROR, 400));
     const membershipId = req.params.id;
     const { tenantId } = req.user;
 
@@ -355,8 +368,9 @@ export const updateUser = async (req, res, next) => {
     }
 
     // Update fullName on the account if provided
-    if (fullName && membership.accountId) {
-      membership.accountId.fullName = fullName;
+    if ((fullName || phone !== undefined) && membership.accountId) {
+      if (fullName) membership.accountId.fullName = fullName;
+      if (phone !== undefined) membership.accountId.phone = phone;
       await membership.accountId.save({ validateBeforeSave: false });
     }
 
@@ -367,6 +381,7 @@ export const updateUser = async (req, res, next) => {
           id: membership._id,
           email: visibleEmail(membership.accountId.email),
           fullName: membership.accountId.fullName,
+          phone: membership.accountId.phone || '',
           role: membership.role,
           status: membership.status,
         },
@@ -520,6 +535,8 @@ export const updateProfile = async (req, res, next) => {
   try {
     const { fullName } = req.body;
     const { accountId } = req.user;
+    const phone = req.body.phone === undefined ? undefined : teamPhone(req.body.phone);
+    if (phone === null) return next(new AppError(PHONE_ERROR, 400));
 
     if (!fullName) {
       return next(new AppError('Escribe tu nombre completo', 400));
@@ -531,12 +548,13 @@ export const updateProfile = async (req, res, next) => {
     }
 
     account.fullName = fullName;
+    if (phone !== undefined) account.phone = phone;
     await account.save();
 
     res.json({
       success: true,
       message: 'Perfil actualizado',
-      data: { fullName: account.fullName }
+      data: { fullName: account.fullName, phone: account.phone || '' }
     });
   } catch (error) {
     next(error);

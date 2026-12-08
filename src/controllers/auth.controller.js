@@ -71,6 +71,7 @@ const buildUserResponse = (account, membership) => {
     id: account._id.toString(),
     email: visibleEmail(account.email),
     fullName: account.fullName,
+    phone: account.phone || '',
     ...(membership.role === 'cliente' ? { cedula: account.documentoIdentidad || '' } : {}),
     profileImage: account.profileImage,
     role: membership.role,

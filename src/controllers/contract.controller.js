@@ -69,10 +69,10 @@ export const createInitialExtension = async (req, res, next) => {
 export const updateInitialDeadline = async (req, res, next) => {
   try {
     const { tenantId, companyId } = req.user;
-    const contract = await changeInitialDeadline({
+    const { contract, notice } = await changeInitialDeadline({
       contractId: req.params.id, tenantId, companyId, body: req.body, req,
     });
-    res.json({ success: true, message: 'Plazo de la cuota inicial cambiado', data: { contract } });
+    res.json({ success: true, message: 'Plazo de la cuota inicial cambiado', data: { contract, notice } });
   } catch (error) {
     next(error);
   }
