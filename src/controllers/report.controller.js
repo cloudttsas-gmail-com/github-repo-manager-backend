@@ -8,7 +8,7 @@ import Client from '../models/Client.js';
 import Commission from '../models/Commission.js';
 import AppError from '../utils/AppError.js';
 import { overdueByContract } from '../services/arrears.service.js';
-import { startOfBogotaDay } from '../services/statementSummary.service.js';
+import { overdueCutoff } from '../utils/businessDays.js';
 
 /**
  * Helper to compute date ranges
@@ -347,10 +347,10 @@ export const getAdvancedReports = async (req, res, next) => {
     };
 
     // Not yet due: the unpaid balance of quotas whose due date has not passed
-    const today = startOfBogotaDay(now);
+    const cutoff = overdueCutoff(now);
     const carteraAlDia = { amount: 0, count: 0 };
     unpaidQuotas.forEach((q) => {
-      if (q.dueDate && q.dueDate >= today) {
+      if (q.dueDate && q.dueDate >= cutoff) {
         carteraAlDia.amount += q.value - (q.amountPaid || 0);
         carteraAlDia.count += 1;
       }

@@ -5,6 +5,7 @@ import Company from '../models/Company.js';
 import { issuerOf } from '../utils/agency.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
+import { overdueCutoff, daysLate } from '../utils/businessDays.js';
 
 /**
  * One account statement for every channel (panel, portal, public page, PDF,
@@ -20,7 +21,6 @@ import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
  *   from Excel (`recaudadoSiigo2024/2025`), as the client detail already did.
  */
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 const TIME_ZONE = 'America/Bogota';
 
 /** YYYY-MM-DD of a date in Bogotá. */
@@ -29,7 +29,6 @@ export const bogotaDay = (date) => new Date(date).toLocaleDateString('en-CA', { 
 /** Midnight in Bogotá of the day `now` falls on; earlier due dates are overdue. */
 export const startOfBogotaDay = (now = new Date()) => new Date(`${bogotaDay(now)}T00:00:00-05:00`);
 
-const dayIndex = (date) => Math.round(Date.parse(`${bogotaDay(date)}T00:00:00Z`) / DAY_MS);
 
 export const quotaPaidAmount = (q) => {
   if (q.status === 'pagado') return q.amountPaid > 0 ? q.amountPaid : (q.value || 0);
@@ -42,7 +41,7 @@ export const quotaPendingAmount = (q) => {
 };
 
 export const isQuotaOverdue = (q, now = new Date()) =>
-  quotaPendingAmount(q) > 0 && !!q.dueDate && new Date(q.dueDate) < startOfBogotaDay(now);
+  quotaPendingAmount(q) > 0 && !!q.dueDate && new Date(q.dueDate) < overdueCutoff(now);
 
 /** pagada | mora | abonada | pendiente */
 export const quotaState = (q, now = new Date()) => {
@@ -130,7 +129,7 @@ export const buildStatementSummary = (contract, quotas, { now = new Date(), apiU
   const overdue = unpaid.filter((q) => isQuotaOverdue(q, now));
   const next = unpaid[0] || null;
   const daysOverdue = overdue.length > 0 && overdue[0].dueDate
-    ? Math.max(0, dayIndex(now) - dayIndex(overdue[0].dueDate))
+    ? Math.max(1, daysLate(overdue[0].dueDate, now))
     : 0;
 
   let status = 'al_dia';
@@ -226,7 +225,7 @@ export const getCompanyOverdueStats = async (tenantId, companyId, now = new Date
         tenantId: new mongoose.Types.ObjectId(String(tenantId)),
         companyId: new mongoose.Types.ObjectId(String(companyId)),
         status: { $ne: 'pagado' },
-        dueDate: { $lt: startOfBogotaDay(now) },
+        dueDate: { $lt: overdueCutoff(now) },
       },
     },
     { $addFields: { pending: { $subtract: [{ $ifNull: ['$value', 0] }, { $ifNull: ['$amountPaid', 0] }] } } },

@@ -1,11 +1,11 @@
 import Quota from '../models/Quota.js';
-import { startOfBogotaDay } from './statementSummary.service.js';
+import { overdueCutoff, daysLate } from '../utils/businessDays.js';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Days-in-arrears ranges used by Inicio, Cartera and the financial report. A contract falls
- * in the range of its oldest overdue quota (overdue from the day after its due date, in Bogotá).
+ * in the range of its oldest overdue quota (overdue from the day after its due date, in Bogotá,
+ * moved to the next business day when it falls on a Sunday or holiday).
  */
 export const ARREARS_RANGES = {
   MORA_1_30: [1, 30],
@@ -39,9 +39,9 @@ export const arrearsRangeOf = (days) => {
  * `quotaMatch` narrows the quotas (by contract ids, or by tenant and project).
  */
 export const overdueByContract = async (quotaMatch, now = new Date()) => {
-  const today = startOfBogotaDay(now);
+  const cutoff = overdueCutoff(now);
   const rows = await Quota.aggregate([
-    { $match: { ...quotaMatch, status: { $ne: 'pagado' }, dueDate: { $lt: today } } },
+    { $match: { ...quotaMatch, status: { $ne: 'pagado' }, dueDate: { $lt: cutoff } } },
     { $addFields: { pending: { $subtract: [{ $ifNull: ['$value', 0] }, { $ifNull: ['$amountPaid', 0] }] } } },
     { $match: { pending: { $gt: 0 } } },
     { $group: { _id: '$contract', oldestDue: { $min: '$dueDate' }, amount: { $sum: '$pending' } } },
@@ -51,7 +51,7 @@ export const overdueByContract = async (quotaMatch, now = new Date()) => {
   let amount = 0;
   for (const row of rows) {
     amount += row.amount;
-    const days = Math.max(1, Math.ceil((today - new Date(row.oldestDue)) / DAY_MS));
+    const days = Math.max(1, daysLate(row.oldestDue, now));
     const range = ranges[arrearsRangeOf(days)];
     range.contracts += 1;
     range.amount += row.amount;

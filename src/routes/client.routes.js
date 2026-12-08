@@ -13,6 +13,7 @@ import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { buildStatementSummary, startOfBogotaDay } from '../services/statementSummary.service.js';
+import { overdueCutoff } from '../utils/businessDays.js';
 import { sendClientStatement, shareClientStatementLink, getClientStatementDeliveries } from '../controllers/statement.controller.js';
 import { escapeRegex } from '../utils/regex.js';
 import { contractsWithoutPlan } from '../services/pending.service.js';
@@ -38,6 +39,8 @@ const inMoraRange = ([min, max]) => ({ $and: [{ $gte: ['$diasMora', min] }, ...(
 const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}) => {
   const { tenantId, companyId, role, userId } = req.user;
   const today = startOfBogotaDay();
+  // Quotas due on a Sunday or holiday are still in time until the next business day
+  const cutoff = overdueCutoff();
   let matchQuery = { 
     tenantId: new mongoose.Types.ObjectId(tenantId), 
     companyId: new mongoose.Types.ObjectId(companyId), 
@@ -111,7 +114,7 @@ const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}
             cond: {
               $and: [
                 { $ne: ['$$q.status', 'pagado'] },
-                { $lt: ['$$q.dueDate', today] },
+                { $lt: ['$$q.dueDate', cutoff] },
                 { $gt: [{ $subtract: [{ $ifNull: ['$$q.value', 0] }, { $ifNull: ['$$q.amountPaid', 0] }] }, 0] },
               ],
             },

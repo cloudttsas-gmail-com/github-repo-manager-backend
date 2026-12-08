@@ -10,6 +10,7 @@ import {
 import { isWithinContactHours, resolveContactPolicy, weeklyWhatsAppContacts } from './contactPolicy.service.js';
 import { buildAudience, mobilePhone } from './campaignAudience.service.js';
 import { bogotaDay, quotaPendingAmount } from './statementSummary.service.js';
+import { daysLate } from '../utils/businessDays.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 
 /**
@@ -148,7 +149,7 @@ export const planQuotaReminders = async (company, now = new Date()) => {
     const contract = contractOf.get(String(quota.contract));
     if (!contract) continue;
     const due = bogotaDay(quota.dueDate);
-    const late = daysBetween(due, today);
+    const late = daysLate(quota.dueDate, now);
     let reminder = null;
     if (late >= 1) {
       const step = [...OVERDUE_STEPS].reverse().find((s) => s <= late);
