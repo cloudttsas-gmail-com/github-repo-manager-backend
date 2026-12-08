@@ -20,6 +20,7 @@ import { resolveBankChoice, publicBankAccounts } from '../utils/bankAccounts.js'
 import { claimPaymentRequest } from '../utils/idempotency.js';
 import { parsePositiveAmount } from '../utils/math.js';
 import { isAppliedToQuotas } from '../services/paymentApplication.service.js';
+import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
 
 /**
  * Get dashboard home data for the client portal
@@ -62,7 +63,7 @@ export const getPortalHome = async (req, res, next) => {
         id: c._id,
         lote: {
           manzana: c.lot?.manzana || '',
-          nomenclatura: c.lot?.nomenclature || '',
+          nomenclatura: withStageName(c.lot?.nomenclature, c.lot?.stage, c.lot?.propertyType),
           areaTotalM2: c.lot?.area || 0,
           proyecto: c.companyId?.name || c.lot?.companyId?.name || '',
           propertyType: c.lot?.propertyType || 'lotes',
@@ -156,7 +157,7 @@ export const getPortalSummary = async (req, res, next) => {
       const lotNumber = a.contractId?.lot?.lotNumber;
       const stageName = a.contractId?.lot?.stage;
       const referenceName = lotNumber 
-        ? `Abono Lote ${lotNumber}${stageName ? ` - ${stageName}` : ''}`
+        ? `Abono Lote ${lotNumber}${stageName ? ` - ${formatStageName(stageName)}` : ''}`
         : 'Abono General';
 
       return {
@@ -202,7 +203,7 @@ export const getPortalSummary = async (req, res, next) => {
       const stageName = c.lot?.stage;
       const manzana = c.lot?.manzana;
       const lotInfo = lotNumber 
-        ? `Etapa: ${stageName || '-'} - Mz: ${manzana || '-'} - Lote: ${lotNumber}`
+        ? `${formatStageName(stageName) || 'Etapa -'} - Mz: ${manzana || '-'} - Lote: ${lotNumber}`
         : 'N/A';
       const { quotas: _quotas, ...statement } = buildStatementSummary(
         c,
@@ -324,7 +325,7 @@ export const getMyPayments = async (req, res, next) => {
       const lotNumber = a.contractId?.lot?.lotNumber;
       const stageName = a.contractId?.lot?.stage;
       const referenceName = lotNumber 
-        ? `Cuota Lote ${lotNumber}${stageName ? ` - ${stageName}` : ''}`
+        ? `Cuota Lote ${lotNumber}${stageName ? ` - ${formatStageName(stageName)}` : ''}`
         : 'Pago de Cuota Lote';
 
       return {
@@ -599,7 +600,7 @@ export const getPortalContractDetail = async (req, res, next) => {
       id: contract._id,
       lote: {
         manzana: contract.lot?.manzana || '',
-        nomenclatura: contract.lot?.nomenclature || '',
+        nomenclatura: withStageName(contract.lot?.nomenclature, contract.lot?.stage, contract.lot?.propertyType),
         areaTotalM2: contract.lot?.area || 0,
         proyecto: contract.companyId?.name || contract.lot?.companyId?.name || '',
         propertyType: contract.lot?.propertyType || 'lotes',

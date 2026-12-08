@@ -96,9 +96,32 @@ export function buildUnitKey(propertyType, data = {}, options = {}) {
   return [prefix, ...parts].join('|');
 }
 
+/**
+ * The stage as people read it: «4» → «Etapa 4»; one already named «Etapa …» or «Fase …» stays as written.
+ * Shops keep it as typed, because their stage is usually the mall's name.
+ */
+export function formatStageName(stage, propertyType) {
+  const text = stage === null || stage === undefined ? '' : String(stage).trim();
+  if (!text) return '';
+  if (normalizePropertyType(propertyType) === 'locales') return text;
+  return /^(etapa|fase)/i.test(text) ? text : `Etapa ${text}`;
+}
+
+/**
+ * Nomenclatures saved before 8 Dec 2026 start with the bare stage («4 - Mz 3 - Lote 3»):
+ * shows them as «Etapa 4 - Mz 3 - Lote 3». Any other nomenclature is returned as is.
+ */
+export function withStageName(nomenclature, stage, propertyType) {
+  const text = nomenclature ? String(nomenclature) : '';
+  const raw = stage === null || stage === undefined ? '' : String(stage).trim();
+  const named = formatStageName(raw, propertyType);
+  if (!text || !raw || named === raw || !text.startsWith(`${raw} - `)) return text;
+  return `${named}${text.slice(raw.length)}`;
+}
+
 export function buildNomenclature(propertyType, data = {}) {
   const type = normalizePropertyType(propertyType);
-  const stage = data.stage ? String(data.stage).trim() : '';
+  const stage = formatStageName(data.stage, type);
   const manzana = stripFieldPrefix(data.manzana, 'manzana');
   const tower = stripFieldPrefix(data.tower, 'tower');
   const floor = stripFieldPrefix(data.floor, 'floor');

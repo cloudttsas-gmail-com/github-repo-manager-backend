@@ -74,7 +74,7 @@ describe('Full import: lot identity and payments of the paid quotas', () => {
     const lot = await Lot.findOne({ companyId: org.companyId, stage: 'Etapa Imp' });
     expect(lot.manzana).toBe('A');
     expect(lot.lotNumber).toBe('5');
-    expect(lot.nomenclature).toBe('Mz A Lt 5');
+    expect(lot.nomenclature).toBe('Etapa Imp - Mz A - Lote 5');
 
     // Text dates are day first, like the template's sample row: «10-04-26» is 10 April 2026
     const contract = await Contract.findOne({ lot: lot._id });

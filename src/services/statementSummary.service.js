@@ -4,6 +4,7 @@ import Quota from '../models/Quota.js';
 import Company from '../models/Company.js';
 import { issuerOf } from '../utils/agency.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
+import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
 
 /**
  * One account statement for every channel (panel, portal, public page, PDF,
@@ -65,9 +66,9 @@ export const quotaLabel = (q) => {
 
 export const lotLabel = (lot) => {
   if (!lot) return 'N/A';
-  const base = `Etapa: ${lot.stage || '-'} - Manzana: ${lot.manzana || '-'} - Lote: ${lot.lotNumber || '-'}`;
+  const base = `${formatStageName(lot.stage, lot.propertyType) || 'Etapa -'} - Manzana: ${lot.manzana || '-'} - Lote: ${lot.lotNumber || '-'}`;
   // The nomenclature already names stage, block and lot: never repeat them
-  return lot.nomenclature || base;
+  return withStageName(lot.nomenclature, lot.stage, lot.propertyType) || base;
 };
 
 const TITLE_NOUNS = { lotes: 'lote', casas: 'casa', apartamentos: 'apartamento', locales: 'local' };
