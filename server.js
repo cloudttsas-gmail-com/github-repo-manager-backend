@@ -2,6 +2,7 @@ import 'dotenv/config';
 import app from './src/app.js';
 import connectDB from './src/config/database.js';
 import { startCampaignWorker } from './src/services/campaignSender.service.js';
+import { startUsuryWorker } from './src/services/usury.service.js';
 import { startNoticeWorker } from './src/services/automaticNotices.service.js';
 import { refreshServerWhatsApp } from './src/services/platformWhatsapp.service.js';
 
@@ -24,6 +25,8 @@ const startServer = async () => {
       startCampaignWorker();
       // Plan de pagos, quota reminders and rejected payments, inside the contact hours of Ley 2300
       startNoticeWorker();
+      // Usury rate of the month from datos.gov.co (Configuración › Intereses)
+      startUsuryWorker();
     }
   } catch (error) {
     console.error('Failed to start database connection:', error.message);
