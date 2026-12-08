@@ -271,5 +271,63 @@ describe('Initial quota deadline (API)', () => {
       expect(res.statusCode).toBe(400);
       expect(res.body.message).toMatch(/La cuota inicial ya está pagada/);
     });
+    describe('notice to the authorizer and who can change it', () => {
+      const pendingCount = async (token) => {
+        const res = await request(app).get(`/api/dashboard/pending?companyId=${a.companyId}`).set(auth(token));
+        return res.body.data.items.find((item) => item.key === 'deadline_changes_authorized')?.count;
+      };
+      const mine = (token) => request(app).get(`/api/contracts/deadline-changes/mine?companyId=${a.companyId}`).set(auth(token));
+      const seen = (token) => request(app).post(`/api/contracts/deadline-changes/seen?companyId=${a.companyId}`).set(auth(token));
+
+      it('the authorizer sees the change in Pendientes until opening the list', async () => {
+        expect((await seen(gerente.token)).statusCode).toBe(200);
+        expect(await pendingCount(gerente.token)).toBe(0);
+        const id = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 30 });
+        expect((await change(id, { option: '15' })).statusCode).toBe(200);
+        expect(await pendingCount(gerente.token)).toBe(1);
+
+        const list = await mine(gerente.token);
+        expect(list.statusCode).toBe(200);
+        const row = list.body.data.find((item) => item.contractId === id);
+        expect(row).toMatchObject({ recordedByRole: 'tenant_admin', reason: 'El cliente pidió más tiempo', seen: false, clientName: 'Deadline Buyer' });
+        expect(row.summary).toContain('(15 días)');
+        expect(row.clientId).toBe(client._id.toString());
+
+        expect((await seen(gerente.token)).statusCode).toBe(200);
+        expect(await pendingCount(gerente.token)).toBe(0);
+        expect((await mine(gerente.token)).body.data.find((item) => item.contractId === id).seen).toBe(true);
+      });
+
+      it('a change the authorizer records himself does not count', async () => {
+        const id = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 30 });
+        expect((await change(id, { option: '15' }, gerente.token)).statusCode).toBe(200);
+        expect(await pendingCount(gerente.token)).toBe(0);
+        expect((await mine(gerente.token)).body.data.some((item) => item.contractId === id)).toBe(false);
+      });
+
+      it('a seller changes it only on their own sales', async () => {
+        const other = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 30 });
+        const res = await change(other, { option: '15' }, vendedor.token);
+        expect(res.statusCode).toBe(404);
+        expect(await deadlineOf(other)).toBe(fromToday(29));
+
+        const lot = await newLot();
+        const own = await request(app).post(`/api/lots/${lot._id}/sell?companyId=${a.companyId}`).set(auth(vendedor.token))
+          .send(sale(lot, { clientId: undefined, clientData: { name: 'Seller Buyer', idNumber: `SB${stamp}`, phone: '3000000001' }, contractDate: fromToday(0) }));
+        expect(own.statusCode).toBe(200);
+        expect((await change(own.body.data.contract._id, { option: '15' }, vendedor.token)).statusCode).toBe(200);
+      });
+
+      it('lists who can authorize: legal roles of the project only', async () => {
+        const res = await request(app).get(`/api/contracts/deadline-authorizers?companyId=${a.companyId}`).set(auth(vendedor.token));
+        expect(res.statusCode).toBe(200);
+        const ids = res.body.data.map((u) => String(u._id));
+        expect(ids).toContain(gerente.userId);
+        expect(res.body.data.find((u) => u.role === 'tenant_admin')).toBeTruthy();
+        expect(ids).not.toContain(vendedor.userId);
+        expect(ids).not.toContain(inactive.userId);
+        expect(res.body.data.find((u) => u._id === gerente.userId)).toMatchObject({ name: 'Member gerente', role: 'gerente' });
+      });
+    });
   });
 });

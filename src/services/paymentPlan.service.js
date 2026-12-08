@@ -3,6 +3,7 @@ import Contract from '../models/Contract.js';
 import Quota from '../models/Quota.js';
 import mongoose from 'mongoose';
 import Client from '../models/Client.js';
+import Lot from '../models/Lot.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import User from '../models/User.js';
 import UserCompany from '../models/UserCompany.js';
@@ -376,6 +377,80 @@ export const changeInitialDeadline = async ({ contractId, tenantId, companyId, b
   });
   await sendUpdatedPlan({ contract, tenantId, companyId, reason: 'se cambió el plazo de tu cuota inicial' });
   return contract;
+};
+
+/** Deadline changes stay in the authorizer's notice this long */
+export const DEADLINE_NOTICE_DAYS = 7;
+
+const authorizedToMeMatch = ({ tenantId, companyId, userId }, now = new Date()) => ({
+  tenantId: new mongoose.Types.ObjectId(String(tenantId)),
+  companyId: new mongoose.Types.ObjectId(String(companyId)),
+  'planHistory.authorizedBy': new mongoose.Types.ObjectId(String(userId)),
+  since: new Date(now.getTime() - DEADLINE_NOTICE_DAYS * 24 * 60 * 60 * 1000),
+});
+
+/** Changes of the last days authorized in my name and recorded by someone else, newest first. */
+const deadlineChangesForMe = async (scope) => {
+  const { since, ...match } = authorizedToMeMatch(scope);
+  const userId = match['planHistory.authorizedBy'];
+  return Contract.aggregate([
+    { $match: match },
+    { $unwind: '$planHistory' },
+    {
+      $match: {
+        'planHistory.kind': 'deadline_change',
+        'planHistory.authorizedBy': userId,
+        'planHistory.recordedBy': { $ne: userId },
+        'planHistory.recordedAt': { $gte: since },
+      },
+    },
+    { $sort: { 'planHistory.recordedAt': -1 } },
+    { $project: { client: 1, lot: 1, entry: '$planHistory' } },
+  ]);
+};
+
+/** «Cambios de plazo autorizados a tu nombre» (Inicio › Pendientes). */
+export const myDeadlineChanges = async ({ tenantId, companyId, userId }) => {
+  const rows = await deadlineChangesForMe({ tenantId, companyId, userId });
+  const [clients, lots] = await Promise.all([
+    Client.find({ _id: { $in: rows.map((r) => r.client) }, tenantId }).select('name').lean(),
+    Lot.find({ _id: { $in: rows.map((r) => r.lot) }, tenantId }).select('nomenclature lotNumber').lean(),
+  ]);
+  const clientName = new Map(clients.map((c) => [String(c._id), c.name]));
+  const lotLabel = new Map(lots.map((l) => [String(l._id), l.nomenclature || `Lote ${l.lotNumber}`]));
+  return rows.map(({ _id, client, lot, entry }) => ({
+    contractId: String(_id),
+    clientId: String(client),
+    clientName: clientName.get(String(client)) || '',
+    lotLabel: lotLabel.get(String(lot)) || '',
+    summary: entry.summary,
+    reason: entry.reason,
+    recordedByName: entry.recordedByName,
+    recordedByRole: entry.recordedByRole,
+    recordedAt: entry.recordedAt,
+    seen: Boolean(entry.authorizerSeenAt),
+  }));
+};
+
+/** Pending count: the unseen changes and the oldest of them. */
+export const unseenDeadlineChanges = async ({ tenantId, companyId, userId }) => {
+  const rows = (await deadlineChangesForMe({ tenantId, companyId, userId })).filter((r) => !r.entry.authorizerSeenAt);
+  const oldest = rows.reduce((min, r) => (!min || r.entry.recordedAt < min ? r.entry.recordedAt : min), null);
+  return { count: rows.length, oldest };
+};
+
+/** Opening the list marks every change of the notice as seen by the authorizer. */
+export const markDeadlineChangesSeen = async ({ tenantId, companyId, userId }) => {
+  const { since, ...match } = authorizedToMeMatch({ tenantId, companyId, userId });
+  const me = match['planHistory.authorizedBy'];
+  await Contract.updateMany(match, { $set: { 'planHistory.$[entry].authorizerSeenAt': new Date() } }, {
+    arrayFilters: [{
+      'entry.kind': 'deadline_change',
+      'entry.authorizedBy': me,
+      'entry.authorizerSeenAt': { $exists: false },
+      'entry.recordedAt': { $gte: since },
+    }],
+  });
 };
 
 const parseOptionalInt = (value, min, max, message) => {

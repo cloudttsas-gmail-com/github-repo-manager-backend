@@ -9,6 +9,7 @@ import Quota from '../models/Quota.js';
 import { hasPermission, PERMISSIONS } from '../config/permissions.js';
 import { startOfBogotaDay } from './statementSummary.service.js';
 import { openPromises, SELLER_ROLES, sellerClientIds } from './collectionActions.service.js';
+import { unseenDeadlineChanges } from './paymentPlan.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RESERVATION_WARNING_DAYS = 3;
@@ -162,6 +163,12 @@ export const buildPendingItems = async ({ tenantId, companyId, role, userId }, n
 
   if (can(PERMISSIONS.COMISIONES_PAY)) {
     tasks.push(commissionCount({ companyId, status: 'APPROVED' }).then((result) => items.push({ key: 'commissions_to_pay', ...result })));
+  }
+
+  // Deadline changes recorded by someone else in my name (last 7 days, until I open them)
+  if (can(PERMISSIONS.CONTRATOS_LEGAL) && userId) {
+    tasks.push(unseenDeadlineChanges({ tenantId, companyId, userId })
+      .then((result) => items.push({ key: 'deadline_changes_authorized', ...result })));
   }
 
   await Promise.all(tasks);
