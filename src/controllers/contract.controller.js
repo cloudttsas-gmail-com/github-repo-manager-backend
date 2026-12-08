@@ -2,6 +2,10 @@ import {
   getPaymentPlanPolicy,
   updatePaymentPlanPolicy,
   registerInitialExtension,
+  changeInitialDeadline,
+  deadlineAuthorizers,
+  myDeadlineChanges,
+  markDeadlineChangesSeen,
   registerOtrosi,
   setContractLegalStatus,
 } from '../services/paymentPlan.service.js';
@@ -54,6 +58,57 @@ export const createInitialExtension = async (req, res, next) => {
       contractId: req.params.id, tenantId, companyId, body: req.body, req,
     });
     res.json({ success: true, message: 'Ampliación del plazo de la cuota inicial registrada', data: { contract } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * «Cambiar plazo de la inicial»: 15 or 30 days from the sale, or more days, with note and authorizer.
+ */
+export const updateInitialDeadline = async (req, res, next) => {
+  try {
+    const { tenantId, companyId } = req.user;
+    const contract = await changeInitialDeadline({
+      contractId: req.params.id, tenantId, companyId, body: req.body, req,
+    });
+    res.json({ success: true, message: 'Plazo de la cuota inicial cambiado', data: { contract } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Who can authorize a deadline change in the active project.
+ */
+export const listDeadlineAuthorizers = async (req, res, next) => {
+  try {
+    const { tenantId, companyId, userId } = req.user;
+    const authorizers = await deadlineAuthorizers({ tenantId, companyId });
+    // The modal picks the person registering when they can authorize
+    res.json({ success: true, data: authorizers.map((u) => ({ ...u, isMe: String(u._id) === String(userId) })) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Deadline changes authorized in my name by someone else (last 7 days).
+ */
+export const listMyDeadlineChanges = async (req, res, next) => {
+  try {
+    const { tenantId, companyId, userId } = req.user;
+    res.json({ success: true, data: await myDeadlineChanges({ tenantId, companyId, userId }) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const seeMyDeadlineChanges = async (req, res, next) => {
+  try {
+    const { tenantId, companyId, userId } = req.user;
+    await markDeadlineChangesSeen({ tenantId, companyId, userId });
+    res.json({ success: true });
   } catch (error) {
     next(error);
   }

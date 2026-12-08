@@ -76,6 +76,18 @@ export const restrictTo = (...roles) => {
 };
 
 /**
+ * Check that the user has at least one of the given permissions.
+ */
+export const checkAnyPermission = (permissions) => {
+  return (req, res, next) => {
+    if (!permissions.some((permission) => hasPermission(req.user.role, permission))) {
+      return next(new AppError('No tienes permiso para realizar esta acción', 403));
+    }
+    next();
+  };
+};
+
+/**
  * Check if the user has a specific permission.
  */
 export const checkPermission = (permission) => {
