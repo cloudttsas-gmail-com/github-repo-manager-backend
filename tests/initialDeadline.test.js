@@ -396,7 +396,7 @@ describe('Initial quota deadline (API)', () => {
           expect(components[1].parameters[0].text).toBe(`${client._id}/contracts/${id}`);
 
           const list = await request(app).get(`/api/contracts/deadline-authorizers?companyId=${a.companyId}`).set(auth(a.token));
-          expect(list.body.data.find((u) => u._id === gerente.userId).channels).toEqual({ email: true, whatsapp: true });
+          expect(list.body.data.find((u) => u._id === gerente.userId).channels).toEqual({ email: true, whatsapp: true, phone: true, projectWhatsapp: true });
         } finally {
           process.env.ENABLE_NOTIFICATIONS = saved;
           spy.mockRestore();

@@ -126,4 +126,7 @@ export const notifyDeadlineAuthorizer = async ({
 export const noticeChannels = (account, company) => ({
   email: Boolean(account?.email),
   whatsapp: Boolean(account?.phone && companyWhatsAppAccount(company)),
+  // Why there is no WhatsApp: no mobile, or no number connected in the project
+  phone: Boolean(account?.phone),
+  projectWhatsapp: Boolean(companyWhatsAppAccount(company)),
 });
