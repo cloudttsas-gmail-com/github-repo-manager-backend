@@ -27,6 +27,8 @@ import AuditLog from '../src/models/AuditLog.js';
 // The initial quota's deadline: 15 or 30 days chosen at the sale
 const { buildSalePlan, toCalendarDate, toISODate, addDays } = rules;
 const { resolveNewDeadline } = await import('../src/services/paymentPlan.service.js');
+const { deadlineNoticeEmail } = await import('../src/services/deadlineNotice.service.js');
+const { whatsappService } = await import('../src/services/whatsapp.service.js');
 const fromToday = (n) => toISODate(addDays(toCalendarDate(new Date()), n));
 const iso = (date) => toISODate(toCalendarDate(date));
 const compare = (date, isoDay) => rules.compareCalendar(toCalendarDate(date), toCalendarDate(isoDay));
@@ -356,6 +358,86 @@ describe('Initial quota deadline (API)', () => {
         expect(entries).toHaveLength(ok);
       });
 
+      it('the answer says who is told and by which channel; nobody when the authorizer records it', async () => {
+        const id = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 30 });
+        const res = await change(id, { option: '15' });
+        expect(res.statusCode).toBe(200);
+        // The server in tests sends no email (disabled); no WhatsApp: no mobile and no number in the project
+        expect(res.body.data.notice).toEqual({ to: { name: 'Member gerente', role: 'gerente' }, email: 'disabled', whatsapp: 'missing' });
+
+        const own = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 30 });
+        const self = await change(own, { option: '15' }, gerente.token);
+        expect(self.body.data.notice).toEqual({ self: true });
+      });
+
+      it('WhatsApp goes from the project number with operix_cambio_plazo, the data and the contract link', async () => {
+        await UserAccount.updateOne({ email: email('gerente') }, { phone: '3001112233' });
+        await Company.updateOne({ _id: a.companyId }, {
+          integrations: { whatsappConnectedAt: new Date(), whatsappAccessToken: 't', whatsappPhoneId: 'p', whatsappWabaId: 'w' },
+        });
+        const spy = jest.spyOn(whatsappService, 'sendTemplateMessage').mockResolvedValue({ messages: [{ id: 'wamid.ok' }] });
+        const saved = process.env.ENABLE_NOTIFICATIONS;
+        process.env.ENABLE_NOTIFICATIONS = 'true';
+        try {
+          const id = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 30 });
+          const res = await change(id, { option: 'more', extraDays: 5, reason: 'Pidió más tiempo\n\npor   el banco' });
+          expect(res.statusCode).toBe(200);
+          expect(res.body.data.notice.whatsapp).toBe('sent');
+          const [, to, name, , components] = spy.mock.calls[0];
+          expect([to, name]).toEqual(['3001112233', 'operix_cambio_plazo']);
+          const values = components[0].parameters.map((p) => p.text);
+          expect(values[0]).toBe('Member gerente');
+          expect(values[2]).toBe('Dueño de la inmobiliaria');
+          expect(values[3]).toBe('Deadline Buyer');
+          expect(values[4]).toMatch(/^el lote D\d+-\d+ de la manzana M1/);
+          expect(values[6]).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+          // Meta takes no line breaks or long runs of spaces in a value
+          expect(values[7]).toBe('Pidió más tiempo por el banco');
+          expect(components[1].parameters[0].text).toBe(`${client._id}/contracts/${id}`);
+
+          const list = await request(app).get(`/api/contracts/deadline-authorizers?companyId=${a.companyId}`).set(auth(a.token));
+          expect(list.body.data.find((u) => u._id === gerente.userId).channels).toEqual({ email: true, whatsapp: true });
+        } finally {
+          process.env.ENABLE_NOTIFICATIONS = saved;
+          spy.mockRestore();
+          await Company.updateOne({ _id: a.companyId }, { $unset: { integrations: 1 } });
+        }
+      });
+
+      it('the email escapes what people typed and links to the contract', () => {
+        const { subject, html } = deadlineNoticeEmail({
+          name: 'Ana', authorizerRole: 'Gerente', recordedByName: 'Luis <b>', recordedByRole: 'Auxiliar de cartera', clientName: 'Laura',
+          property: 'el lote 1', from: '01/01/2027', to: '16/01/2027', option: '15 días', reason: 'línea 1\n<script>x</script>',
+          recordedAt: '08/12/2026', agency: 'Inmo', link: 'https://app.test/admin/clients/c/contracts/k',
+        });
+        expect(subject).toBe('Cambio de plazo de la cuota inicial: Laura');
+        expect(html).toContain('Luis &lt;b&gt;');
+        expect(html).toContain('línea 1<br>&lt;script&gt;');
+        expect(html).not.toContain('<script>');
+        expect(html).toContain('href="https://app.test/admin/clients/c/contracts/k"');
+      });
+
+      it('team members keep a mobile (10 digits, starting with 3) for the WhatsApp notices', async () => {
+        const created = await request(app).post(`/api/admin-users/create?companyId=${a.companyId}`).set(auth(a.token))
+          .send({ password, companyIds: [a.companyId], fullName: 'Member phone', email: email('phone'), role: 'jefe_cartera', phone: '+57 300 123 4567' });
+        expect(created.statusCode).toBe(201);
+        expect(created.body.data.user.phone).toBe('3001234567');
+        const bad = await request(app).post(`/api/admin-users/create?companyId=${a.companyId}`).set(auth(a.token))
+          .send({ password, companyIds: [a.companyId], fullName: 'Member bad', email: email('phone-bad'), role: 'jefe_cartera', phone: '12345' });
+        expect(bad.statusCode).toBe(400);
+        expect(bad.body.message).toContain('celular');
+
+        const edited = await request(app).put(`/api/admin-users/update/${created.body.data.user.id}?companyId=${a.companyId}`).set(auth(a.token))
+          .send({ phone: '310 555 0000' });
+        expect(edited.statusCode).toBe(200);
+        expect(edited.body.data.user.phone).toBe('3105550000');
+
+        const profile = await request(app).put(`/api/admin-users/profile?companyId=${a.companyId}`).set(auth(gerente.token))
+          .send({ fullName: 'Member gerente', phone: '' });
+        expect(profile.statusCode).toBe(200);
+        expect(profile.body.data.phone).toBe('');
+      });
+
       it('lists who can authorize: legal roles of the project only', async () => {
         const res = await request(app).get(`/api/contracts/deadline-authorizers?companyId=${a.companyId}`).set(auth(vendedor.token));
         expect(res.statusCode).toBe(200);
@@ -364,7 +446,10 @@ describe('Initial quota deadline (API)', () => {
         expect(res.body.data.find((u) => u.role === 'tenant_admin')).toBeTruthy();
         expect(ids).not.toContain(vendedor.userId);
         expect(ids).not.toContain(inactive.userId);
-        expect(res.body.data.find((u) => u._id === gerente.userId)).toMatchObject({ name: 'Member gerente', role: 'gerente', isMe: false });
+        expect(res.body.data.find((u) => u._id === gerente.userId)).toMatchObject({
+          name: 'Member gerente', role: 'gerente', isMe: false, email: email('gerente'), channels: { email: true },
+        });
+        expect(res.body.data.some((u) => 'phone' in u)).toBe(false);
         const asGerente = await request(app).get(`/api/contracts/deadline-authorizers?companyId=${a.companyId}`).set(auth(gerente.token));
         expect(asGerente.body.data.find((u) => u._id === gerente.userId).isMe).toBe(true);
       });

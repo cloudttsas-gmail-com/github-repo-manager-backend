@@ -11,6 +11,8 @@ import { PERMISSIONS, ROLE_PERMISSIONS, hasPermission } from '../config/permissi
 import { SELLER_ROLES } from './collectionActions.service.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { visibleEmail } from '../utils/portalAccount.js';
+import { notifyDeadlineAuthorizer, noticeChannels } from './deadlineNotice.service.js';
 import { parseBusinessDate } from '../utils/dates.js';
 import {
   PLAN_RULES_VERSION,
@@ -301,12 +303,20 @@ const LEGAL_ROLES = Object.keys(ROLE_PERMISSIONS)
 /** Who can authorize a deadline change: active members of the project who can manage contracts. */
 export const deadlineAuthorizers = async ({ tenantId, companyId }) => {
   const users = await User.find({ tenantId, status: 'active', role: { $in: LEGAL_ROLES } })
-    .populate('accountId', 'fullName').lean();
+    .populate('accountId', 'fullName email phone').lean();
+  const company = await Company.findById(companyId);
   const members = new Set((await UserCompany.find({ tenantId, companyId, userId: { $in: users.map((u) => u._id) } })
     .distinct('userId')).map(String));
   return users
     .filter((u) => u.role === 'tenant_admin' || members.has(String(u._id)))
-    .map((u) => ({ _id: u._id, name: u.accountId?.fullName || 'Sin nombre', role: u.role }))
+    // The email tells two people of the same name apart; of the phone only whether there is one
+    .map((u) => ({
+      _id: u._id,
+      name: u.accountId?.fullName || 'Sin nombre',
+      role: u.role,
+      email: visibleEmail(u.accountId?.email),
+      channels: noticeChannels(u.accountId, company),
+    }))
     .sort((x, y) => x.name.localeCompare(y.name, 'es'));
 };
 
@@ -383,7 +393,20 @@ export const changeInitialDeadline = async ({ contractId, tenantId, companyId, b
     },
   });
   await sendUpdatedPlan({ contract, tenantId, companyId, reason: 'se cambió el plazo de tu cuota inicial' });
-  return Contract.findById(contract._id);
+
+  // The authorizer hears of it by email and WhatsApp, unless they registered it themselves
+  const self = String(authorizer._id) === String(req?.user?.userId);
+  const notice = self
+    ? { self: true }
+    : {
+      to: { name: authorizer.name, role: authorizer.role },
+      ...(await notifyDeadlineAuthorizer({
+        contract, tenantId, companyId, authorizerId: authorizer._id,
+        recordedBy: { name: req?.user?.fullName, role: recordedByRole },
+        from: displayDate(deadline.from), to: displayDate(deadline.to), option: optionLabel, reason, recordedAt: entry.recordedAt,
+      })),
+    };
+  return { contract: await Contract.findById(contract._id), notice };
 };
 
 /** Deadline changes stay in the authorizer's notice this long */

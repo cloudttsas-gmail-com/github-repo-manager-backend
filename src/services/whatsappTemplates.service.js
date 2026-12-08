@@ -207,6 +207,18 @@ export const DEFAULT_TEMPLATES = {
       footer(agency),
     ],
   },
+  // To the person picked as authorizer of a change of the initial quota's deadline (team, not buyers)
+  operix_cambio_plazo: {
+    category: 'UTILITY',
+    components: ({ agency }) => [
+      body(
+        'Hola {{1}}, {{2}} ({{3}}) cambió el plazo de la cuota inicial de {{4}} para {{5}} y te registró como quien autoriza el cambio.\n\nPlazo anterior: {{6}}. Plazo nuevo: {{7}}. Observación: {{8}}.\n\nSi no estás de acuerdo, revísalo en Operix.',
+        ['Ana Ruiz', 'Luis Mora', 'Auxiliar de cartera', EXAMPLE.client, EXAMPLE.propertyInProject, EXAMPLE.date, '30/03/2027', 'el comprador pidió 15 días más por un retraso del banco'],
+      ),
+      footer(agency),
+      { type: 'BUTTONS', buttons: [urlButton('Ver el contrato', `${frontendUrl()}/admin/clients/`, 'ejemplo/contracts/ejemplo')] },
+    ],
+  },
   operix_estado_cuenta: {
     category: 'UTILITY',
     documentHeader: true,
@@ -363,6 +375,10 @@ const NOTICES = {
     urlParam(`${v.slug}/payments`),
   ],
   aviso_comision: (v) => [bodyParams([v.name, v.agency, v.detail])],
+  cambio_plazo: (v) => [
+    bodyParams([v.name, v.recordedByName, v.recordedByRole, v.clientName, v.property, v.from, v.to, v.reason]),
+    urlParam(`${v.clientId}/contracts/${v.contractId}`),
+  ],
   estado_cuenta: (v) => [
     documentParam(v.statementUrl, `${v.title || 'Estado de cuenta'}.pdf`),
     bodyParams([v.clientName, v.property, v.agency, v.date, v.paid, v.balance, v.nextDue]),

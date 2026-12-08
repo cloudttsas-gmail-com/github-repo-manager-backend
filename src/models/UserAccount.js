@@ -23,6 +23,12 @@ const userAccountSchema = new mongoose.Schema({
     minlength: [2, 'Name must be at least 2 characters'],
     maxlength: [150, 'Name cannot exceed 150 characters'],
   },
+  // Team member's mobile, for the notices that reach them by WhatsApp (digits only)
+  phone: {
+    type: String,
+    trim: true,
+    default: '',
+  },
   documentoIdentidad: {
     type: String,
     trim: true,
