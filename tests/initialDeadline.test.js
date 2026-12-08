@@ -326,7 +326,9 @@ describe('Initial quota deadline (API)', () => {
         expect(res.body.data.find((u) => u.role === 'tenant_admin')).toBeTruthy();
         expect(ids).not.toContain(vendedor.userId);
         expect(ids).not.toContain(inactive.userId);
-        expect(res.body.data.find((u) => u._id === gerente.userId)).toMatchObject({ name: 'Member gerente', role: 'gerente' });
+        expect(res.body.data.find((u) => u._id === gerente.userId)).toMatchObject({ name: 'Member gerente', role: 'gerente', isMe: false });
+        const asGerente = await request(app).get(`/api/contracts/deadline-authorizers?companyId=${a.companyId}`).set(auth(gerente.token));
+        expect(asGerente.body.data.find((u) => u._id === gerente.userId).isMe).toBe(true);
       });
     });
   });

@@ -83,8 +83,10 @@ export const updateInitialDeadline = async (req, res, next) => {
  */
 export const listDeadlineAuthorizers = async (req, res, next) => {
   try {
-    const { tenantId, companyId } = req.user;
-    res.json({ success: true, data: await deadlineAuthorizers({ tenantId, companyId }) });
+    const { tenantId, companyId, userId } = req.user;
+    const authorizers = await deadlineAuthorizers({ tenantId, companyId });
+    // The modal picks the person registering when they can authorize
+    res.json({ success: true, data: authorizers.map((u) => ({ ...u, isMe: String(u._id) === String(userId) })) });
   } catch (error) {
     next(error);
   }
