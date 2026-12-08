@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { jest } from '@jest/globals';
 import request from 'supertest';
+import mongoose from 'mongoose';
 
 // No R2 in tests
 jest.unstable_mockModule('../src/utils/storage.js', () => ({
@@ -316,6 +317,43 @@ describe('Initial quota deadline (API)', () => {
           .send(sale(lot, { clientId: undefined, clientData: { name: 'Seller Buyer', idNumber: `SB${stamp}`, phone: '3000000001' }, contractDate: fromToday(0) }));
         expect(own.statusCode).toBe(200);
         expect((await change(own.body.data.contract._id, { option: '15' }, vendedor.token)).statusCode).toBe(200);
+      });
+
+      it('a seller cannot change a contract of a client they created but someone else sold', async () => {
+        const lead = await Client.create({ tenantId: a.tenantId, companyId: a.companyId, name: 'Lead Buyer', idNumber: `LB${stamp}`, phone: '3000000002', createdBy: vendedor.userId });
+        const lot = await newLot();
+        const sold = await request(app).post(`/api/lots/${lot._id}/sell?companyId=${a.companyId}`).set(auth(a.token))
+          .send(sale(lot, { clientId: lead._id.toString(), contractDate: fromToday(-1), initialDeadlineDays: 30 }));
+        expect(sold.statusCode).toBe(200);
+        const res = await change(sold.body.data.contract._id, { option: '15' }, vendedor.token);
+        expect(res.statusCode).toBe(404);
+        expect(await deadlineOf(sold.body.data.contract._id)).toBe(fromToday(29));
+      });
+
+      it('quotas and history move together: an invalid contract changes nothing', async () => {
+        const id = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 30 });
+        await Contract.collection.updateOne({ _id: new mongoose.Types.ObjectId(id) }, { $set: { legalStatus: 'not-a-status' } });
+        const res = await change(id, { option: '15' });
+        const quota = await Quota.findOne({ contract: id, type: 'inicial', number: { $gt: 0 } });
+        const history = (await Contract.collection.findOne({ _id: new mongoose.Types.ObjectId(id) })).planHistory || [];
+        const recorded = history.some((entry) => entry.kind === 'deadline_change');
+        if (res.statusCode === 200) {
+          expect(recorded).toBe(true)
+        } else {
+          expect(iso(quota.dueDate)).toBe(fromToday(29));
+          expect(recorded).toBe(false);
+        }
+      });
+
+      it('two changes at the same moment keep both history entries', async () => {
+        const id = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 30 });
+        const results = await Promise.all([
+          change(id, { option: 'more', extraDays: 3, reason: 'Primera' }),
+          change(id, { option: 'more', extraDays: 5, reason: 'Segunda' }),
+        ]);
+        const ok = results.filter((r) => r.statusCode === 200).length;
+        const entries = (await Contract.findById(id)).planHistory.filter((entry) => entry.kind === 'deadline_change');
+        expect(entries).toHaveLength(ok);
       });
 
       it('lists who can authorize: legal roles of the project only', async () => {

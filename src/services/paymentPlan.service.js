@@ -8,7 +8,7 @@ import PaymentAttempt from '../models/PaymentAttempt.js';
 import User from '../models/User.js';
 import UserCompany from '../models/UserCompany.js';
 import { PERMISSIONS, ROLE_PERMISSIONS, hasPermission } from '../config/permissions.js';
-import { SELLER_ROLES, sellerClientIds } from './collectionActions.service.js';
+import { SELLER_ROLES } from './collectionActions.service.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { parseBusinessDate } from '../utils/dates.js';
@@ -320,9 +320,9 @@ export const changeInitialDeadline = async ({ contractId, tenantId, companyId, b
   if (!authorizerId) throw new AppError('Elige quién autoriza el cambio', 400);
 
   const contract = await loadContract({ contractId, tenantId, companyId });
-  if (SELLER_ROLES.includes(req?.user?.role)) {
-    const own = await sellerClientIds({ tenantId, companyId, userId: req.user.userId });
-    if (!own.some((id) => String(id) === String(contract.client))) throw new AppError('Contrato no encontrado', 404);
+  // Sellers only on contracts of their own sales (as the client record shows them)
+  if (SELLER_ROLES.includes(req?.user?.role) && String(contract.sellerId) !== String(req.user.userId)) {
+    throw new AppError('Contrato no encontrado', 404);
   }
   const authorizer = (await deadlineAuthorizers({ tenantId, companyId })).find((u) => String(u._id) === authorizerId);
   if (!authorizer) throw new AppError('Quien autoriza debe ser del equipo del proyecto y poder gestionar contratos', 400);
@@ -344,13 +344,15 @@ export const changeInitialDeadline = async ({ contractId, tenantId, companyId, b
     throw new AppError('La nueva fecha límite no puede ser anterior a la fecha del contrato', 400);
   }
 
+  // A contract that cannot be saved is refused before any quota moves
+  await contract.validate();
   const deadline = await applyInitialDeadline({ contract, quotas, newDeadline, allowShorten: true });
   const extraDays = body.option === 'more' ? Number(body.extraDays) : undefined;
   const optionLabel = extraDays ? `+${extraDays} días` : DEADLINE_OPTION_LABELS[body.option];
   const signed = SIGNED_STATUSES.includes(contract.legalStatus);
   if (signed) contract.legalStatus = 'con_otrosi';
   const recordedByRole = req?.user?.role;
-  pushHistory(contract, {
+  const entry = {
     kind: 'deadline_change',
     summary: `Plazo de la cuota inicial cambiado del ${displayDate(deadline.from)} al ${displayDate(deadline.to)} (${optionLabel})`,
     changes: { initialDeadline: deadline },
@@ -363,8 +365,13 @@ export const changeInitialDeadline = async ({ contractId, tenantId, companyId, b
     authorizedByRole: authorizer.role,
     deadlineOption: body.option,
     extraDays,
-  });
-  await contract.save();
+    recordedAt: new Date(),
+  };
+  // $push, not a re-save of the whole array: concurrent changes and «seen» marks are kept
+  await Contract.updateOne({ _id: contract._id, tenantId, companyId }, {
+    $set: { initialDeadline: contract.initialDeadline, ...(signed ? { legalStatus: 'con_otrosi' } : {}) },
+    $push: { planHistory: entry },
+  }, { runValidators: true });
 
   await logAudit(req, {
     action: 'CHANGE_INITIAL_DEADLINE',
@@ -376,7 +383,7 @@ export const changeInitialDeadline = async ({ contractId, tenantId, companyId, b
     },
   });
   await sendUpdatedPlan({ contract, tenantId, companyId, reason: 'se cambió el plazo de tu cuota inicial' });
-  return contract;
+  return Contract.findById(contract._id);
 };
 
 /** Deadline changes stay in the authorizer's notice this long */
