@@ -238,9 +238,8 @@ export const importExcel = async (req, res) => {
 
         const identity = { stage, manzana, tower, floor, lotNumber };
         const unitKey = buildUnitKey(companyPropertyType, identity);
-        const nomenclature = nomenclatureInput || (companyPropertyType === 'lotes'
-          ? `Mz ${manzana || '0'} Lt ${lotNumber}`
-          : buildNomenclature(companyPropertyType, identity));
+        // Same name as a lot created by hand or with the lots import: «Etapa 1 - Mz A - Lote 5»
+        const nomenclature = nomenclatureInput || buildNomenclature(companyPropertyType, identity);
         const reference = referenceInput || (companyPropertyType === 'lotes'
           ? `MZ_${manzana || '0'}_LT_${lotNumber}`
           : unitKey);

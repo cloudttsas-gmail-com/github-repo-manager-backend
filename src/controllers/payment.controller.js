@@ -21,6 +21,7 @@ import { recalculatePlanAfterInitialPayment } from '../services/paymentPlan.serv
 import { applyPaymentToQuotas, isAppliedToQuotas, revertAppliedPayment } from '../services/paymentApplication.service.js';
 import { parsePositiveAmount } from '../utils/math.js';
 import { escapeRegex } from '../utils/regex.js';
+import { withStageName } from '../utils/propertyIdentifier.js';
 
 const SELLER_ROLES = ['vendedor', 'ejecutivo_comercial', 'agent'];
 
@@ -160,7 +161,7 @@ export const getPayments = async (req, res, next) => {
               name: qObj.contractId?.lot?.stage || 'Sin proyecto',
             },
             manzana: qObj.contractId?.lot?.manzana || '-',
-            nomenclatura: qObj.contractId?.lot?.nomenclature || '-',
+            nomenclatura: withStageName(qObj.contractId?.lot?.nomenclature, qObj.contractId?.lot?.stage) || '-',
             lotNumber: qObj.contractId?.lot?.lotNumber || '-',
           },
         },
