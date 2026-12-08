@@ -3,6 +3,7 @@ import app from './src/app.js';
 import connectDB from './src/config/database.js';
 import { startCampaignWorker } from './src/services/campaignSender.service.js';
 import { startNoticeWorker } from './src/services/automaticNotices.service.js';
+import { refreshServerWhatsApp } from './src/services/platformWhatsapp.service.js';
 
 const PORT = process.env.PORT || 5000;
 
@@ -11,6 +12,8 @@ const PORT = process.env.PORT || 5000;
 const startServer = async () => {
   try {
     await connectDB();
+    // Operix's sender number (panel or WHATSAPP_* variables), read once before the first send
+    await refreshServerWhatsApp().catch((error) => console.error('[PLATFORM WHATSAPP] not loaded:', error.message));
 
     // Only listen if NOT on Vercel (local development)
     if (!process.env.VERCEL) {
