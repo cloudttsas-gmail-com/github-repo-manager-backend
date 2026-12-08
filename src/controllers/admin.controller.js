@@ -32,7 +32,7 @@ export const getAllUsers = async (req, res, next) => {
     let memberships = await User.find(query)
       .populate({
         path: 'accountId',
-        select: 'email fullName status lastLogin documentoIdentidad',
+        select: 'email fullName phone status lastLogin documentoIdentidad',
         match: search ? {
           $or: [
             { email: { $regex: search, $options: 'i' } },
