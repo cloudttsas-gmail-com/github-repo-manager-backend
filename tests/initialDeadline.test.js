@@ -431,6 +431,9 @@ describe('Initial quota deadline (API)', () => {
           .send({ phone: '310 555 0000' });
         expect(edited.statusCode).toBe(200);
         expect(edited.body.data.user.phone).toBe('3105550000');
+        // The team list brings it back, so «Editar» shows it and saving another change keeps it
+        const list = await request(app).get(`/api/admin-users/all?companyId=${a.companyId}&limit=100`).set(auth(a.token));
+        expect(list.body.data.users.find((u) => u.id === created.body.data.user.id).phone).toBe('3105550000');
 
         const profile = await request(app).put(`/api/admin-users/profile?companyId=${a.companyId}`).set(auth(gerente.token))
           .send({ fullName: 'Member gerente', phone: '' });
