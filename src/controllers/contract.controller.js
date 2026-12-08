@@ -2,6 +2,7 @@ import {
   getPaymentPlanPolicy,
   updatePaymentPlanPolicy,
   registerInitialExtension,
+  changeInitialDeadline,
   registerOtrosi,
   setContractLegalStatus,
 } from '../services/paymentPlan.service.js';
@@ -54,6 +55,21 @@ export const createInitialExtension = async (req, res, next) => {
       contractId: req.params.id, tenantId, companyId, body: req.body, req,
     });
     res.json({ success: true, message: 'Ampliación del plazo de la cuota inicial registrada', data: { contract } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * «Cambiar plazo de la inicial»: 15 or 30 days from the sale, or more days, with note and authorizer.
+ */
+export const updateInitialDeadline = async (req, res, next) => {
+  try {
+    const { tenantId, companyId } = req.user;
+    const contract = await changeInitialDeadline({
+      contractId: req.params.id, tenantId, companyId, body: req.body, req,
+    });
+    res.json({ success: true, message: 'Plazo de la cuota inicial cambiado', data: { contract } });
   } catch (error) {
     next(error);
   }

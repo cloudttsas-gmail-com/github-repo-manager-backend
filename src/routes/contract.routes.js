@@ -2,9 +2,10 @@ import express from 'express';
 import {
   updateLegalStatus,
   createInitialExtension,
+  updateInitialDeadline,
   createOtrosi,
 } from '../controllers/contract.controller.js';
-import { protect, checkPermission } from '../middleware/auth.js';
+import { protect, checkPermission, checkAnyPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { companyMiddleware } from '../middleware/company.js';
@@ -26,6 +27,13 @@ router.post('/:id/initial-extension',
   companyMiddleware,
   checkPermission(PERMISSIONS.CONTRATOS_LEGAL),
   createInitialExtension,
+);
+// «Cambiar plazo de la inicial»: cartera, sales or legal; sellers only on their own clients (service)
+const DEADLINE_CHANGE_PERMISSIONS = [PERMISSIONS.CARTERA_FOLLOWUP, PERMISSIONS.LOTES_SALE, PERMISSIONS.CONTRATOS_LEGAL];
+router.post('/:id/initial-deadline',
+  companyMiddleware,
+  checkAnyPermission(DEADLINE_CHANGE_PERMISSIONS),
+  updateInitialDeadline,
 );
 router.post('/:id/otrosi',
   uploadDocument.single('document'),

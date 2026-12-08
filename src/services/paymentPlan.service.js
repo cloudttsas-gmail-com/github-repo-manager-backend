@@ -1,8 +1,13 @@
 import Company from '../models/Company.js';
 import Contract from '../models/Contract.js';
 import Quota from '../models/Quota.js';
+import mongoose from 'mongoose';
 import Client from '../models/Client.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
+import User from '../models/User.js';
+import UserCompany from '../models/UserCompany.js';
+import { PERMISSIONS, ROLE_PERMISSIONS, hasPermission } from '../config/permissions.js';
+import { SELLER_ROLES, sellerClientIds } from './collectionActions.service.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { parseBusinessDate } from '../utils/dates.js';
@@ -18,6 +23,7 @@ import {
   fromCalendarDate,
   compareCalendar,
   toISODate,
+  addDays,
 } from './paymentPlanRules.js';
 
 const SIGNED_STATUSES = ['firmado', 'con_otrosi'];
@@ -192,23 +198,37 @@ const parseRequiredDate = (value, message) => {
   return date;
 };
 
-/** Moves the initial deadline (the last unpaid initial quota) and realigns the ordinaries. */
-const applyInitialDeadline = async ({ contract, quotas, newDeadline }) => {
-  const initial = quotas.filter((q) => q.type === 'inicial' && q.number > 0).sort((a, b) => a.number - b.number);
+const initialQuotasOf = (quotas) => quotas.filter((q) => q.type === 'inicial' && q.number > 0).sort((a, b) => a.number - b.number);
+const latestDueDate = (quotas) => quotas.reduce((max, q) => (!max || q.dueDate > max ? q.dueDate : max), null);
+
+/**
+ * Moves the initial deadline (the last unpaid initial quota) and realigns the ordinaries.
+ * Only «Cambiar plazo de la inicial» passes `allowShorten`: then an earlier date is accepted
+ * and every unpaid initial quota due after it moves to it, keeping its value.
+ */
+const applyInitialDeadline = async ({ contract, quotas, newDeadline, allowShorten = false }) => {
+  const initial = initialQuotasOf(quotas);
   const pending = initial.filter((q) => q.status !== 'pagado');
   if (pending.length === 0) throw new AppError('La cuota inicial ya está pagada: no hay plazo que ampliar', 400);
 
-  const currentDeadline = initial.reduce((max, q) => (!max || q.dueDate > max ? q.dueDate : max), null);
+  const currentDeadline = latestDueDate(initial);
   const target = toCalendarDate(newDeadline);
-  if (currentDeadline && compareCalendar(target, toCalendarDate(currentDeadline)) <= 0) {
+  const diff = currentDeadline ? compareCalendar(target, toCalendarDate(currentDeadline)) : 1;
+  if (allowShorten && diff === 0) throw new AppError('El plazo nuevo es igual al actual', 400);
+  if (!allowShorten && diff <= 0) {
     throw new AppError(`La nueva fecha límite debe ser posterior a la actual (${formatDate(currentDeadline)})`, 400);
   }
 
-  const quota = pending[pending.length - 1];
   const deadline = fromCalendarDate(target);
-  quota.dueDate = deadline;
-  quota.status = statusForDueDate(deadline);
-  await quota.save();
+  const last = pending[pending.length - 1];
+  const moving = allowShorten
+    ? pending.filter((q) => q === last || compareCalendar(toCalendarDate(q.dueDate), target) > 0)
+    : [last];
+  for (const quota of moving) {
+    quota.dueDate = deadline;
+    quota.status = statusForDueDate(deadline);
+    await quota.save();
+  }
   contract.initialDeadline = deadline;
 
   const ordinaries = await realignOrdinariesFromInitialEnd({ contract, quotas, initialEnd: deadline });
@@ -250,6 +270,111 @@ export const registerInitialExtension = async ({ contractId, tenantId, companyId
     details: { ...deadline, reason, approvedByName, approvedAt, asOtrosi: signed },
   });
   await sendUpdatedPlan({ contract, tenantId, companyId, reason: 'se registró una ampliación del plazo de tu cuota inicial' });
+  return contract;
+};
+
+const DEADLINE_OPTION_LABELS = { 15: '15 días', 30: '30 días' };
+
+/**
+ * The deadline chosen in «Cambiar plazo de la inicial»: 15 or 30 days from the contract
+ * date, or N more days over the current deadline (over today once it has passed).
+ */
+export const resolveNewDeadline = ({ option, extraDays, contractDate, currentDeadline, today = new Date() }) => {
+  if (option === '15' || option === '30') {
+    return fromCalendarDate(addDays(toCalendarDate(contractDate), Number(option)));
+  }
+  if (option !== 'more') throw new AppError('Elige 15 días, 30 días o más días', 400);
+  const days = Number(extraDays);
+  if (!Number.isInteger(days) || days < 1 || days > 365) {
+    throw new AppError('Los días adicionales deben ser un número entre 1 y 365', 400);
+  }
+  const todayCal = toCalendarDate(today);
+  const current = currentDeadline ? toCalendarDate(currentDeadline) : todayCal;
+  const base = compareCalendar(current, todayCal) < 0 ? todayCal : current;
+  return fromCalendarDate(addDays(base, days));
+};
+
+const LEGAL_ROLES = Object.keys(ROLE_PERMISSIONS)
+  .filter((role) => !['superadmin', 'cliente'].includes(role) && hasPermission(role, PERMISSIONS.CONTRATOS_LEGAL));
+
+/** Who can authorize a deadline change: active members of the project who can manage contracts. */
+export const deadlineAuthorizers = async ({ tenantId, companyId }) => {
+  const users = await User.find({ tenantId, status: 'active', role: { $in: LEGAL_ROLES } })
+    .populate('accountId', 'fullName').lean();
+  const members = new Set((await UserCompany.find({ tenantId, companyId, userId: { $in: users.map((u) => u._id) } })
+    .distinct('userId')).map(String));
+  return users
+    .filter((u) => u.role === 'tenant_admin' || members.has(String(u._id)))
+    .map((u) => ({ _id: u._id, name: u.accountId?.fullName || 'Sin nombre', role: u.role }))
+    .sort((x, y) => x.name.localeCompare(y.name, 'es'));
+};
+
+/**
+ * «Cambiar plazo de la inicial»: 15 or 30 days from the sale, or more days. Applies at once,
+ * with a mandatory note and an authorizer from the team; both people are recorded with their role.
+ */
+export const changeInitialDeadline = async ({ contractId, tenantId, companyId, body = {}, req }) => {
+  const reason = requireText(body.reason, 'La observación es obligatoria');
+  const authorizerId = mongoose.isValidObjectId(body.authorizedBy) ? String(body.authorizedBy) : null;
+  if (!authorizerId) throw new AppError('Elige quién autoriza el cambio', 400);
+
+  const contract = await loadContract({ contractId, tenantId, companyId });
+  if (SELLER_ROLES.includes(req?.user?.role)) {
+    const own = await sellerClientIds({ tenantId, companyId, userId: req.user.userId });
+    if (!own.some((id) => String(id) === String(contract.client))) throw new AppError('Contrato no encontrado', 404);
+  }
+  const authorizer = (await deadlineAuthorizers({ tenantId, companyId })).find((u) => String(u._id) === authorizerId);
+  if (!authorizer) throw new AppError('Quien autoriza debe ser del equipo del proyecto y poder gestionar contratos', 400);
+
+  const quotas = await loadQuotas({ contract, tenantId, companyId });
+  const initial = initialQuotasOf(quotas);
+  if (initial.length > 0 && initial.every((q) => q.status === 'pagado')) {
+    throw new AppError('La cuota inicial ya está pagada: no hay plazo que cambiar', 400);
+  }
+  const contractDate = contract.contractDate || contract.createdAt;
+  const today = new Date();
+  const newDeadline = resolveNewDeadline({
+    option: body.option, extraDays: body.extraDays, contractDate,
+    currentDeadline: latestDueDate(initial) || contract.initialDeadline, today,
+  });
+  const target = toCalendarDate(newDeadline);
+  if (compareCalendar(target, toCalendarDate(today)) < 0) throw new AppError('La nueva fecha límite no puede ser anterior a hoy', 400);
+  if (compareCalendar(target, toCalendarDate(contractDate)) < 0) {
+    throw new AppError('La nueva fecha límite no puede ser anterior a la fecha del contrato', 400);
+  }
+
+  const deadline = await applyInitialDeadline({ contract, quotas, newDeadline, allowShorten: true });
+  const extraDays = body.option === 'more' ? Number(body.extraDays) : undefined;
+  const optionLabel = extraDays ? `+${extraDays} días` : DEADLINE_OPTION_LABELS[body.option];
+  const signed = SIGNED_STATUSES.includes(contract.legalStatus);
+  if (signed) contract.legalStatus = 'con_otrosi';
+  const recordedByRole = req?.user?.role;
+  pushHistory(contract, {
+    kind: 'deadline_change',
+    summary: `Plazo de la cuota inicial cambiado del ${displayDate(deadline.from)} al ${displayDate(deadline.to)} (${optionLabel})`,
+    changes: { initialDeadline: deadline },
+    reason,
+    contractSigned: signed,
+    ...historyAuthor(req),
+    recordedByRole,
+    authorizedBy: authorizer._id,
+    authorizedByName: authorizer.name,
+    authorizedByRole: authorizer.role,
+    deadlineOption: body.option,
+    extraDays,
+  });
+  await contract.save();
+
+  await logAudit(req, {
+    action: 'CHANGE_INITIAL_DEADLINE',
+    module: 'CONTRACTS',
+    targetId: contract._id,
+    details: {
+      ...deadline, option: body.option, extraDays, reason, recordedByRole,
+      authorizedByName: authorizer.name, authorizedByRole: authorizer.role, asOtrosi: signed,
+    },
+  });
+  await sendUpdatedPlan({ contract, tenantId, companyId, reason: 'se cambió el plazo de tu cuota inicial' });
   return contract;
 };
 

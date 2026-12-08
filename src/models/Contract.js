@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 
 // Plan changes and legal states registered on the contract (approvals happen outside Operix)
 const planHistorySchema = new mongoose.Schema({
-  kind: { type: String, enum: ['extension', 'otrosi', 'recalculation', 'legal_status'], required: true },
+  kind: { type: String, enum: ['extension', 'otrosi', 'recalculation', 'legal_status', 'deadline_change'], required: true },
   summary: String,
   changes: mongoose.Schema.Types.Mixed,
   reason: String,
@@ -12,7 +12,15 @@ const planHistorySchema = new mongoose.Schema({
   contractSigned: Boolean,
   recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   recordedByName: String,
+  recordedByRole: String,
   recordedAt: { type: Date, default: Date.now },
+  // «Cambiar plazo de la inicial»: who authorized it and which option was chosen
+  authorizedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  authorizedByName: String,
+  authorizedByRole: String,
+  deadlineOption: { type: String, enum: ['15', '30', 'more'] },
+  extraDays: Number,
+  authorizerSeenAt: Date,
 }, { _id: true });
 
 const contractSchema = new mongoose.Schema({

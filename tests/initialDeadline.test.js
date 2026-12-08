@@ -24,8 +24,11 @@ import PaymentAttempt from '../src/models/PaymentAttempt.js';
 import AuditLog from '../src/models/AuditLog.js';
 
 // The initial quota's deadline: 15 or 30 days chosen at the sale
-const { buildSalePlan, toCalendarDate, toISODate } = rules;
+const { buildSalePlan, toCalendarDate, toISODate, addDays } = rules;
+const { resolveNewDeadline } = await import('../src/services/paymentPlan.service.js');
+const fromToday = (n) => toISODate(addDays(toCalendarDate(new Date()), n));
 const iso = (date) => toISODate(toCalendarDate(date));
+const compare = (date, isoDay) => rules.compareCalendar(toCalendarDate(date), toCalendarDate(isoDay));
 const stamp = Date.now();
 const password = 'Password123!';
 const email = (name) => `${name}.${stamp}@deadline.test`;
@@ -51,6 +54,26 @@ describe('Initial quota deadline chosen at the sale (rules)', () => {
   it('only 15, 30 or the project policy', () => {
     expect(() => plan(20)).toThrow('El plazo de la cuota inicial debe ser 15 o 30 días');
     expect(iso(plan(45, { initialDeadlineDays: 45 }).initialDeadline)).toBe('2027-02-24');
+  });
+});
+
+describe('resolveNewDeadline', () => {
+  const today = '2027-03-01';
+  const base = { contractDate: '2027-02-10', currentDeadline: '2027-03-12', today };
+  it('15 or 30 days from the contract date', () => {
+    expect(iso(resolveNewDeadline({ ...base, option: '15' }))).toBe('2027-02-25');
+    expect(iso(resolveNewDeadline({ ...base, option: '30' }))).toBe('2027-03-12');
+  });
+  it('more days over the current deadline, or over today once it has passed', () => {
+    expect(iso(resolveNewDeadline({ ...base, option: 'more', extraDays: 10 }))).toBe('2027-03-22');
+    expect(iso(resolveNewDeadline({ ...base, currentDeadline: '2027-03-01', option: 'more', extraDays: 5 }))).toBe('2027-03-06');
+    expect(iso(resolveNewDeadline({ ...base, currentDeadline: '2027-02-20', option: 'more', extraDays: 5 }))).toBe('2027-03-06');
+  });
+  it('rejects an unknown option or a bad number of days', () => {
+    expect(() => resolveNewDeadline({ ...base, option: '45' })).toThrow('Elige 15 días, 30 días o más días');
+    expect(() => resolveNewDeadline({ ...base, option: 'more', extraDays: 0 })).toThrow('Los días adicionales deben ser un número entre 1 y 365');
+    expect(() => resolveNewDeadline({ ...base, option: 'more', extraDays: 2.5 })).toThrow('Los días adicionales deben ser un número entre 1 y 365');
+    expect(() => resolveNewDeadline({ ...base, option: 'more', extraDays: 366 })).toThrow('Los días adicionales deben ser un número entre 1 y 365');
   });
 });
 
@@ -132,5 +155,121 @@ describe('Initial quota deadline (API)', () => {
       expect(await Contract.countDocuments({ lot: lot._id })).toBe(0);
     });
   });
-});
 
+  describe('change after the sale', () => {
+    let gerente;
+    let vendedor;
+    let inactive;
+    let outsider;
+
+    beforeAll(async () => {
+      gerente = await createMember(a, 'gerente');
+      vendedor = await createMember(a, 'vendedor');
+      inactive = await createMember(a, 'jefe_cartera');
+      await User.updateOne({ _id: inactive.userId }, { status: 'inactive' });
+      outsider = await createMember(b, 'gerente', { suffix: '-b' });
+    });
+
+    const sell = async (body = {}) => {
+      const lot = await newLot();
+      const res = await request(app).post(`/api/lots/${lot._id}/sell?companyId=${a.companyId}`).set(auth(a.token)).send(sale(lot, body));
+      if (res.statusCode !== 200) throw new Error(`sell failed: ${JSON.stringify(res.body)}`);
+      return res.body.data.contract._id;
+    };
+    const change = (contractId, body, token = a.token) => request(app)
+      .post(`/api/contracts/${contractId}/initial-deadline?companyId=${a.companyId}`).set(auth(token))
+      .send({ reason: 'El cliente pidió más tiempo', authorizedBy: gerente.userId, ...body });
+    const deadlineOf = async (id) => iso((await Contract.findById(id)).initialDeadline);
+
+    it('shortens 30 days to 15 and records who did it and who authorized it', async () => {
+      const id = await sell({ contractDate: fromToday(-2), initialDeadlineDays: 30 });
+      const res = await change(id, { option: '15' });
+      expect(res.statusCode).toBe(200);
+      expect(await deadlineOf(id)).toBe(fromToday(13));
+      const contract = await Contract.findById(id);
+      const entry = contract.planHistory[contract.planHistory.length - 1];
+      expect(entry.kind).toBe('deadline_change');
+      expect(entry.reason).toBe('El cliente pidió más tiempo');
+      expect(entry.recordedByName).toBeTruthy();
+      expect(entry.recordedByRole).toBe('tenant_admin');
+      expect(entry.authorizedByName).toBe('Member gerente');
+      expect(entry.authorizedByRole).toBe('gerente');
+      expect(entry.deadlineOption).toBe('15');
+      expect(entry.summary).toContain('(15 días)');
+      const initial = await Quota.find({ contract: id, type: 'inicial', number: { $gt: 0 } });
+      expect(initial.map((q) => iso(q.dueDate))).toEqual([fromToday(13)]);
+      expect(await AuditLog.countDocuments({ targetId: id, action: 'CHANGE_INITIAL_DEADLINE' })).toBe(1);
+    });
+
+    it('extends 15 days to 30', async () => {
+      const id = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 15 });
+      expect((await change(id, { option: '30' })).statusCode).toBe(200);
+      expect(await deadlineOf(id)).toBe(fromToday(29));
+    });
+
+    it('more days over a future deadline, or over today once it has passed', async () => {
+      const future = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 15 });
+      const res = await change(future, { option: 'more', extraDays: 10 });
+      expect(res.statusCode).toBe(200);
+      expect(await deadlineOf(future)).toBe(fromToday(24));
+      const entry = (await Contract.findById(future)).planHistory.pop();
+      expect(entry.extraDays).toBe(10);
+      expect(entry.summary).toContain('(+10 días)');
+
+      const overdue = await sell({ contractDate: fromToday(-40), initialDeadlineDays: 30 });
+      expect((await change(overdue, { option: 'more', extraDays: 10 })).statusCode).toBe(200);
+      expect(await deadlineOf(overdue)).toBe(fromToday(10));
+    });
+
+    it('rejects the same date, a date before today, and missing data', async () => {
+      const id = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 30 });
+      expect((await change(id, { option: '30' })).body.message).toMatch(/igual al actual/);
+      const old = await sell({ contractDate: fromToday(-20), initialDeadlineDays: 30 });
+      const past = await change(old, { option: '15' });
+      expect(past.statusCode).toBe(400);
+      expect(past.body.message).toBe('La nueva fecha límite no puede ser anterior a hoy');
+      expect(await deadlineOf(old)).toBe(fromToday(10));
+      expect((await change(id, { option: '15', reason: '  ' })).statusCode).toBe(400);
+      expect((await change(id, { option: '15', authorizedBy: undefined })).statusCode).toBe(400);
+      expect(await deadlineOf(id)).toBe(fromToday(29));
+    });
+
+    it('the authorizer must be an active member of the project with CONTRATOS_LEGAL', async () => {
+      const id = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 30 });
+      for (const who of [vendedor, inactive, outsider]) {
+        const res = await change(id, { option: '15', authorizedBy: who.userId });
+        expect(res.statusCode).toBe(400);
+        expect(res.body.message).toBe('Quien autoriza debe ser del equipo del proyecto y poder gestionar contratos');
+      }
+      expect(await deadlineOf(id)).toBe(fromToday(29));
+    });
+
+    it('fixed initial quotas after a shorter deadline move to it with the same value', async () => {
+      await Company.updateOne({ _id: a.companyId }, { $set: { 'paymentPlanPolicy.initialDeadlineDays': 100, 'paymentPlanPolicy.initialQuotaMode': 'fixed' } });
+      let id;
+      try {
+        id = await sell({ contractDate: fromToday(-2), initialQuotaMode: 'fixed', initialQuotasCount: 3 });
+      } finally {
+        await Company.updateOne({ _id: a.companyId }, { $unset: { 'paymentPlanPolicy.initialDeadlineDays': 1, 'paymentPlanPolicy.initialQuotaMode': 1 } });
+      }
+      const before = await Quota.find({ contract: id }).sort({ type: 1, number: 1 });
+      const total = before.reduce((sum, q) => sum + q.amount, 0);
+      expect((await change(id, { option: '30' })).statusCode).toBe(200);
+      const initial = await Quota.find({ contract: id, type: 'inicial', number: { $gt: 0 } }).sort({ number: 1 });
+      expect(initial).toHaveLength(3);
+      initial.forEach((q) => expect(compare(q.dueDate, fromToday(28))).toBeLessThanOrEqual(0));
+      expect(iso(initial[2].dueDate)).toBe(fromToday(28));
+      expect(initial.map((q) => q.amount)).toEqual(before.filter((q) => q.type === 'inicial' && q.number > 0).map((q) => q.amount));
+      const after = await Quota.find({ contract: id });
+      expect(after.reduce((sum, q) => sum + q.amount, 0)).toBe(total);
+    });
+
+    it('nothing to change once the initial quota is paid', async () => {
+      const id = await sell({ contractDate: fromToday(-1), initialDeadlineDays: 30 });
+      await Quota.updateMany({ contract: id, type: 'inicial' }, { status: 'pagado' });
+      const res = await change(id, { option: '15' });
+      expect(res.statusCode).toBe(400);
+      expect(res.body.message).toMatch(/La cuota inicial ya está pagada/);
+    });
+  });
+});
