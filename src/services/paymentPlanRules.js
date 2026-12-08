@@ -14,6 +14,9 @@ export const PLAN_RULES_VERSION = 'v2';
 
 export const INITIAL_QUOTA_MODES = ['free', 'fixed'];
 
+/** Days the seller can give for the initial quota at the sale, besides the project's own policy */
+export const ALLOWED_INITIAL_DEADLINE_DAYS = [15, 30];
+
 export const DEFAULT_PAYMENT_PLAN_POLICY = Object.freeze({
   initialDeadlineDays: 30,
   allowedPaymentDays: [5, 15, 20, 30],
@@ -185,8 +188,17 @@ export const buildSalePlan = ({
   initialQuotasCount = 1,
   earlyStart = false,
   maxInstallments = 24,
+  initialDeadlineDays,
 }) => {
   const policy = resolvePaymentPlanPolicy(rawPolicy);
+  // 15 or 30 days chosen at the sale; without a choice, the project's policy
+  if (initialDeadlineDays !== undefined && initialDeadlineDays !== null && initialDeadlineDays !== '') {
+    const days = Number(initialDeadlineDays);
+    if (![...ALLOWED_INITIAL_DEADLINE_DAYS, policy.initialDeadlineDays].includes(days)) {
+      throw new AppError('El plazo de la cuota inicial debe ser 15 o 30 días', 400);
+    }
+    policy.initialDeadlineDays = days;
+  }
   const day = paymentDay === undefined || paymentDay === null || paymentDay === ''
     ? policy.allowedPaymentDays[0]
     : Number(paymentDay);

@@ -718,6 +718,7 @@ const buildPlanForSale = async ({ lot, body, tenantId, companyId }) => {
     initialQuotaMode,
     earlyStart = false,
     bonusId,
+    initialDeadlineDays,
   } = body;
 
   let bonus = null;
@@ -750,6 +751,7 @@ const buildPlanForSale = async ({ lot, body, tenantId, companyId }) => {
     initialQuotasCount,
     earlyStart,
     maxInstallments: lot.maxInstallments !== undefined ? lot.maxInstallments : 24,
+    initialDeadlineDays,
   });
   return { plan, bonus, finalTotalValue, saleDate };
 };
