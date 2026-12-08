@@ -28,14 +28,12 @@ const metaWhatsAppProvider = {
   send: async (to, message) => {
     try {
       const { whatsappService } = await import('../services/whatsapp.service.js');
-      const config = {
-        accessToken: process.env.WHATSAPP_ACCESS_TOKEN,
-        phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
-        wabaId: process.env.WHATSAPP_WABA_ID
-      };
+      // Operix's sender number of the panel, or the WHATSAPP_* variables when none is chosen
+      const { getServerWhatsAppAccount } = await import('../services/platformWhatsapp.service.js');
+      const config = await getServerWhatsAppAccount();
 
-      if (!config.accessToken || !config.phoneNumberId) {
-        throw new Error('Meta WhatsApp is not configured in environment variables');
+      if (!config?.accessToken || !config?.phoneNumberId) {
+        throw new Error('Operix has no WhatsApp number: no sender in the panel and no WHATSAPP_* variables');
       }
 
       const result = await whatsappService.sendTextMessage(config, to, message);

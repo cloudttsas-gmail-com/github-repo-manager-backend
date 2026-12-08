@@ -15,7 +15,9 @@ import { actorOf, assertEditAllowed, ensureBaseline, findVersion, listVersions, 
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
 import AppError from '../utils/AppError.js';
-import { GRAPH_API_URL, GRAPH_API_VERSION } from '../config/meta.js';
+import { GRAPH_API_VERSION } from '../config/meta.js';
+import { connectMetaNumber } from '../services/metaNumbers.service.js';
+import { isPlatformPhoneNumberId } from '../services/platformWhatsapp.service.js';
 import crypto from 'crypto';
 
 /**
@@ -126,6 +128,11 @@ const processInboundMessage = async (value, messageData) => {
 
     // Find company by phone ID
     const company = await Company.findOne({ 'integrations.whatsappPhoneId': phoneId });
+    // Operix's own numbers have no project: their chats with the inmobiliarias come with the campaigns section
+    if (!company && await isPlatformPhoneNumberId(phoneId)) {
+      console.log(`[WHATSAPP WEBHOOK] ${messageData.type} message to an Operix number, only logged`);
+      return;
+    }
     if (!company) {
       console.warn('[WHATSAPP WEBHOOK] message for an unknown phone number ID');
       return;
@@ -695,110 +702,15 @@ export const connect = async (req, res, next) => {
     const { code, wabaId: passedWabaId, phoneNumberId: passedPhoneNumberId } = req.body;
     // Coexistence (the default) keeps the number in the WhatsApp Business app; cloud connects a new number
     const mode = req.body.mode === 'cloud' ? 'cloud' : 'coexistence';
-    
+
     // The number is connected to the active project
     const company = await activeCompany(req);
     if (!company) return next(new AppError('Empresa no encontrada', 404));
 
-    const appId = process.env.META_APP_ID;
-    const appSecret = process.env.META_APP_SECRET;
-    if (!appId || !appSecret) {
-      return next(new AppError('META_APP_ID y META_APP_SECRET son requeridos en el servidor', 500));
-    }
-
-    let accessToken;
-    const isAccessToken = code.startsWith('EA');
-    if (isAccessToken) {
-      accessToken = code;
-    } else {
-      const tokenRes = await fetch(
-        `${GRAPH_API_URL}/oauth/access_token?${new URLSearchParams({
-          client_id: appId,
-          client_secret: appSecret,
-          code,
-        }).toString()}`
-      );
-      const tokenData = await tokenRes.json();
-      if (tokenData.error) {
-        return next(new AppError(`Error de autenticación: ${tokenData.error.message}`, 400));
-      }
-      accessToken = tokenData.access_token;
-    }
-
-    let wabaId = passedWabaId || '';
-    let phoneNumberId = passedPhoneNumberId || '';
-    let displayPhoneNumber = '';
-    let verifiedName = '';
-
-    // Simplified Fallback logic
-    if (!wabaId || !phoneNumberId || wabaId === phoneNumberId) {
-      try {
-        const debugRes = await fetch(`${GRAPH_API_URL}/debug_token?input_token=${accessToken}&access_token=${appId}|${appSecret}`);
-        const debugData = await debugRes.json();
-        if (debugData.data?.granular_scopes) {
-          for (const scope of debugData.data.granular_scopes) {
-            if (scope.scope === 'whatsapp_business_management' && scope.target_ids?.length) {
-              wabaId = scope.target_ids[0];
-            }
-            if (scope.scope === 'whatsapp_business_messaging' && scope.target_ids?.length) {
-              phoneNumberId = scope.target_ids[0];
-            }
-          }
-        }
-      } catch (err) {}
-    }
-
-    if (!wabaId || !phoneNumberId || wabaId === phoneNumberId) {
-       try {
-         const wabaRes = await fetch(`${GRAPH_API_URL}/me?fields=whatsapp_business_accounts`, { headers: { Authorization: `Bearer ${accessToken}` } });
-         const wabaData = await wabaRes.json();
-         const accounts = wabaData.whatsapp_business_accounts?.data || wabaData.data;
-         if (accounts && accounts.length > 0) {
-           if (!wabaId || wabaId === phoneNumberId) wabaId = accounts[0].id;
-           const phoneRes = await fetch(`${GRAPH_API_URL}/${wabaId}/phone_numbers?fields=display_phone_number,verified_name,id`, { headers: { Authorization: `Bearer ${accessToken}` } });
-           const phoneData = await phoneRes.json();
-           if (phoneData.data && phoneData.data.length > 0) {
-             phoneNumberId = phoneData.data[0].id;
-           }
-         }
-       } catch (err) {}
-    }
-
-    if (phoneNumberId) {
-      try {
-        const phoneRes = await fetch(`${GRAPH_API_URL}/${phoneNumberId}?fields=display_phone_number,verified_name`, { headers: { Authorization: `Bearer ${accessToken}` } });
-        const phoneData = await phoneRes.json();
-        if (phoneData.display_phone_number) {
-          displayPhoneNumber = phoneData.display_phone_number;
-          verifiedName = phoneData.verified_name || '';
-        }
-      } catch (err) {}
-    }
-
-    if (!wabaId || !phoneNumberId) {
-      return next(new AppError('No se pudo identificar tu cuenta o número de WhatsApp.', 400));
-    }
-
-    // Subscribe to webhooks
-    try {
-      await fetch(`${GRAPH_API_URL}/${wabaId}/subscribed_apps`, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` } });
-    } catch(err) {}
-
-    // A new number has to be registered on the Cloud API, with a two-step verification PIN;
-    // a coexistence number is already registered by the WhatsApp Business app
-    let pin;
-    if (mode === 'cloud') {
-      pin = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-      const registerRes = await fetch(`${GRAPH_API_URL}/${phoneNumberId}/register`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messaging_product: 'whatsapp', pin }),
-      });
-      const registerData = await registerRes.json().catch(() => ({}));
-      if (!registerRes.ok || registerData.error) {
-        return next(new AppError(`Meta no registró el número: ${registerData.error?.message || 'error desconocido'}`, 502));
-      }
-    }
+    // Code exchange, subscription and (cloud) registration with a random PIN; nothing is saved if Meta fails
+    const { accessToken, wabaId, phoneNumberId, displayPhoneNumber, verifiedName, pin } = await connectMetaNumber({
+      code, wabaId: passedWabaId, phoneNumberId: passedPhoneNumberId, mode,
+    });
 
     company.integrations = {
       ...(company.integrations || {}),

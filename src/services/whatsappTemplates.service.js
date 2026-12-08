@@ -4,6 +4,7 @@ import { whatsappService } from './whatsapp.service.js';
 import AppError from '../utils/AppError.js';
 import { agencyName, inProject } from '../utils/agency.js';
 import { recordVersion } from './templateHistory.service.js';
+import { serverAccountForCompany } from './platformWhatsapp.service.js';
 import Lot from '../models/Lot.js';
 import Quota from '../models/Quota.js';
 import Contract from '../models/Contract.js';
@@ -22,8 +23,9 @@ const LANGUAGE = 'es';
 const FOOTER_MAX = 60;
 
 /**
- * The account a company sends from: its own connection, or (development only) the server
- * account for the project slugs listed in WHATSAPP_SERVER_ACCOUNT_SLUGS.
+ * The account a company sends from: its own connection or, outside production, Operix's sender
+ * number for the projects listed in the panel (or in WHATSAPP_SERVER_ACCOUNT_SLUGS until that list
+ * is saved). See serverAccountForCompany.
  */
 export const companyWhatsAppAccount = (company) => {
   const integrations = company?.integrations || {};
@@ -35,16 +37,8 @@ export const companyWhatsAppAccount = (company) => {
       own: true,
     };
   }
-  const allowed = (process.env.WHATSAPP_SERVER_ACCOUNT_SLUGS || '').split(',').map((s) => s.trim()).filter(Boolean);
-  if (company?.slug && allowed.includes(company.slug) && process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID) {
-    return {
-      accessToken: process.env.WHATSAPP_ACCESS_TOKEN,
-      phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
-      wabaId: process.env.WHATSAPP_WABA_ID,
-      own: false,
-    };
-  }
-  return null;
+  const server = serverAccountForCompany(company);
+  return server ? { accessToken: server.accessToken, phoneNumberId: server.phoneNumberId, wabaId: server.wabaId, own: false } : null;
 };
 
 const frontendUrl = () => (process.env.FRONTEND_URL || 'http://localhost:3002').replace(/\/$/, '');
