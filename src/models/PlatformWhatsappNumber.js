@@ -14,6 +14,8 @@ const platformWhatsappNumberSchema = new mongoose.Schema({
   verifiedName: String,
   nameStatus: String,
   mode: { type: String, enum: ['cloud', 'coexistence'], required: true },
+  // signup: Meta's Embedded Signup; manual: ids and a system user token typed by the superadmin
+  source: { type: String, enum: ['signup', 'manual'], default: 'signup' },
   // What Meta says about the number: CONNECTED, PENDING, FLAGGED… (empty until it is read)
   status: String,
   qualityRating: String,

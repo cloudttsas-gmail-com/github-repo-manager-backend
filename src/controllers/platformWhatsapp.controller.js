@@ -8,7 +8,7 @@ import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { encryptSecret, hasPlatformSecretsKey } from '../utils/secretBox.js';
 import { escapeRegex } from '../utils/regex.js';
-import { connectMetaNumber, releaseMetaNumber, fetchNumberStatus } from '../services/metaNumbers.service.js';
+import { connectMetaNumber, verifyManualNumber, releaseMetaNumber, fetchNumberStatus } from '../services/metaNumbers.service.js';
 import {
   SETTING_KEY, PLATFORM_TEMPLATES, accountOfNumber, envWhatsAppAccount, ensurePlatformTemplates, loadSetting,
   maskPhone, refreshServerWhatsApp, reviewTemplates, sendPlatformTemplate, serverProjectsEnabled,
@@ -93,6 +93,76 @@ export const getOverview = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
+/**
+ * Keeps a number Meta already accepted: encrypted token and PIN, its status on Meta, and the first
+ * number becomes the sender. Answers 201, or 409 when the number is already there.
+ */
+const saveNumber = async (req, res, connected, source) => {
+  const status = await fetchNumberStatus(connected);
+  let number;
+  try {
+    number = await PlatformWhatsappNumber.create({
+      wabaId: connected.wabaId,
+      wabaName: status.wabaName,
+      phoneNumberId: connected.phoneNumberId,
+      displayPhone: status.displayPhone || connected.displayPhoneNumber,
+      verifiedName: status.verifiedName || connected.verifiedName,
+      nameStatus: status.nameStatus,
+      mode: connected.mode,
+      source,
+      status: status.status,
+      qualityRating: status.qualityRating,
+      messagingLimit: status.messagingLimit,
+      accessTokenEncrypted: encryptSecret(connected.accessToken),
+      pinEncrypted: connected.pin ? encryptSecret(connected.pin) : undefined,
+      connectedBy: { accountId: req.user.accountId, name: req.user.fullName, email: req.user.email },
+      lastCheckedAt: status.error ? undefined : new Date(),
+      lastCheckError: status.error,
+    });
+  } catch (error) {
+    if (error?.code === 11000) throw new AppError('Ese número ya está conectado a Operix.', 409);
+    throw error;
+  }
+
+  // The first number becomes the sender; later ones wait until someone chooses them
+  await loadSetting();
+  let isSender = false;
+  if (await PlatformWhatsappNumber.countDocuments() === 1) {
+    const promoted = await PlatformSetting.updateOne({ key: SETTING_KEY, senderNumberId: null }, { $set: { senderNumberId: number._id } });
+    isSender = promoted.modifiedCount === 1;
+  }
+  await changed();
+
+  await audit(req, source === 'manual' ? 'REGISTER_MANUAL' : 'CONNECT', number._id, { phone: number.displayPhone, wabaId: number.wabaId, mode: number.mode, isSender });
+  res.status(201).json({ success: true, data: { number: { ...number.toJSON(), isSender } } });
+};
+
+/**
+ * POST /numbers/manual { phoneNumberId, wabaId, accessToken, mode?, pin? }: keeps a number typed
+ * by hand, for an account the Embedded Signup cannot pick (Operix SAS owns Operix's Meta app).
+ * Meta checks the token, the WABA and the number first; nothing is kept when a check fails.
+ */
+export const registerManualNumber = async (req, res, next) => {
+  try {
+    const phoneNumberId = digits(req.body?.phoneNumberId);
+    const wabaId = digits(req.body?.wabaId);
+    const accessToken = String(req.body?.accessToken || '').trim();
+    const mode = req.body?.mode === 'coexistence' ? 'coexistence' : 'cloud';
+    const pin = req.body?.pin ? String(req.body.pin) : undefined;
+    if (!phoneNumberId || !wabaId || !accessToken) {
+      return next(new AppError('Escribe el identificador del número, el de la cuenta de WhatsApp (WABA) y el token.', 400));
+    }
+    if (pin && (mode !== 'cloud' || !/^\d{6}$/.test(pin))) {
+      return next(new AppError('El PIN es de 6 dígitos y solo sirve para registrar un número de la Cloud API.', 400));
+    }
+    if (!hasPlatformSecretsKey()) return next(new AppError('Falta la variable PLATFORM_SECRETS_KEY en el servidor: sin ella Operix no guarda el token del número.', 503));
+    if (await PlatformWhatsappNumber.exists({ phoneNumberId })) return next(new AppError('Ese número ya está conectado a Operix.', 409));
+
+    const verified = await verifyManualNumber({ accessToken, wabaId, phoneNumberId, mode, pin });
+    await saveNumber(req, res, verified, 'manual');
+  } catch (error) { next(error); }
+};
+
 /** POST /numbers { code, wabaId, phoneNumberId, mode, pin? }: connects a number to Operix's app. */
 export const connectNumber = async (req, res, next) => {
   try {
@@ -112,43 +182,7 @@ export const connectNumber = async (req, res, next) => {
     if (await PlatformWhatsappNumber.exists({ phoneNumberId: connected.phoneNumberId })) {
       return next(new AppError('Ese número ya está conectado a Operix.', 409));
     }
-    const status = await fetchNumberStatus(connected);
-
-    let number;
-    try {
-      number = await PlatformWhatsappNumber.create({
-        wabaId: connected.wabaId,
-        wabaName: status.wabaName,
-        phoneNumberId: connected.phoneNumberId,
-        displayPhone: status.displayPhone || connected.displayPhoneNumber,
-        verifiedName: status.verifiedName || connected.verifiedName,
-        nameStatus: status.nameStatus,
-        mode,
-        status: status.status,
-        qualityRating: status.qualityRating,
-        messagingLimit: status.messagingLimit,
-        accessTokenEncrypted: encryptSecret(connected.accessToken),
-        pinEncrypted: encryptSecret(connected.pin),
-        connectedBy: { accountId: req.user.accountId, name: req.user.fullName, email: req.user.email },
-        lastCheckedAt: status.error ? undefined : new Date(),
-        lastCheckError: status.error,
-      });
-    } catch (error) {
-      if (error?.code === 11000) return next(new AppError('Ese número ya está conectado a Operix.', 409));
-      throw error;
-    }
-
-    // The first number becomes the sender; later ones wait until someone chooses them
-    await loadSetting();
-    let isSender = false;
-    if (await PlatformWhatsappNumber.countDocuments() === 1) {
-      const promoted = await PlatformSetting.updateOne({ key: SETTING_KEY, senderNumberId: null }, { $set: { senderNumberId: number._id } });
-      isSender = promoted.modifiedCount === 1;
-    }
-    await changed();
-
-    await audit(req, 'CONNECT', number._id, { phone: number.displayPhone, wabaId: number.wabaId, mode, isSender });
-    res.status(201).json({ success: true, data: { number: { ...number.toJSON(), isSender } } });
+    await saveNumber(req, res, connected, 'signup');
   } catch (error) { next(error); }
 };
 

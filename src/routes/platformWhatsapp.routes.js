@@ -1,7 +1,8 @@
 import express from 'express';
 import { protect, restrictTo } from '../middleware/auth.js';
 import {
-  getOverview, connectNumber, refreshNumber, setSender, disconnectNumber, releaseNumber,
+  getOverview, connectNumber,
+  registerManualNumber, refreshNumber, setSender, disconnectNumber, releaseNumber,
   getWabaTemplates, createWabaTemplates, sendTest, searchProjects, setServerProjects, getHistory,
 } from '../controllers/platformWhatsapp.controller.js';
 
@@ -14,6 +15,7 @@ router.get('/', getOverview);
 router.get('/history', getHistory);
 router.get('/projects', searchProjects);
 router.post('/numbers', connectNumber);
+router.post('/numbers/manual', registerManualNumber);
 router.post('/numbers/:id/refresh', refreshNumber);
 router.delete('/numbers/:id', disconnectNumber);
 router.post('/numbers/:id/release', releaseNumber);
