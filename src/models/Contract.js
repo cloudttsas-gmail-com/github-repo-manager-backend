@@ -82,6 +82,8 @@ const contractSchema = new mongoose.Schema({
     initialQuotaMode: { type: String, enum: ['free', 'fixed'] },
   },
   initialDeadline: Date,
+  // Interest policy in force when it was sold (resolveInterestPolicy); a later change of the policy never rewrites it
+  interestPolicy: { type: mongoose.Schema.Types.Mixed, default: undefined },
   // Legal state registered by the company; no default so older contracts stay unregistered
   legalStatus: { type: String, enum: ['sin_firmar', 'firmado', 'con_otrosi'] },
   signedAt: Date,

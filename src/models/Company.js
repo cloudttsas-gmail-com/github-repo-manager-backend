@@ -97,6 +97,8 @@ const companySchema = new mongoose.Schema({
     allowInitialModeOverride: Boolean,
     maxOrdinaryQuotas: Number,
   },
+  // Interest charged in this project, only the fields that differ from the agency (interestPolicy.service.js)
+  interestPolicy: { type: mongoose.Schema.Types.Mixed, default: undefined },
   // When and how often buyers may be contacted, within the limits of Ley 2300 (LEGAL_CONTACT_POLICY); a project can only narrow them
   contactPolicy: {
     weekdayStart: Number,

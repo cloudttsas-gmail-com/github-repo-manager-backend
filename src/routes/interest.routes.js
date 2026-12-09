@@ -1,9 +1,15 @@
 import express from 'express';
-import { protect, restrictTo } from '../middleware/auth.js';
+import { protect, restrictTo, checkAnyPermission } from '../middleware/auth.js';
+import { tenantMiddleware } from '../middleware/tenant.js';
+import { companyMiddleware } from '../middleware/company.js';
+import { PERMISSIONS, hasPermission } from '../config/permissions.js';
+import Tenant from '../models/Tenant.js';
+import Company from '../models/Company.js';
 import UsuryRate from '../models/UsuryRate.js';
 import { currentUsury, monthlyRate, usuryOf } from '../services/usury.service.js';
 import { parseBusinessDate } from '../utils/dates.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { resolveInterestPolicy, validateInterestPolicy } from '../services/interestPolicy.service.js';
 
 // Configuración › Intereses: the usury rate and the interest policy of the agency and its projects
 const router = express.Router();
@@ -44,6 +50,68 @@ router.post('/usury', restrictTo('superadmin'), async (req, res) => {
     res.status(201).json({ success: true, data: rate });
   } catch (error) {
     res.status(500).json({ success: false, message: 'No se pudo guardar la tasa de usura' });
+  }
+});
+
+const AGENCY_EDITORS = ['tenant_admin', 'superadmin'];
+const projectScope = [tenantMiddleware, companyMiddleware];
+
+const policyAnswer = (tenant, company) => ({
+  tenant: tenant?.interestPolicy || {},
+  project: company?.interestPolicy || {},
+  effective: resolveInterestPolicy(tenant?.interestPolicy, company?.interestPolicy),
+});
+
+/** GET /api/interest/policy?companyId=: the agency values, the project's own and the result. */
+router.get('/policy', ...projectScope, checkAnyPermission([PERMISSIONS.CONFIG_TENANT, PERMISSIONS.LOTES_VIEW]), async (req, res, next) => {
+  try {
+    const [tenant, company, usury] = await Promise.all([
+      Tenant.findById(req.user.tenantId).select('interestPolicy').lean(),
+      Company.findOne({ _id: req.user.companyId, tenantId: req.user.tenantId }).select('interestPolicy').lean(),
+      currentUsury(),
+    ]);
+    res.json({ success: true, data: { ...policyAnswer(tenant, company), usury: usury.rate, stale: usury.stale } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * PUT /api/interest/policy?companyId= { scope, policy }: `tenant` changes the agency defaults (its
+ * owner only); `project` changes the active project (CONFIG_TENANT, on a project assigned to them).
+ * A null field goes back to inheriting.
+ */
+router.put('/policy', ...projectScope, async (req, res, next) => {
+  try {
+    const { scope, policy: input } = req.body || {};
+    if (!['tenant', 'project'].includes(scope)) return res.status(400).json({ success: false, message: 'Indica si cambias los valores de la inmobiliaria o los del proyecto.' });
+    if (scope === 'tenant' && !AGENCY_EDITORS.includes(req.user.role)) {
+      return res.status(403).json({ success: false, message: 'Solo el dueño de la inmobiliaria cambia sus valores por defecto.' });
+    }
+    if (scope === 'project' && !hasPermission(req.user.role, PERMISSIONS.CONFIG_TENANT)) {
+      return res.status(403).json({ success: false, message: 'No tienes permiso para configurar el proyecto.' });
+    }
+    const [tenant, company, usury] = await Promise.all([
+      Tenant.findById(req.user.tenantId),
+      Company.findOne({ _id: req.user.companyId, tenantId: req.user.tenantId }),
+      currentUsury(),
+    ]);
+    const target = scope === 'tenant' ? tenant : company;
+    const before = target.interestPolicy || {};
+    const { policy, warnings } = validateInterestPolicy(input, {
+      stored: before,
+      base: scope === 'project' ? tenant.interestPolicy : {},
+      usuryEA: usury.rate?.usuryEA ?? null,
+    });
+    target.interestPolicy = policy;
+    target.markModified('interestPolicy');
+    await target.save();
+    await logAudit(req, {
+      action: 'UPDATE_INTEREST_POLICY', module: 'INTEREST', targetId: target._id, details: { scope, before, after: policy },
+    });
+    res.json({ success: true, data: { ...policyAnswer(tenant, company), warnings } });
+  } catch (error) {
+    next(error);
   }
 });
 

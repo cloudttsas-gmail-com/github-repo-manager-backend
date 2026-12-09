@@ -45,6 +45,8 @@ const tenantSchema = new mongoose.Schema({
     trim: true,
     lowercase: true,
   },
+  // Interest the agency charges by default in its projects, only the fields it set (interestPolicy.service.js)
+  interestPolicy: { type: mongoose.Schema.Types.Mixed, default: undefined },
 }, {
   timestamps: true,
 });
