@@ -71,6 +71,26 @@ describe('Public payment flow and bank scoping', () => {
     expect(statuses).toEqual([200, 200, 200, 429]);
   });
 
+  it('a code that could not be sent does not count toward the limit', async () => {
+    await Client.create({
+      tenantId: a.tenantId, companyId: a.companyId, name: 'Buyer Without WhatsApp',
+      idNumber: `Q${stamp}`, phone: '3007654321', email: `buyer2.${stamp}@public.test`,
+    });
+    const send = (type) => request(app).post(`/api/public/${slug}/verification/send-code`)
+      .send({ idNumber: `Q${stamp}`, type });
+    const previous = process.env.ENABLE_NOTIFICATIONS;
+    process.env.ENABLE_NOTIFICATIONS = 'true'; // the project has no WhatsApp number, so the send fails
+    const failed = [];
+    try {
+      for (let i = 0; i < 3; i++) failed.push(await send('phone'));
+    } finally {
+      process.env.ENABLE_NOTIFICATIONS = previous;
+    }
+    expect(failed.map((r) => r.statusCode)).toEqual([502, 502, 502]);
+    expect(failed[0].body.message).toMatch(/no tiene un número de WhatsApp conectado/);
+    expect((await send('email')).statusCode).toBe(200);
+  });
+
   it('bulk bank loads stay in the requester company', async () => {
     const res = await request(app).post(`/api/banks/bulk?companyId=${a.companyId}`)
       .set('Authorization', `Bearer ${a.token}`)

@@ -44,6 +44,11 @@ const verificationTokenSchema = new mongoose.Schema({
     type: Boolean,
     default: false,
   },
+  // The provider could not deliver it: it never reached the buyer, so it does not count toward the limit
+  sendFailed: {
+    type: Boolean,
+    default: false,
+  },
   attempts: {
     type: Number,
     default: 0,
