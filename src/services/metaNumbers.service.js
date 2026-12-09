@@ -110,6 +110,68 @@ export const connectMetaNumber = async ({ code, wabaId: passedWabaId, phoneNumbe
   return { accessToken, wabaId, phoneNumberId, displayPhoneNumber, verifiedName, mode, pin };
 };
 
+/**
+ * Checks a number given by hand (phone number ID, WABA ID and a system user token) before Operix
+ * keeps it. Used when the Embedded Signup cannot pick the account, as with Operix SAS, which owns
+ * Operix's Meta app. In order, every step stops with AppError 400 (or 502 when Meta is down):
+ * 1. the token is valid, does not expire and has both WhatsApp permissions (GET /debug_token,
+ *    skipped without META_APP_ID / META_APP_SECRET);
+ * 2. the WABA lists the number (GET /{waba-id}/phone_numbers);
+ * 3. with a PIN, the number is registered on the Cloud API (POST /{phone-number-id}/register);
+ * 4. Operix's app is subscribed to the WABA webhooks (POST /{waba-id}/subscribed_apps).
+ * Returns the same shape as connectMetaNumber.
+ */
+export const verifyManualNumber = async ({ accessToken, wabaId, phoneNumberId, mode = 'cloud', pin }) => {
+  const call = async (url, options) => {
+    const res = await fetch(url, { signal: AbortSignal.timeout(20000), ...options })
+      .catch(() => { throw new AppError('No se pudo conectar con WhatsApp (Meta). Intenta de nuevo en unos minutos.', 502); });
+    return { res, data: await readJson(res) };
+  };
+  const failed = ({ res, data }) => !res.ok || Boolean(data.error);
+
+  const appId = process.env.META_APP_ID;
+  const appSecret = process.env.META_APP_SECRET;
+  if (appId && appSecret) {
+    const debug = await call(`${GRAPH_API_URL}/debug_token?${new URLSearchParams({ input_token: accessToken, access_token: `${appId}|${appSecret}` })}`);
+    const info = debug.data.data || {};
+    if (failed(debug) || !info.is_valid) {
+      throw new AppError(`Meta no acepta el token: ${metaMessage(debug.data, info.error?.message || 'token inválido')}`, 400);
+    }
+    if (Number(info.expires_at) > 0) {
+      throw new AppError('Ese token vence. Usa un token permanente de un usuario del sistema (Configuración del negocio › Usuarios del sistema).', 400);
+    }
+    const scopes = new Set(info.scopes || []);
+    const missing = ['whatsapp_business_management', 'whatsapp_business_messaging'].filter((s) => !scopes.has(s));
+    if (missing.length) throw new AppError(`Al token le faltan permisos: ${missing.join(', ')}.`, 400);
+  }
+
+  const list = await call(`${GRAPH_API_URL}/${wabaId}/phone_numbers?fields=id,display_phone_number,verified_name`, { headers: bearer(accessToken) });
+  if (failed(list)) {
+    throw new AppError(`Meta no deja leer esa cuenta de WhatsApp (WABA) con ese token: ${metaMessage(list.data, 'error desconocido')}`, 400);
+  }
+  const phone = (list.data.data || []).find((p) => String(p.id) === String(phoneNumberId));
+  if (!phone) throw new AppError('Ese número no está en esa cuenta de WhatsApp (WABA). Revisa los dos identificadores.', 400);
+
+  if (pin) {
+    const register = await call(`${GRAPH_API_URL}/${phoneNumberId}/register`, {
+      method: 'POST',
+      headers: { ...bearer(accessToken), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', pin }),
+    });
+    if (failed(register)) throw new AppError(`Meta no registró el número: ${metaMessage(register.data, 'error desconocido')}`, 502);
+  }
+
+  const subscribe = await call(`${GRAPH_API_URL}/${wabaId}/subscribed_apps`, { method: 'POST', headers: bearer(accessToken) });
+  if (failed(subscribe)) {
+    throw new AppError(`Meta no suscribió la app de Operix a esa cuenta: ${metaMessage(subscribe.data, 'error desconocido')}`, 502);
+  }
+
+  return {
+    accessToken, wabaId: String(wabaId), phoneNumberId: String(phoneNumberId),
+    displayPhoneNumber: phone.display_phone_number || '', verifiedName: phone.verified_name || '', mode, pin,
+  };
+};
+
 // Meta: «Account not registered» (the number is already off the Cloud API, e.g. a second try)
 const NOT_REGISTERED_CODES = new Set([133010]);
 

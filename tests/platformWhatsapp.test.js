@@ -53,6 +53,16 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
       }
       return json({ data: templatesByWaba[waba] || [] });
     }
+    if (path === 'debug_token') {
+      const token = new URL(u).searchParams.get('input_token');
+      if (token === `bad-token-${stamp}`) return json({ data: { is_valid: false, error: { message: 'Invalid OAuth access token' } } });
+      if (token === `short-token-${stamp}`) return json({ data: { is_valid: true, expires_at: 1900000000, scopes: ['whatsapp_business_management', 'whatsapp_business_messaging'] } });
+      if (token === `scopeless-token-${stamp}`) return json({ data: { is_valid: true, expires_at: 0, scopes: ['whatsapp_business_management'] } });
+      return json({ data: { is_valid: true, expires_at: 0, scopes: ['whatsapp_business_management', 'whatsapp_business_messaging'] } });
+    }
+    if (path.endsWith('/phone_numbers')) {
+      return json({ data: [{ id: `91${stamp}`, display_phone_number: '+57 300 999 4455', verified_name: 'Operix SAS' }] });
+    }
     if (u.includes('fields=name')) return json({ name: `WABA ${path}` });
     if (u.includes('fields=messaging_limit_tier')) return json({ messaging_limit_tier: 'TIER_1K' });
     if (u.includes('fields=')) {
@@ -309,5 +319,43 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
     const actions = new Set(res.body.data.map((r) => r.action));
     ['CONNECT', 'SENDER', 'DISCONNECT', 'RELEASE', 'TEMPLATES_DEFAULTS', 'TEST', 'SERVER_PROJECTS']
       .forEach((a) => expect(actions.has(`PLATFORM_WHATSAPP_${a}`)).toBe(true));
+  });
+
+  it('registers a number by hand: Meta checks the token, the WABA and the number before anything is kept', async () => {
+    const manual = (extra = {}) => as('superadmin', request(app).post('/api/platform/whatsapp/numbers/manual')).send({
+      phoneNumberId: `91${stamp}`, wabaId: `92${stamp}`, accessToken: `system-token-${stamp}`, ...extra,
+    });
+    const rejected = async (extra, status, text) => {
+      const res = await manual(extra);
+      expect(res.status).toBe(status);
+      expect(res.body.message).toMatch(text);
+      expect(await PlatformWhatsappNumber.exists({ phoneNumberId: `91${stamp}` })).toBeNull();
+    };
+    await rejected({ accessToken: '' }, 400, /token/);
+    await rejected({ accessToken: `bad-token-${stamp}` }, 400, /no acepta el token/);
+    await rejected({ accessToken: `short-token-${stamp}` }, 400, /vence/);
+    await rejected({ accessToken: `scopeless-token-${stamp}` }, 400, /whatsapp_business_messaging/);
+    await rejected({ phoneNumberId: `93${stamp}` }, 400, /no está en esa cuenta/);
+    await rejected({ pin: '12' }, 400, /PIN/);
+    expect(calls.some((c) => c.url.includes('/subscribed_apps'))).toBe(false);
+
+    calls = [];
+    const res = await as('superadmin', request(app).post('/api/platform/whatsapp/numbers/manual')).send({
+      phoneNumberId: `91${stamp}`, wabaId: `92${stamp}`, accessToken: ` system-token-${stamp} `, pin: '123456',
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.data.number).toMatchObject({ source: 'manual', mode: 'cloud', phoneNumberId: `91${stamp}`, wabaId: `92${stamp}` });
+    expect(JSON.stringify(res.body)).not.toContain(`system-token-${stamp}`);
+    expect(calls.find((c) => c.url.endsWith('/register'))).toMatchObject({ method: 'POST', auth: `Bearer system-token-${stamp}` });
+    expect(calls.find((c) => c.url.endsWith(`92${stamp}/subscribed_apps`))).toMatchObject({ method: 'POST' });
+    const saved = await PlatformWhatsappNumber.findOne({ phoneNumberId: `91${stamp}` }).select('+accessTokenEncrypted');
+    expect(saved.accessTokenEncrypted).not.toContain(`system-token-${stamp}`);
+    const audited = await AuditLog.findOne({ action: 'PLATFORM_WHATSAPP_REGISTER_MANUAL', targetId: String(saved._id) });
+    expect(audited).not.toBeNull();
+
+    expect((await manual()).status).toBe(409);
+    await PlatformWhatsappNumber.deleteOne({ _id: saved._id });
+    await PlatformSetting.updateOne({ key: 'whatsapp', senderNumberId: saved._id }, { $set: { senderNumberId: null } });
+    await refreshServerWhatsApp();
   });
 });
