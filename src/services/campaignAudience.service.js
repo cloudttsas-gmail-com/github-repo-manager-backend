@@ -30,7 +30,7 @@ export const EXCLUSION_REASONS = {
   no_consent: 'Sin autorización (marketing)',
   no_document: 'No tiene el documento que adjunta la plantilla',
   pending_payment: 'Tiene un comprobante por revisar',
-  open_promise: 'Tiene un compromiso de pago vigente',
+  open_promise: 'Tiene un acuerdo de pago vigente',
   weekly_limit: 'Ya llegó al límite de mensajes de la semana',
 };
 

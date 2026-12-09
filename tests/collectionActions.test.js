@@ -45,6 +45,7 @@ describe('Collection actions, promises and Pendientes', () => {
   let seller;
   let otherSeller;
   let cartera;
+  let agent;
   let buyer;
   let contract;
   let otherBuyer;
@@ -57,6 +58,7 @@ describe('Collection actions, promises and Pendientes', () => {
     seller = await addMember(a, 'vendedor', 'seller');
     otherSeller = await addMember(a, 'vendedor', 'other');
     cartera = await addMember(a, 'jefe_cartera', 'cartera');
+    agent = await addMember(a, 'agent', 'agent');
 
     buyer = await Client.create({ tenantId: a.tenantId, companyId: a.companyId, name: 'Ana Gestion', idNumber: `G${stamp}`, phone: '3001112233' });
     otherBuyer = await Client.create({ tenantId: a.tenantId, companyId: a.companyId, name: 'Beto (Otro) +', idNumber: `H${stamp}`, phone: '3004445566' });
@@ -303,6 +305,105 @@ describe('Collection actions, promises and Pendientes', () => {
       expect(clients.body.data.clients.map((client) => client.name)).toEqual(['Beto (Otro) +']);
       const lots = await request(app).get(`/api/lots?${q(a)}&search=${encodeURIComponent('E1(')}`).set('Authorization', `Bearer ${a.token}`);
       expect(lots.statusCode).toBe(200);
+    });
+  });
+  describe('payment agreements in installments and follow-up notes', () => {
+    const post = (org, token, body) => request(app).post(`/api/collection-actions?${q(org)}`).set('Authorization', `Bearer ${token}`).send(body);
+    afterEach(async () => {
+      await CollectionAction.deleteMany({ clientId: otherBuyer._id });
+      await PaymentAttempt.deleteMany({ clientId: otherBuyer._id });
+    });
+
+    it('records an agreement in installments and validates them', async () => {
+      const ok = await post(a, a.token, {
+        clientId: otherBuyer._id, contractId: otherContract._id, channel: 'llamada', result: 'promesa',
+        promise: { installments: [{ amount: 300000, dueDate: isoDay(daysFromNow(30)) }, { amount: 200000, dueDate: isoDay(daysFromNow(10)) }] },
+      });
+      expect(ok.statusCode).toBe(201);
+      expect(ok.body.data.promise.amount).toBe(500000);
+      expect(ok.body.data.promise.installments.map((i) => i.amount)).toEqual([200000, 300000]);
+      expect(isoDay(new Date(ok.body.data.promise.dueDate))).toBe(isoDay(daysFromNow(30)));
+
+      const sameDay = await post(a, a.token, { clientId: otherBuyer._id, channel: 'llamada', result: 'promesa',
+        promise: { installments: [{ amount: 1000, dueDate: isoDay(daysFromNow(3)) }, { amount: 1000, dueDate: isoDay(daysFromNow(3)) }] } });
+      expect(sameDay.statusCode).toBe(400);
+      const tooMany = await post(a, a.token, { clientId: otherBuyer._id, channel: 'llamada', result: 'promesa',
+        promise: { installments: Array.from({ length: 13 }, (_, i) => ({ amount: 1000, dueDate: isoDay(daysFromNow(i + 1)) })) } });
+      expect(tooMany.statusCode).toBe(400);
+      const zero = await post(a, a.token, { clientId: otherBuyer._id, channel: 'llamada', result: 'promesa',
+        promise: { installments: [{ amount: 1000, dueDate: isoDay(daysFromNow(3)) }, { amount: 0, dueDate: isoDay(daysFromNow(4)) }] } });
+      expect(zero.statusCode).toBe(400);
+      const none = await post(a, a.token, { clientId: otherBuyer._id, channel: 'llamada', result: 'promesa', promise: { installments: [] } });
+      expect(none.statusCode).toBe(400);
+    });
+
+    it('each installment has its state; the agreement is broken from the first broken one', async () => {
+      const [action] = await CollectionAction.create([{
+        tenantId: a.tenantId, companyId: a.companyId, clientId: otherBuyer._id, contractId: otherContract._id, channel: 'llamada', result: 'promesa',
+        promise: { amount: 100000, dueDate: daysFromNow(10), installments: [{ amount: 40000, dueDate: daysFromNow(-2) }, { amount: 60000, dueDate: daysFromNow(10) }] },
+        createdBy: new mongoose.Types.ObjectId(), createdAt: daysFromNow(-6),
+      }]);
+      const list = async () => (await request(app).get(`/api/collection-actions?${q(a)}&clientId=${otherBuyer._id}`).set('Authorization', `Bearer ${a.token}`)).body.data.actions[0];
+      const broken = await list();
+      expect(broken.promiseState).toBe('incumplida');
+      expect(broken.promiseInstallments.map((i) => i.state)).toEqual(['incumplida', 'vigente']);
+      expect(broken.promiseOverdue).toBe(40000);
+      const filtered = await request(app).get(`/api/collection-actions?${q(a)}&promise=incumplida`).set('Authorization', `Bearer ${a.token}`);
+      expect(filtered.body.data.actions.map((x) => String(x._id))).toContain(String(action._id));
+
+      // Paid on time: the first is kept and the agreement stays open
+      await PaymentAttempt.create({
+        tenantId: a.tenantId, companyId: a.companyId, contractId: otherContract._id, clientId: otherBuyer._id, amount: 40000,
+        banco: 'Banco', paymentMethod: 'transferencia', fechaPago: daysFromNow(-3), createdAt: daysFromNow(-3), status: 'APROBADO',
+      });
+      const open = await list();
+      expect(open.promiseState).toBe('vigente');
+      expect(open.promiseInstallments.map((i) => i.state)).toEqual(['cumplida', 'vigente']);
+      expect(open.promisePaid).toBe(40000);
+
+      // Then the rest: kept whole
+      await PaymentAttempt.create({
+        tenantId: a.tenantId, companyId: a.companyId, contractId: otherContract._id, clientId: otherBuyer._id, amount: 60000,
+        banco: 'Banco', paymentMethod: 'transferencia', fechaPago: new Date(), status: 'APROBADO',
+      });
+      expect((await list()).promiseState).toBe('cumplida');
+    });
+
+    it('Pendientes counts only the installment due today', async () => {
+      const before = (await request(app).get(`/api/dashboard/pending?${q(a)}`).set('Authorization', `Bearer ${a.token}`)).body.data.items.find((i) => i.key === 'promises_due_today');
+      await CollectionAction.create({
+        tenantId: a.tenantId, companyId: a.companyId, clientId: otherBuyer._id, channel: 'llamada', result: 'promesa',
+        promise: { amount: 90000, dueDate: daysFromNow(20), installments: [{ amount: 30000, dueDate: new Date() }, { amount: 60000, dueDate: daysFromNow(20) }] },
+        createdBy: new mongoose.Types.ObjectId(),
+      });
+      const after = (await request(app).get(`/api/dashboard/pending?${q(a)}`).set('Authorization', `Bearer ${a.token}`)).body.data.items.find((i) => i.key === 'promises_due_today');
+      expect(after.count).toBe(before.count + 1);
+      expect(after.amount - before.amount).toBe(30000);
+      const due = await request(app).get(`/api/collection-actions?${q(a)}&due=today&clientId=${otherBuyer._id}`).set('Authorization', `Bearer ${a.token}`);
+      expect(due.body.data.actions.length).toBe(1);
+    });
+
+    it('adds follow-up notes, never for agents, other sellers or other orgs', async () => {
+      const created = await post(a, a.token, { clientId: otherBuyer._id, channel: 'llamada', result: 'contactado', notes: 'Primera llamada' });
+      const id = created.body.data._id;
+      const note = (org, token, text) => request(app).post(`/api/collection-actions/${id}/notes?${q(org)}`).set('Authorization', `Bearer ${token}`).send({ text });
+
+      const ok = await note(a, cartera.token, '  Volvió a llamar: paga el lunes  ');
+      expect(ok.statusCode).toBe(201);
+      expect(ok.body.data.notes).toBe('Primera llamada');
+      expect(ok.body.data.followUps).toHaveLength(1);
+      expect(ok.body.data.followUps[0]).toMatchObject({ text: 'Volvió a llamar: paga el lunes', createdByName: 'Miembro cartera' });
+
+      expect((await note(a, cartera.token, '   ')).statusCode).toBe(400);
+      expect((await note(a, agent.token, 'Hola')).statusCode).toBe(403);
+      // `seller` sold to this buyer too, so the note is theirs to add; `otherSeller` sold the other contract
+      expect((await note(a, seller.token, 'Del asesor')).statusCode).toBe(201);
+      const stranger = await addMember(a, 'vendedor', 'stranger');
+      expect((await note(a, stranger.token, 'Hola')).statusCode).toBe(403);
+      expect((await note(b, b.token, 'Hola')).statusCode).toBe(404);
+
+      const listed = await request(app).get(`/api/collection-actions?${q(a)}&clientId=${otherBuyer._id}`).set('Authorization', `Bearer ${a.token}`);
+      expect(listed.body.data.actions[0].followUps.map((f) => f.text)).toEqual(['Volvió a llamar: paga el lunes', 'Del asesor']);
     });
   });
 });

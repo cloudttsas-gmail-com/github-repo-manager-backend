@@ -27,23 +27,33 @@ export const sellerClientIds = async ({ tenantId, companyId, userId }) => {
   return [...new Map([...sold, ...created].map((id) => [String(id), id])).values()];
 };
 
+/** An agreement's installments; older ones have a single amount and date */
+export const installmentsOf = (action) => (action.promise?.installments?.length
+  ? action.promise.installments
+  : [{ amount: action.promise?.amount || 0, dueDate: action.promise?.dueDate }]);
+
 /**
- * Adds `promiseState` and `promisePaid` to each action. For each client, promises are taken by their
- * promised date (the nearest first, then the oldest) and use up the approved payments reported after the
- * action and paid by that date, so one payment never keeps two promises and a renegotiated, nearer one
- * is kept first. States:
+ * Adds to each action the state of its payment agreement («acuerdo de pago»): `promiseState`,
+ * `promisePaid`, `promiseInstallments` (each installment with its `paid` and `state`), `promiseDueToday`
+ * (what is left of the open installments due today) and `promiseOverdue` / `promiseBrokenSince` (what is
+ * left of the broken installments, and the first broken date).
+ * For each client, installments are taken by date (the nearest first, then the oldest agreement) and use
+ * up the approved payments reported after the action and paid by that date, so one payment never keeps
+ * two installments and a renegotiated, nearer one is kept first. Installment states:
  * - cumplida: those payments reach the amount;
  * - en_revision: not reached yet, but a payment reported in the window waits for approval;
  * - vigente: not reached and the date hasn't passed;
- * - incumplida: the date passed without it;
- * - reemplazada: broken, but afterwards the client agreed a newer promise on the same contract (or one of
- *   the two names no contract).
- * `allActions` (optional) are every promise of those clients, so allocation and replacement look at
+ * - incumplida: the date passed without it.
+ * The agreement is `cumplida` when every installment is, `incumplida` from the first broken one (or
+ * `reemplazada` when afterwards the client agreed a newer one on the same contract, or one of the two
+ * names no contract), else `en_revision` if an installment is, else `vigente`.
+ * `allActions` (optional) are every agreement of those clients, so allocation and replacement look at
  * the whole history even when `actions` is one page.
  */
 export const withPromiseStates = async (actions, { tenantId, companyId }, now = new Date(), allActions = null) => {
+  const empty = { promiseState: null, promisePaid: 0, promiseInstallments: null, promiseDueToday: 0, promiseOverdue: 0, promiseBrokenSince: null };
   const promised = (allActions || actions).filter((action) => action.promise?.dueDate);
-  if (!promised.length) return actions.map((action) => ({ ...action, promiseState: null, promisePaid: 0 }));
+  if (!promised.length) return actions.map((action) => ({ ...action, ...empty }));
 
   const earliest = promised.reduce((min, action) => (action.createdAt < min ? action.createdAt : min), promised[0].createdAt);
   const latestDue = promised.reduce((max, action) => (action.promise.dueDate > max ? action.promise.dueDate : max), promised[0].promise.dueDate);
@@ -59,16 +69,19 @@ export const withPromiseStates = async (actions, { tenantId, companyId }, now = 
   // Approved money left to allocate, per payment
   const left = new Map(payments.filter((p) => p.status === 'APROBADO').map((p) => [String(p._id), p.amount || 0]));
   const today = startOfBogotaDay(now);
+  const todayKey = bogotaDay(now);
   const states = new Map();
 
   const byClient = new Map();
   promised.forEach((action) => byClient.set(clientOf(action), [...(byClient.get(clientOf(action)) || []), action]));
   for (const [client, list] of byClient) {
-    list.sort((a, b) => new Date(a.promise.dueDate) - new Date(b.promise.dueDate) || a.createdAt - b.createdAt);
     const sameContract = (a, b) => !a.contractId || !b.contractId || String(a.contractId) === String(b.contractId);
-    list.forEach((action) => {
-      const amount = action.promise.amount || 0;
-      const due = endOfBogotaDay(action.promise.dueDate);
+    const units = list.flatMap((action) => installmentsOf(action).map((installment, index) => ({ action, installment, index })));
+    units.sort((a, b) => new Date(a.installment.dueDate) - new Date(b.installment.dueDate) || a.action.createdAt - b.action.createdAt || a.index - b.index);
+    const results = new Map(list.map((action) => [action, []]));
+    units.forEach(({ action, installment, index }) => {
+      const amount = installment.amount || 0;
+      const due = endOfBogotaDay(installment.dueDate);
       const fits = (payment) => String(payment.clientId) === client
         && (!action.contractId || String(payment.contractId) === String(action.contractId))
         && payment.createdAt >= action.createdAt
@@ -88,17 +101,36 @@ export const withPromiseStates = async (actions, { tenantId, companyId }, now = 
       let state;
       if (paid >= amount) state = 'cumplida';
       else if (inReview) state = 'en_revision';
-      else if (today > due) state = list.some((other) => other !== action && other.createdAt > action.createdAt && sameContract(other, action)) ? 'reemplazada' : 'incumplida';
+      else if (today > due) state = 'incumplida';
       else state = 'vigente';
-      states.set(String(action._id), { promiseState: state, promisePaid: paid });
+      results.get(action)[index] = { amount, dueDate: installment.dueDate, paid, state };
+    });
+
+    list.forEach((action) => {
+      const parts = results.get(action);
+      const broken = parts.filter((part) => part.state === 'incumplida');
+      let state;
+      if (parts.every((part) => part.state === 'cumplida')) state = 'cumplida';
+      else if (broken.length) state = list.some((other) => other !== action && other.createdAt > action.createdAt && sameContract(other, action)) ? 'reemplazada' : 'incumplida';
+      else if (parts.some((part) => part.state === 'en_revision')) state = 'en_revision';
+      else state = 'vigente';
+      const leftOf = (part) => Math.max(part.amount - part.paid, 0);
+      states.set(String(action._id), {
+        promiseState: state,
+        promisePaid: parts.reduce((total, part) => total + part.paid, 0),
+        promiseInstallments: parts,
+        promiseDueToday: parts.filter((part) => part.state === 'vigente' && bogotaDay(part.dueDate) === todayKey).reduce((total, part) => total + leftOf(part), 0),
+        promiseOverdue: broken.reduce((total, part) => total + leftOf(part), 0),
+        promiseBrokenSince: broken[0]?.dueDate || null,
+      });
     });
   }
 
-  return actions.map((action) => ({ ...action, ...(states.get(String(action._id)) || { promiseState: null, promisePaid: 0 }) }));
+  return actions.map((action) => ({ ...action, ...(states.get(String(action._id)) || empty) }));
 };
 
 /**
- * Promises for the Pendientes counts: open ones due today and broken ones in the last
+ * Agreements for the Pendientes counts: open ones with an installment due today and broken ones in the last
  * BROKEN_WINDOW_DAYS days (the same window as their list).
  */
 export const openPromises = async ({ tenantId, companyId, clientIds }, now = new Date()) => {
@@ -114,7 +146,8 @@ export const openPromises = async ({ tenantId, companyId, clientIds }, now = new
   const states = await withPromiseStates(actions, { tenantId, companyId }, now, history);
   const today = bogotaDay(now);
   return {
-    dueToday: states.filter((action) => action.promiseState === 'vigente' && bogotaDay(action.promise.dueDate) === today),
+    dueToday: states.filter((action) => !['cumplida', 'incumplida', 'reemplazada'].includes(action.promiseState)
+      && action.promiseInstallments.some((part) => part.state === 'vigente' && bogotaDay(part.dueDate) === today)),
     broken: states.filter((action) => action.promiseState === 'incumplida'),
   };
 };

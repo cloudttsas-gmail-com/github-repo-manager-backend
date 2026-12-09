@@ -83,13 +83,14 @@ export const buildPendingItems = async ({ tenantId, companyId, role, userId }, n
   if (can(PERMISSIONS.CARTERA_FOLLOWUP)) {
     tasks.push((async () => {
       const { dueToday, broken } = await openPromises({ tenantId, companyId, clientIds: sellerClients }, now);
-      const sum = (list) => list.reduce((total, action) => total + Math.max((action.promise.amount || 0) - (action.promisePaid || 0), 0), 0);
-      items.push({ key: 'promises_due_today', count: dueToday.length, amount: sum(dueToday) });
+      // Only what is due today, or overdue, counts (an agreement in installments may owe more later)
+      const sum = (list, field) => list.reduce((total, action) => total + (action[field] || 0), 0);
+      items.push({ key: 'promises_due_today', count: dueToday.length, amount: sum(dueToday, 'promiseDueToday') });
       items.push({
         key: 'promises_broken',
         count: broken.length,
-        amount: sum(broken),
-        oldest: broken.reduce((min, action) => (!min || action.promise.dueDate < min ? action.promise.dueDate : min), null),
+        amount: sum(broken, 'promiseOverdue'),
+        oldest: broken.reduce((min, action) => (!min || action.promiseBrokenSince < min ? action.promiseBrokenSince : min), null),
       });
     })());
   }
