@@ -12,9 +12,11 @@ const OTP_WINDOW_MS = 10 * 60 * 1000;
 const MAX_OTPS_PER_WINDOW = 3;
 
 export const sendOTPCode = async (tenantId, companyId, clientId, type, destination, agency, purpose = 'payment') => {
-  // Anyone who knows an id number can ask for a code, so cap how many reach the same client
+  // Anyone who knows an id number can ask for a code, so cap how many reach the same client.
+  // A code that could not be sent never reached them and does not count.
   const recent = await VerificationToken.countDocuments({
     clientId,
+    sendFailed: { $ne: true },
     createdAt: { $gt: new Date(Date.now() - OTP_WINDOW_MS) },
   });
   if (recent >= MAX_OTPS_PER_WINDOW) {
@@ -70,7 +72,12 @@ export const sendOTPCode = async (tenantId, companyId, clientId, type, destinati
   // The providers log failures and return { success: false } instead of throwing
   if (result && result.success === false) {
     verification.isUsed = true;
+    verification.sendFailed = true;
     await verification.save();
+    // Say why when the project has no WhatsApp number, so the buyer picks the email instead
+    if (type === 'phone' && result.provider === 'none') {
+      throw new AppError('No pudimos enviar el código por WhatsApp porque el proyecto no tiene un número de WhatsApp conectado. Elige el correo electrónico.', 502);
+    }
     throw new AppError('No pudimos enviar el código. Intenta de nuevo o elige otro medio de envío.', 502);
   }
 
