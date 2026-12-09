@@ -140,9 +140,12 @@ export const buildAudience = async ({ tenantId, companyId, filters, exclusions =
   if (filters.dueWithinDays) {
     // Calendar days in Bogotá: «vence en 3 días» includes the whole third day
     const lastDay = bogotaDay(new Date(now.getTime() + filters.dueWithinDays * DAY_MS));
+    const today = bogotaDay(now);
     matched = matched.filter((row) => {
       const next = row.summary.nextQuota;
-      return next && !next.overdue && next.dueDate && bogotaDay(next.dueDate) <= lastDay;
+      // A quota due on a Sunday or holiday is not overdue the next days, but it no longer «vence en N días»
+      const day = next?.dueDate ? bogotaDay(next.dueDate) : null;
+      return next && !next.overdue && day && day >= today && day <= lastDay;
     });
   }
   if (filters.noPaymentThisMonth && matched.length) {

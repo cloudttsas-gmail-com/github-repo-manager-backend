@@ -90,14 +90,14 @@ const FIELD_RULES = {
 export const validateInterestPolicy = (input = {}, { stored = {}, base = {}, usuryEA = null } = {}) => {
   const next = JSON.parse(JSON.stringify(plain(stored)));
   for (const [group, value] of Object.entries(input || {})) {
-    if (!FIELD_RULES[group]) fail(`No se reconoce «${group}» en la política de intereses.`);
+    // Own keys only: «__proto__» or «constructor» must never reach the prototype
+    if (!Object.hasOwn(FIELD_RULES, group)) fail(`No se reconoce «${group}» en la política de intereses.`);
     if (value === null || typeof value !== 'object' || Array.isArray(value)) fail('La política de intereses no tiene el formato esperado.');
     for (const [field, raw] of Object.entries(value)) {
-      const rule = FIELD_RULES[group][field];
-      if (!rule) fail(`No se reconoce «${field}» en la política de intereses.`);
+      if (!Object.hasOwn(FIELD_RULES[group], field)) fail(`No se reconoce «${field}» en la política de intereses.`);
       next[group] = next[group] || {};
       if (raw === null) delete next[group][field];
-      else next[group][field] = rule(raw);
+      else next[group][field] = FIELD_RULES[group][field](raw);
     }
     if (next[group] && Object.keys(next[group]).length === 0) delete next[group];
   }

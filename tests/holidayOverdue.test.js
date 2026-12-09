@@ -4,8 +4,10 @@ import Company from '../src/models/Company.js';
 import Client from '../src/models/Client.js';
 import Contract from '../src/models/Contract.js';
 import Quota from '../src/models/Quota.js';
+import '../src/models/Lot.js';
 import { buildStatementSummary, getCompanyOverdueStats, isQuotaOverdue } from '../src/services/statementSummary.service.js';
 import { overdueByContract } from '../src/services/arrears.service.js';
+import { buildAudience } from '../src/services/campaignAudience.service.js';
 
 // 12 January 2026 is a Monday holiday (Reyes): the quota can be paid on Tuesday the 13th
 const due = new Date('2026-01-12T12:00:00-05:00');
@@ -55,6 +57,13 @@ describe('A quota due on a holiday is not overdue until the next business day', 
       expect(late.contracts).toBe(1);
       expect(late.ranges.MORA_1_30.contracts).toBe(1);
       expect((await getCompanyOverdueStats(scope.tenantId, scope.companyId, wednesday)).overdueQuotas).toBe(1);
+    });
+
+    it('a «vence en N días» send never reaches a quota whose due date already passed', async () => {
+      const audience = await buildAudience({ ...scope, filters: { mora: 'al_dia', dueWithinDays: 7 } }, tuesday);
+      expect(audience.matched).toBe(0);
+      const before = await buildAudience({ ...scope, filters: { mora: 'al_dia', dueWithinDays: 7 } }, new Date('2026-01-09T10:00:00-05:00'));
+      expect(before.matched).toBe(1);
     });
   });
 });

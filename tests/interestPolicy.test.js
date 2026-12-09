@@ -58,6 +58,15 @@ describe('Interest policy (rules)', () => {
     expect(check({ default: { afterDays: 60, penaltyText: ' 20 % del precio ' } }).policy.default).toEqual({ afterDays: 60, penaltyText: '20 % del precio' });
   });
 
+  it('rejects keys that are not fields, including prototype keys', () => {
+    const check = (input) => validateInterestPolicy(input, { usuryEA: USURY });
+    expect(() => check(JSON.parse('{"__proto__":{"hasOwnProperty":null}}'))).toThrow(/No se reconoce/);
+    expect(() => check({ late: JSON.parse('{"__proto__":{"x":1}}') })).toThrow(/No se reconoce/);
+    expect(() => check({ late: { constructor: 5 } })).toThrow(/No se reconoce/);
+    expect(() => check({ constructor: { a: 1 } })).toThrow(/No se reconoce/);
+    expect(typeof Object.prototype.hasOwnProperty).toBe('function');
+  });
+
   it('a 10 % charge on each quota is about 19.5 % E.A.', () => {
     const ea = flatOnQuotaEA(10);
     expect(ea).toBeGreaterThan(19.3);
@@ -121,6 +130,17 @@ describe('Interest policy (API)', () => {
     expect(back.body.data.effective.late.graceDays).toBe(30);
     expect(back.body.data.project.late.graceDays).toBeUndefined();
     expect((await Tenant.findById(owner.tenantId).lean()).interestPolicy.late.graceDays).toBe(30);
+  });
+
+  it('the agency cannot leave a project with an incomplete policy', async () => {
+    await put(owner, { scope: 'tenant', policy: { financing: { method: 'french', rateEA: 20 } } });
+    expect((await put(gerente, { scope: 'project', policy: { financing: { method: 'french' } } })).statusCode).toBe(200);
+    const res = await put(owner, { scope: 'tenant', policy: { financing: { method: null, rateEA: null } } });
+    expect(res.statusCode).toBe(400);
+    expect(res.body.message).toMatch(/Company interest/);
+    expect((await Tenant.findById(owner.tenantId).lean()).interestPolicy.financing.rateEA).toBe(20);
+    await put(gerente, { scope: 'project', policy: { financing: { method: null } } });
+    expect((await put(owner, { scope: 'tenant', policy: { financing: { method: null, rateEA: null } } })).statusCode).toBe(200);
   });
 
   it('rejects a rate above usury and an unknown scope', async () => {

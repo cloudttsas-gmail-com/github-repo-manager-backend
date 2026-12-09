@@ -103,6 +103,17 @@ router.put('/policy', ...projectScope, async (req, res, next) => {
       base: scope === 'project' ? tenant.interestPolicy : {},
       usuryEA: usury.rate?.usuryEA ?? null,
     });
+    // The agency values are inherited: every project must still have a complete policy with them
+    if (scope === 'tenant') {
+      const projects = await Company.find({ tenantId: req.user.tenantId, interestPolicy: { $exists: true } }).select('name interestPolicy').lean();
+      for (const project of projects) {
+        try {
+          validateInterestPolicy({}, { stored: project.interestPolicy, base: policy, usuryEA: usury.rate?.usuryEA ?? null });
+        } catch (error) {
+          return res.status(error.statusCode || 400).json({ success: false, message: `Con este cambio el proyecto «${project.name}» queda mal configurado: ${error.message} Corrige primero ese proyecto.` });
+        }
+      }
+    }
     target.interestPolicy = policy;
     target.markModified('interestPolicy');
     await target.save();
