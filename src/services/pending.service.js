@@ -7,7 +7,7 @@ import Lot from '../models/Lot.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import Quota from '../models/Quota.js';
 import { hasPermission, PERMISSIONS } from '../config/permissions.js';
-import { startOfBogotaDay } from './statementSummary.service.js';
+import { overdueCutoff } from '../utils/businessDays.js';
 import { openPromises, SELLER_ROLES, sellerClientIds } from './collectionActions.service.js';
 import { unseenDeadlineChanges } from './paymentPlan.service.js';
 
@@ -21,7 +21,7 @@ const overdueContracts = async ({ tenantId, companyId, clientIds }, now) => {
     tenantId: toId(tenantId),
     companyId: toId(companyId),
     status: { $ne: 'pagado' },
-    dueDate: { $lt: startOfBogotaDay(now) },
+    dueDate: { $lt: overdueCutoff(now) },
   };
   // A seller's clients count with all their contracts, as the clients list shows them
   if (clientIds) match.contract = { $in: (await Contract.find({ tenantId, companyId, client: { $in: clientIds } }).distinct('_id')).map(toId) };

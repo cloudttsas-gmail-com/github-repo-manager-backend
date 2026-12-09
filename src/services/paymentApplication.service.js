@@ -1,4 +1,5 @@
 import Quota from '../models/Quota.js';
+import { overdueCutoff } from '../utils/businessDays.js';
 
 /**
  * Whether a payment's amounts are on its quotas' amountPaid.
@@ -80,7 +81,7 @@ export const revertAppliedPayment = async ({ entries, tenantId, companyId }) => 
 
     quota.amountPaid = Math.max(0, (quota.amountPaid || 0) - entry.amount);
     if (quota.amountPaid < quota.value) {
-      quota.status = quota.dueDate < new Date() ? 'mora' : 'pendiente';
+      quota.status = quota.dueDate && quota.dueDate < overdueCutoff() ? 'mora' : 'pendiente';
     }
     if (quota.amountPaid === 0) {
       quota.paymentBank = undefined;

@@ -1,0 +1,80 @@
+/**
+ * Business days in Colombia: Sundays and public holidays are not business days (Saturdays are).
+ * A quota that falls due on a non-business day can be paid on the next business day without
+ * arrears (parágrafo 3 of the contracts), so overdue checks compare due dates with `overdueCutoff`.
+ */
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const TIME_ZONE = 'America/Bogota';
+
+const key = (y, m, d) => `${y}-${m}-${d}`;
+const utcDate = (y, m, d) => new Date(Date.UTC(y, m, d));
+const addDays = (date, days) => new Date(date.getTime() + days * DAY_MS);
+// Ley Emiliani: the holiday moves to the next Monday
+const nextMonday = (date) => addDays(date, (8 - date.getUTCDay()) % 7);
+
+/** Easter Sunday (anonymous Gregorian algorithm). */
+const easter = (y) => {
+  const a = y % 19; const b = Math.floor(y / 100); const c = y % 100;
+  const d = Math.floor(b / 4); const e = b % 4; const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3); const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4); const k = c % 4; const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31) - 1;
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return utcDate(y, month, day);
+};
+
+const holidayCache = new Map();
+
+/** Colombian public holidays of a year, as keys y-m-d (Ley 51 de 1983). */
+export const colombianHolidays = (y) => {
+  if (holidayCache.has(y)) return holidayCache.get(y);
+  const fixed = [[0, 1], [4, 1], [6, 20], [7, 7], [11, 8], [11, 25]].map(([m, d]) => utcDate(y, m, d));
+  const moved = [[0, 6], [2, 19], [5, 29], [7, 15], [9, 12], [10, 1], [10, 11]].map(([m, d]) => nextMonday(utcDate(y, m, d)));
+  const e = easter(y);
+  const religious = [addDays(e, -3), addDays(e, -2), addDays(e, 43), addDays(e, 64), addDays(e, 71)];
+  const set = new Set([...fixed, ...moved, ...religious].map((date) => key(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())));
+  holidayCache.set(y, set);
+  return set;
+};
+
+/** YYYY-MM-DD of an instant in Bogotá; a YYYY-MM-DD string is returned as it is. */
+const toDay = (value) => {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  return new Date(value).toLocaleDateString('en-CA', { timeZone: TIME_ZONE });
+};
+const dayToUtc = (ymd) => new Date(`${ymd}T00:00:00Z`);
+const shiftDay = (ymd, days) => addDays(dayToUtc(ymd), days).toISOString().slice(0, 10);
+
+/** Whether a Bogotá day (YYYY-MM-DD) is a business day. */
+export const isBusinessDay = (ymd) => {
+  const date = dayToUtc(ymd);
+  if (date.getUTCDay() === 0) return false;
+  return !colombianHolidays(date.getUTCFullYear()).has(key(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+};
+
+/** Last day (YYYY-MM-DD) to pay a quota without arrears: its due day, moved to the next business day. */
+export const graceEndDay = (dueDate) => {
+  let day = toDay(dueDate);
+  while (!isBusinessDay(day)) day = shiftDay(day, 1);
+  return day;
+};
+
+/**
+ * Due dates before this instant are overdue: midnight in Bogotá of the day after the last business
+ * day before today. On an ordinary day it is today's midnight, as before; after a Sunday or holiday
+ * it goes back, so quotas due on those days are still in time.
+ */
+export const overdueCutoff = (now = new Date()) => {
+  let day = shiftDay(toDay(now), -1);
+  while (!isBusinessDay(day)) day = shiftDay(day, -1);
+  return new Date(`${shiftDay(day, 1)}T00:00:00-05:00`);
+};
+
+/** Days in arrears of a quota today: days after its grace end day, or 0. */
+export const daysLate = (dueDate, now = new Date()) => {
+  if (!dueDate) return 0;
+  const days = Math.round((dayToUtc(toDay(now)) - dayToUtc(graceEndDay(dueDate))) / DAY_MS);
+  return Math.max(0, days);
+};

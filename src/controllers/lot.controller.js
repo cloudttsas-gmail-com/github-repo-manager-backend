@@ -11,6 +11,7 @@ import AppError from '../utils/AppError.js';
 import { parseBusinessDate } from '../utils/dates.js';
 import { buildSalePlan, PLAN_RULES_VERSION, toCalendarDate, toISODate } from '../services/paymentPlanRules.js';
 import { getPaymentPlanPolicy } from '../services/paymentPlan.service.js';
+import { interestPolicyOf } from '../services/interestPolicy.service.js';
 import { escapeRegex } from '../utils/regex.js';
 
 // What a sale or a reservation may set on a new buyer: contact data only, never consent, verification
@@ -905,6 +906,7 @@ export const sellLot = async (req, res, next) => {
         initialQuotaMode: plan.initialQuotaMode,
       },
       initialDeadline: plan.initialDeadline,
+      interestPolicy: await interestPolicyOf(tenantId, companyId),
       legalStatus: 'sin_firmar',
     });
 
