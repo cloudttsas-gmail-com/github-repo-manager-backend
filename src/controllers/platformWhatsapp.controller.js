@@ -15,6 +15,7 @@ import {
 } from '../services/platformWhatsapp.service.js';
 import { DEFAULT_TEMPLATES, ensureDefaultTemplates } from '../services/whatsappTemplates.service.js';
 import { actorOf } from '../services/templateHistory.service.js';
+import { whatsappService } from '../services/whatsapp.service.js';
 
 /**
  * Administración › Plataforma › WhatsApp de Operix (superadmin only, see platformWhatsapp.routes.js).
@@ -307,6 +308,30 @@ const wabaAccount = async (wabaId) => {
   const env = envWhatsAppAccount();
   if (env?.wabaId && String(env.wabaId) === String(wabaId)) return env;
   return null;
+};
+
+/**
+ * GET /wabas/:wabaId/templates/all: every template of that WABA as Meta has it (status, category,
+ * rejection reason and components), with which ones Operix creates and uses.
+ */
+export const listWabaTemplates = async (req, res, next) => {
+  try {
+    const account = await wabaAccount(req.params.wabaId);
+    if (!account) return next(new AppError('Ningún número de Operix está en esa cuenta de WhatsApp.', 404));
+    const ours = new Set(templateNames());
+    const templates = await whatsappService.getTemplates(account);
+    res.json({
+      success: true,
+      data: templates
+        .map((t) => ({
+          id: t.id, name: t.name, language: t.language, status: t.status, category: t.category,
+          reason: t.rejected_reason && t.rejected_reason !== 'NONE' ? t.rejected_reason : undefined,
+          components: t.components || [], operix: ours.has(t.name),
+          use: PLATFORM_TEMPLATES[t.name] ? 'platform' : DEFAULT_TEMPLATES[t.name] ? 'notice' : null,
+        }))
+        .sort((a, b) => Number(b.operix) - Number(a.operix) || a.name.localeCompare(b.name)),
+    });
+  } catch (error) { next(error); }
 };
 
 /** GET /wabas/:wabaId/templates: the review of Operix's templates in that WABA. */

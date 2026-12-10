@@ -274,6 +274,11 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.data.results).toEqual([{ name: 'operix_prueba_plataforma', result: 'created', status: 'PENDING' }]);
     expect(res.body.data.review.templates[0].state).toBe('pending');
+
+    const all = await as('superadmin', request(app).get(`/api/platform/whatsapp/wabas/waba-a-${stamp}/templates/all`));
+    expect(all.statusCode).toBe(200);
+    expect(all.body.data[0]).toMatchObject({ name: 'operix_prueba_plataforma', status: 'PENDING', operix: true, use: 'platform' });
+    expect((await as('tenant_admin', request(app).get(`/api/platform/whatsapp/wabas/waba-a-${stamp}/templates/all`))).statusCode).toBe(403);
   });
 
   it('the test sends from the chosen number, is recorded in the audit and stops at 10 per hour', async () => {
