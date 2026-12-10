@@ -300,6 +300,49 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
     expect(limited.statusCode).toBe(429);
   });
 
+  it('lists when each template goes out and edits one, keeping its variables and buttons', async () => {
+    const waba = `waba-a-${stamp}`;
+    templatesByWaba[waba] = [
+      {
+        id: 't-bienvenida', name: 'operix_bienvenida', language: 'es', status: 'APPROVED', category: 'UTILITY',
+        components: [
+          { type: 'BODY', text: 'Hola {{1}}, {{2}} confirma el registro de tu compra de {{3}}.', example: { body_text: [['Laura', 'Horizonte', 'el lote 12']] } },
+          { type: 'FOOTER', text: 'Inmobiliaria Demo' },
+          { type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Consultar', url: 'https://x/p/{{1}}', example: ['https://x/p/a'] }] },
+        ],
+      },
+      { id: 't-codigo', name: 'operix_codigo', language: 'es', status: 'APPROVED', category: 'AUTHENTICATION', components: [{ type: 'BODY', text: 'Tu código es {{1}}.' }] },
+      { id: 't-recibo', name: 'operix_pago_recibido', language: 'es', status: 'PENDING', category: 'UTILITY', components: [{ type: 'HEADER', format: 'DOCUMENT' }, { type: 'BODY', text: 'Hola {{1}}' }] },
+    ];
+    const all = await as('superadmin', request(app).get(`/api/platform/whatsapp/wabas/${waba}/templates/all`));
+    const byName = Object.fromEntries(all.body.data.map((t) => [t.name, t]));
+    expect(byName.operix_bienvenida.trigger).toMatchObject({ to: 'Comprador' });
+    expect(byName.operix_bienvenida.trigger.when).toMatch(/vender un inmueble/);
+    expect(byName.operix_bienvenida.editBlock).toBeNull();
+    expect(byName.operix_codigo.editBlock).toMatch(/texto fijo/);
+    expect(byName.operix_pago_recibido.editBlock).toMatch(/revisando/);
+
+    const url = `/api/platform/whatsapp/wabas/${waba}/templates/t-bienvenida`;
+    const lost = await as('superadmin', request(app).put(url)).send({ body: 'Hola {{1}}, tu compra quedó registrada en {{2}}. Gracias.' });
+    expect(lost.statusCode).toBe(400);
+    expect(lost.body.message).toMatch(/\{\{3\}\}/);
+    expect((await as('superadmin', request(app).put(url)).send({ body: '{{1}} {{2}} {{3}} hola' })).statusCode).toBe(400);
+    expect((await as('superadmin', request(app).put(`/api/platform/whatsapp/wabas/${waba}/templates/t-codigo`)).send({ body: 'Hola' })).statusCode).toBe(400);
+    expect((await as('tenant_admin', request(app).put(url)).send({ body: 'x' })).statusCode).toBe(403);
+
+    calls = [];
+    const ok = await as('superadmin', request(app).put(url)).send({ body: 'Hola {{1}}, {{2}} registró la compra de {{3}}. Gracias.', footer: 'Operix' });
+    expect(ok.statusCode).toBe(200);
+    const edit = calls.find((c) => c.method === 'POST' && c.url.endsWith('/t-bienvenida'));
+    const sent = JSON.parse(edit.body);
+    expect(sent.components.find((c) => c.type === 'BODY')).toMatchObject({ text: 'Hola {{1}}, {{2}} registró la compra de {{3}}. Gracias.', example: { body_text: [['Laura', 'Horizonte', 'el lote 12']] } });
+    expect(sent.components.find((c) => c.type === 'FOOTER').text).toBe('Operix');
+    expect(sent.components.find((c) => c.type === 'BUTTONS').buttons[0].text).toBe('Consultar');
+    expect(sent.category).toBeUndefined();
+    const logged = await AuditLog.findOne({ action: 'PLATFORM_WHATSAPP_TEMPLATE_EDIT' }).lean();
+    expect(logged.details).toMatchObject({ name: 'operix_bienvenida', fromStatus: 'APPROVED', after: { footer: 'Operix' } });
+  });
+
   it('the project list sends with the sender number outside production only', async () => {
     expect(companyWhatsAppAccount(project)).toBeNull();
     const res = await as('superadmin', request(app).put('/api/platform/whatsapp/server-projects')).send({ companyIds: [String(project._id)] });

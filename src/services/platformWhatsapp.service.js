@@ -4,6 +4,8 @@ import PlatformSetting from '../models/PlatformSetting.js';
 import PlatformMessage from '../models/PlatformMessage.js';
 import { whatsappService } from './whatsapp.service.js';
 import { decryptSecret } from '../utils/secretBox.js';
+import AppError from '../utils/AppError.js';
+import { DEFAULT_TEMPLATES, EDITABLE_STATUSES, uploadSampleDocument } from './whatsappTemplates.service.js';
 
 /**
  * Operix's own WhatsApp number (Administración › Plataforma › WhatsApp de Operix).
@@ -142,6 +144,7 @@ export const isPlatformPhoneNumberId = async (phoneNumberId) => {
 export const PLATFORM_TEMPLATES = {
   operix_prueba_plataforma: {
     category: 'UTILITY',
+    trigger: { to: 'Equipo de Operix', when: 'Solo con «Enviar prueba» en WhatsApp de Operix, para comprobar que un número envía.' },
     components: () => [
       { type: 'BODY', text: 'Hola {{1}}, este es un mensaje de prueba del número de WhatsApp de Operix. Si lo recibiste, el número quedó listo para enviar.', example: { body_text: [['Sebastián']] } },
       { type: 'FOOTER', text: 'Operix' },
@@ -257,3 +260,85 @@ export const sendPlatformTemplate = async ({ to, templateName, values = {}, comp
 };
 
 export { maskPhone };
+
+// ---------------------------------------------------------------- editing a template of the WABA
+
+const EDIT_BODY_MAX = 1024;
+const EDIT_LINE_MAX = 60;
+const VARIABLES = /\{\{\s*([^{}]*?)\s*\}\}/g;
+const variablesOf = (text = '') => [...String(text).matchAll(VARIABLES)].map((m) => m[1]).sort();
+const editFail = (message) => { throw new AppError(message, 400); };
+
+/**
+ * Why a template of the WABA cannot be edited from the panel, or null when it can: Meta only edits
+ * approved, rejected or paused templates; code templates have Meta's fixed text; an image or video
+ * header would need the file again.
+ */
+export const templateEditBlock = (template) => {
+  if (!EDITABLE_STATUSES.includes(template.status)) return 'Meta la está revisando o la desactivó: todavía no se puede editar.';
+  if (template.category === 'AUTHENTICATION') return 'Las plantillas de código tienen un texto fijo de Meta y no se editan.';
+  const parts = template.components || [];
+  if (parts.some((c) => !['HEADER', 'BODY', 'FOOTER', 'BUTTONS'].includes(c.type))) return 'Tiene partes que Operix no edita: edítala en el administrador de WhatsApp de Meta.';
+  if (parts.some((c) => c.type === 'HEADER' && ['IMAGE', 'VIDEO', 'LOCATION'].includes(c.format))) return 'Su encabezado es una imagen o un video: edítala en el administrador de WhatsApp de Meta.';
+  return null;
+};
+
+// The samples Meta needs for the body's variables: the ones it returned, or else those of the code
+const bodyExample = (template) => {
+  const current = (template.components || []).find((c) => c.type === 'BODY');
+  if (current?.example) return current.example;
+  const definition = DEFAULT_TEMPLATES[template.name] || PLATFORM_TEMPLATES[template.name];
+  if (!definition) return undefined;
+  return definition.components({ agency: 'Operix', handle: 'x' }).find((c) => c.type === 'BODY')?.example;
+};
+
+/**
+ * Meta's edit payload for a template of an Operix WABA, from { header, body, footer } as the panel
+ * sends them. The variables of the body stay the same ones (the send side fills them by position or
+ * name), buttons and category do not change, and a document header gets a fresh sample PDF.
+ */
+export const buildWabaTemplateEdit = async (account, template, input = {}) => {
+  const block = templateEditBlock(template);
+  if (block) editFail(block);
+
+  const components = JSON.parse(JSON.stringify(template.components || []));
+  const bodyPart = components.find((c) => c.type === 'BODY');
+  const text = String(input.body ?? '').trim();
+  if (!text) editFail('Escribe el cuerpo del mensaje.');
+  if (text.length > EDIT_BODY_MAX) editFail(`El cuerpo admite hasta ${EDIT_BODY_MAX} caracteres.`);
+  if (/^\{\{/.test(text)) editFail('Meta no acepta un mensaje que empiece con un dato variable.');
+  if (/\}\}$/.test(text.replace(/[.!?¡¿\s]+$/, ''))) editFail('Meta no acepta un mensaje que termine con un dato variable.');
+  const expected = variablesOf(bodyPart?.text);
+  if (variablesOf(text).join() !== expected.join()) {
+    editFail(expected.length
+      ? `El mensaje debe conservar los datos ${[...new Set(expected)].map((n) => `{{${n}}}`).join(', ')}, una vez cada uno: Operix los llena al enviar.`
+      : 'Esta plantilla no lleva datos variables: quita los {{ }} del mensaje.');
+  }
+  if (bodyPart) {
+    bodyPart.text = text;
+    const example = bodyExample(template);
+    if (expected.length && !example) editFail('Meta no devolvió los ejemplos de los datos de esta plantilla: edítala en el administrador de WhatsApp de Meta.');
+    if (example) bodyPart.example = example;
+  }
+
+  const header = components.find((c) => c.type === 'HEADER');
+  if (header?.format === 'TEXT' && input.header !== undefined) {
+    const value = String(input.header).trim();
+    if (!value) editFail('Escribe el encabezado o deja el que tiene.');
+    if (value.length > EDIT_LINE_MAX) editFail(`El encabezado admite hasta ${EDIT_LINE_MAX} caracteres.`);
+    if (variablesOf(value).join() !== variablesOf(header.text).join()) editFail('El encabezado debe conservar sus datos variables.');
+    header.text = value;
+  }
+  if (header?.format === 'DOCUMENT') header.example = { header_handle: [await uploadSampleDocument(account.accessToken)] };
+
+  const footerPart = components.find((c) => c.type === 'FOOTER');
+  if (footerPart && input.footer !== undefined) {
+    const value = String(input.footer).trim();
+    if (!value) editFail('Escribe el pie o deja el que tiene.');
+    if (value.length > EDIT_LINE_MAX) editFail(`El pie admite hasta ${EDIT_LINE_MAX} caracteres.`);
+    if (/\{\{/.test(value)) editFail('Meta no acepta datos variables en el pie.');
+    footerPart.text = value;
+  }
+
+  return { ...(template.parameter_format ? { parameter_format: template.parameter_format } : {}), components };
+};

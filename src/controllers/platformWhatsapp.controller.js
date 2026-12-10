@@ -12,8 +12,9 @@ import { connectMetaNumber, verifyManualNumber, releaseMetaNumber, fetchNumberSt
 import {
   SETTING_KEY, PLATFORM_TEMPLATES, accountOfNumber, envWhatsAppAccount, ensurePlatformTemplates, loadSetting,
   maskPhone, refreshServerWhatsApp, reviewTemplates as reviewWaba, sendPlatformTemplate, serverProjectsEnabled, envSlugs,
+  buildWabaTemplateEdit, templateEditBlock,
 } from '../services/platformWhatsapp.service.js';
-import { DEFAULT_TEMPLATES, ensureDefaultTemplates } from '../services/whatsappTemplates.service.js';
+import { DEFAULT_TEMPLATES, TEMPLATE_TRIGGERS, ensureDefaultTemplates } from '../services/whatsappTemplates.service.js';
 import { actorOf } from '../services/templateHistory.service.js';
 import { whatsappService } from '../services/whatsapp.service.js';
 
@@ -328,9 +329,35 @@ export const listWabaTemplates = async (req, res, next) => {
           reason: t.rejected_reason && t.rejected_reason !== 'NONE' ? t.rejected_reason : undefined,
           components: t.components || [], operix: ours.has(t.name),
           use: PLATFORM_TEMPLATES[t.name] ? 'platform' : DEFAULT_TEMPLATES[t.name] ? 'notice' : null,
+          trigger: PLATFORM_TEMPLATES[t.name]?.trigger || TEMPLATE_TRIGGERS[t.name] || null,
+          editBlock: templateEditBlock(t),
         }))
         .sort((a, b) => Number(b.operix) - Number(a.operix) || a.name.localeCompare(b.name)),
     });
+  } catch (error) { next(error); }
+};
+
+/**
+ * PUT /wabas/:wabaId/templates/:templateId { header, body, footer }: edits a template of that WABA
+ * and sends it back to Meta's review. Meta limits edits of an approved template (once a day, 10 in
+ * 30 days) and answers 429 past them.
+ */
+export const editWabaTemplate = async (req, res, next) => {
+  try {
+    const account = await wabaAccount(req.params.wabaId);
+    if (!account) return next(new AppError('Ningún número de Operix está en esa cuenta de WhatsApp.', 404));
+    const templates = await whatsappService.getTemplates(account);
+    const current = templates.find((t) => String(t.id) === String(req.params.templateId));
+    if (!current) return next(new AppError('Esa plantilla ya no está en la cuenta de WhatsApp.', 404));
+    const payload = await buildWabaTemplateEdit(account, current, req.body || {});
+    await whatsappService.editTemplate(account, current.id, payload);
+    const textOf = (components, type) => (components || []).find((c) => c.type === type)?.text;
+    await audit(req, 'TEMPLATE_EDIT', current.id, {
+      wabaId: req.params.wabaId, name: current.name, fromStatus: current.status,
+      before: { header: textOf(current.components, 'HEADER'), body: textOf(current.components, 'BODY'), footer: textOf(current.components, 'FOOTER') },
+      after: { header: textOf(payload.components, 'HEADER'), body: textOf(payload.components, 'BODY'), footer: textOf(payload.components, 'FOOTER') },
+    });
+    res.json({ success: true, message: 'Plantilla enviada a revisión de Meta', data: { id: current.id, name: current.name, status: 'PENDING' } });
   } catch (error) { next(error); }
 };
 

@@ -231,6 +231,61 @@ export const DEFAULT_TEMPLATES = {
 };
 
 /** A one-page sample PDF: Meta asks for an example document to review templates with a document header. */
+/**
+ * Who gets each notice and what sends it, as the panel explains it under each template.
+ * Keep it in step with the send side (sendCompanyNotice callers and automaticNotices.service.js).
+ */
+export const TEMPLATE_TRIGGERS = {
+  operix_codigo: {
+    to: 'Comprador',
+    when: 'Cuando pide un código por WhatsApp para entrar al portal, reportar un pago o ver su estado de cuenta en la página pública. Sale al instante; el código vence en 15 minutos y se permiten 3 cada 10 minutos.',
+  },
+  operix_bienvenida: {
+    to: 'Comprador',
+    when: 'Al registrar a un comprador con celular: al crearlo en Clientes o al vender un inmueble a alguien nuevo. Sale al instante, sin contraseña.',
+  },
+  operix_validar_datos: {
+    to: 'Comprador',
+    when: 'Cuando el equipo toca «Reenviar bienvenida» en la ficha del cliente: le pide confirmar sus datos de contacto con un enlace.',
+  },
+  operix_plan_pagos: {
+    to: 'Comprador',
+    when: 'Al vender un inmueble con plan de pagos y con «Reenviar plan». Lleva el PDF del plan y espera al horario de contacto del proyecto (Ley 2300).',
+  },
+  operix_plan_actualizado: {
+    to: 'Comprador',
+    when: 'Cuando cambia un plan ya enviado: se completó la cuota inicial (ventas con las reglas nuevas), o se registró una ampliación, un otrosí o un cambio legal. Lleva el motivo y el PDF, y espera al horario de contacto.',
+  },
+  operix_cuota_por_vencer: {
+    to: 'Comprador',
+    when: 'Solo si el proyecto activó los recordatorios automáticos: unos días antes del vencimiento (1, 2, 3, 5 o 7; 3 por defecto). Uno por contrato, dentro del horario de contacto y del límite de un mensaje por semana.',
+  },
+  operix_cuota_vencida: {
+    to: 'Comprador',
+    when: 'Solo si el proyecto activó los recordatorios automáticos: a los 1, 8, 15 y 30 días de mora de la cuota más vieja (un paso atrasado más de 7 días se salta). Dentro del horario de contacto y del límite semanal.',
+  },
+  operix_pago_recibido: {
+    to: 'Comprador',
+    when: 'Al aprobar un pago que reportó, al registrar un pago manual o con «Reenviar recibo». Lleva el recibo en PDF (uno solo si el pago cubre varias cuotas) y sale al instante.',
+  },
+  operix_pago_rechazado: {
+    to: 'Comprador',
+    when: 'Cuando el equipo rechaza un pago que el comprador reportó, con el motivo. Espera al horario de contacto.',
+  },
+  operix_aviso_comision: {
+    to: 'Equipo: asesor y contabilidad',
+    when: 'Novedades de comisiones. Al asesor: comisión disponible, cuenta de cobro radicada, aprobada o pagada. A contabilidad: un asesor radicó una cuenta de cobro. Sale al instante.',
+  },
+  operix_cambio_plazo: {
+    to: 'Equipo: quien autoriza',
+    when: 'Cuando alguien cambia el plazo de la cuota inicial de un contrato y elige a esta persona como quien autoriza el cambio.',
+  },
+  operix_estado_cuenta: {
+    to: 'Comprador',
+    when: 'Cuando el equipo envía el estado de cuenta por WhatsApp desde Clientes (solo en horario de contacto). Lleva el PDF.',
+  },
+};
+
 const samplePdf = () => new Promise((resolve, reject) => {
   const doc = new PDFDocument({ size: 'A4', margin: 50 });
   const chunks = [];
@@ -264,7 +319,7 @@ const uploadToMeta = async (accessToken, file, fileType, fileName) => {
   return uploaded.h;
 };
 
-const uploadSampleDocument = async (accessToken) => uploadToMeta(accessToken, await samplePdf(), 'application/pdf', 'ejemplo.pdf');
+export const uploadSampleDocument = async (accessToken) => uploadToMeta(accessToken, await samplePdf(), 'application/pdf', 'ejemplo.pdf');
 
 /**
  * Creates in the company's account the default templates it does not have yet.
@@ -590,7 +645,7 @@ export const buildCompanyTemplate = (company, input = {}, fields = templateField
 };
 
 // Meta only edits templates in these states; one in review waits for its answer
-const EDITABLE_STATUSES = ['APPROVED', 'REJECTED', 'PAUSED'];
+export const EDITABLE_STATUSES = ['APPROVED', 'REJECTED', 'PAUSED'];
 
 /**
  * Meta's edit payload for a template of the project's account. Name and language never change,
