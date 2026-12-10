@@ -3,7 +3,7 @@ import { protect, restrictTo } from '../middleware/auth.js';
 import {
   getOverview, connectNumber,
   registerManualNumber, refreshNumber, setSender, disconnectNumber, releaseNumber,
-  getWabaTemplates, listWabaTemplates, createWabaTemplates, sendTest, searchProjects, setServerProjects, getHistory,
+  getWabaTemplates, listWabaTemplates, createWabaTemplates, editWabaTemplate, sendTest, searchProjects, setServerProjects, getHistory,
 } from '../controllers/platformWhatsapp.controller.js';
 import { listConversations, getConversation, sendText, sendTemplate } from '../controllers/platformInbox.controller.js';
 
@@ -24,6 +24,7 @@ router.put('/sender', setSender);
 router.get('/wabas/:wabaId/templates', getWabaTemplates);
 router.get('/wabas/:wabaId/templates/all', listWabaTemplates);
 router.post('/wabas/:wabaId/templates/defaults', createWabaTemplates);
+router.put('/wabas/:wabaId/templates/:templateId', editWabaTemplate);
 router.post('/test', sendTest);
 router.put('/server-projects', setServerProjects);
 router.get('/conversations', listConversations);
