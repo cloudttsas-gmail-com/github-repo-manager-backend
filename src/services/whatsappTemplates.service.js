@@ -85,10 +85,11 @@ export const DEFAULT_TEMPLATES = {
   },
   operix_bienvenida: {
     category: 'UTILITY',
-    // Wording asked by Mario (24 Nov 2026). Meta took an earlier welcome (with header and thanks) for marketing
+    // Meta took two welcomes for marketing (INCORRECT_CATEGORY): one with header and thanks, and Mario's
+    // «te damos la bienvenida al comienzo de tus sueños» (24 Nov, rejected 9 Dec). Only the facts of the purchase
     components: ({ agency }) => [
       body(
-        'Hola {{1}}, en {{2}} te damos la bienvenida al comienzo de tus sueños con {{3}}.\n\nPor este WhatsApp te llegarán tu plan de pagos, los recibos de cada pago y los avisos de tus cuotas. Cuando quieras, consulta tu estado de cuenta con tu número de documento y el código que te enviaremos aquí.',
+        'Hola {{1}}, {{2}} registró tu compra de {{3}}.\n\nPor este WhatsApp te llegarán tu plan de pagos, los recibos de cada pago y los avisos de tus cuotas. Cuando quieras, consulta tu estado de cuenta con tu número de documento y el código que te enviaremos aquí.',
         [EXAMPLE.client, EXAMPLE.agency, EXAMPLE.propertyInProject],
       ),
       footer(agency),
