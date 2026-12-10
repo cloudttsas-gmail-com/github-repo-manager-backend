@@ -4,10 +4,23 @@ import AppError from '../utils/AppError.js';
 
 /**
  * Get all companies for the current tenant.
- * If superadmin, return all tenants (enterprises) instead.
+ * If superadmin, return all tenants (enterprises) instead, or with ?scope=all every project of
+ * every tenant with its tenant's name (the top bar picker), so the superadmin opens a real project.
  */
 export const getCompanies = async (req, res, next) => {
   try {
+    if (req.user.role === 'superadmin' && req.query.scope === 'all') {
+      const tenants = await Tenant.find({}, 'name status').lean();
+      const tenantById = new Map(tenants.map((t) => [String(t._id), t]));
+      const companies = (await Company.find({}).sort({ name: 1 }))
+        .filter((c) => tenantById.has(String(c.tenantId)))
+        .map((c) => {
+          const tenant = tenantById.get(String(c.tenantId));
+          return { ...c.toJSON(), tenantName: tenant.name, tenantStatus: tenant.status };
+        });
+      return res.json({ success: true, data: { companies } });
+    }
+
     // Check if superadmin (we use req.user.role from the JWT)
     if (req.user.role === 'superadmin') {
       const tenants = await Tenant.find({}).sort({ createdAt: -1 });
