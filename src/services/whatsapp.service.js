@@ -1,4 +1,5 @@
 import { GRAPH_API_URL } from '../config/meta.js';
+import { recordPlatformOutbound } from './platformInbox.service.js';
 import AppError from '../utils/AppError.js';
 
 // Meta's codes for too many calls or too many changes in a short time
@@ -154,8 +155,11 @@ class WhatsAppService {
 
       const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.error?.message || 'Error sending WhatsApp message');
+        const error = new Error(data.error?.message || 'Error sending WhatsApp message');
+        if (config?.own === false) await recordPlatformOutbound(config, to, { type: 'text', body: text, error: error.message });
+        throw error;
       }
+      if (config?.own === false) await recordPlatformOutbound(config, to, { type: 'text', body: text, waMessageId: data?.messages?.[0]?.id });
 
       return data;
     } catch (error) {
@@ -191,9 +195,14 @@ class WhatsAppService {
       });
 
       const data = await response.json();
+      const sent = { type: 'template', templateName, templateLanguage: languageCode, components };
       if (!response.ok) {
-        throw new Error(data.error?.message || 'Error sending WhatsApp template');
+        const error = new Error(data.error?.message || 'Error sending WhatsApp template');
+        if (config?.own === false) await recordPlatformOutbound(config, to, { ...sent, error: error.message });
+        throw error;
       }
+      // Sends with an Operix number (own: false) go to its inbox in Administración › Plataforma
+      if (config?.own === false) await recordPlatformOutbound(config, to, { ...sent, waMessageId: data?.messages?.[0]?.id });
 
       return data;
     } catch (error) {

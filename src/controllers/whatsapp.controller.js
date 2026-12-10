@@ -18,6 +18,7 @@ import AppError from '../utils/AppError.js';
 import { GRAPH_API_VERSION } from '../config/meta.js';
 import { connectMetaNumber } from '../services/metaNumbers.service.js';
 import { isPlatformPhoneNumberId } from '../services/platformWhatsapp.service.js';
+import { recordPlatformInbound, recordPlatformStatus } from '../services/platformInbox.service.js';
 import crypto from 'crypto';
 
 /**
@@ -112,6 +113,7 @@ const processWebhookChange = async (value) => {
   for (const status of value.statuses || []) {
     await Message.findOneAndUpdate({ waId: status.id }, { status: status.status });
     await recordCampaignStatus(status);
+    await recordPlatformStatus(status);
     console.log(`[WHATSAPP WEBHOOK] status ${status.status}`);
   }
 };
@@ -128,9 +130,13 @@ const processInboundMessage = async (value, messageData) => {
 
     // Find company by phone ID
     const company = await Company.findOne({ 'integrations.whatsappPhoneId': phoneId });
-    // Operix's own numbers have no project: their chats with the inmobiliarias come with the campaigns section
+    // Operix's own numbers have no project: their chats go to the superadmin inbox
     if (!company && await isPlatformPhoneNumberId(phoneId)) {
-      console.log(`[WHATSAPP WEBHOOK] ${messageData.type} message to an Operix number, only logged`);
+      await recordPlatformInbound({
+        phoneNumberId: phoneId, from: waId, profileName: value.contacts?.find((c) => c.wa_id === waId)?.profile?.name,
+        waMessageId: messageData.id, type: MESSAGE_TYPES[messageData.type] || messageData.type, text: inboundText(messageData),
+      });
+      console.log(`[WHATSAPP WEBHOOK] ${messageData.type} message to an Operix number stored in its inbox`);
       return;
     }
     if (!company) {
@@ -139,20 +145,7 @@ const processInboundMessage = async (value, messageData) => {
     }
     const tenantId = company.tenantId;
 
-    // Handle different message types
-    let text = '';
-    if (messageData.type === 'text') {
-      text = messageData.text.body;
-    } else if (messageData.type === 'button') {
-      text = messageData.button.text;
-    } else if (messageData.type === 'interactive') {
-      const type = messageData.interactive.type;
-      text = type === 'button_reply'
-        ? messageData.interactive.button_reply.title
-        : messageData.interactive.list_reply.title;
-    } else {
-      text = mediaMessageText(messageData);
-    }
+    const text = inboundText(messageData);
 
     // Match the client by the last 10 digits, whatever separators the stored number has
     const phonePattern = phoneDigitsPattern(waId);
@@ -205,6 +198,17 @@ const processInboundMessage = async (value, messageData) => {
     console.log(`[WHATSAPP WEBHOOK] inbound ${messageData.type} message stored`);
     if (client) await recordCampaignReply({ tenantId, companyId: company._id, phonePattern }, text);
   }
+};
+
+/** What the chat shows of an inbound message: its text, the button pressed, or what kind of file came. */
+const inboundText = (messageData) => {
+  if (messageData.type === 'text') return messageData.text?.body || '';
+  if (messageData.type === 'button') return messageData.button?.text || '';
+  if (messageData.type === 'interactive') {
+    const reply = messageData.interactive?.button_reply || messageData.interactive?.list_reply;
+    return reply?.title || '';
+  }
+  return mediaMessageText(messageData);
 };
 
 // How each kind of message is stored; Operix keeps no media file, only says what arrived
