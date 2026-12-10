@@ -85,11 +85,12 @@ export const DEFAULT_TEMPLATES = {
   },
   operix_bienvenida: {
     category: 'UTILITY',
-    // Meta took two welcomes for marketing (INCORRECT_CATEGORY): one with header and thanks, and Mario's
-    // «te damos la bienvenida al comienzo de tus sueños» (24 Nov, rejected 9 Dec). Only the facts of the purchase
+    // Meta took three welcomes for marketing (INCORRECT_CATEGORY): one with header and thanks, Mario's
+    // «te damos la bienvenida al comienzo de tus sueños» (24 Nov) and one listing what this chat will send
+    // (rejected 9 Dec). It is now a plain purchase confirmation: no promises of future messages.
     components: ({ agency }) => [
       body(
-        'Hola {{1}}, {{2}} registró tu compra de {{3}}.\n\nPor este WhatsApp te llegarán tu plan de pagos, los recibos de cada pago y los avisos de tus cuotas. Cuando quieras, consulta tu estado de cuenta con tu número de documento y el código que te enviaremos aquí.',
+        'Hola {{1}}, {{2}} confirma el registro de tu compra de {{3}}.\n\nPara ver tus cuotas, pagos y saldo, toca el botón e ingresa tu número de documento.',
         [EXAMPLE.client, EXAMPLE.agency, EXAMPLE.propertyInProject],
       ),
       footer(agency),
