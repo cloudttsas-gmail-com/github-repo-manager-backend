@@ -268,8 +268,9 @@ const uploadSampleDocument = async (accessToken) => uploadToMeta(accessToken, aw
  * Creates in the company's account the default templates it does not have yet.
  * Returns one row per template: created, existing (with its Meta status) or the error.
  */
-export const ensureDefaultTemplates = async (company, { actor } = {}) => {
-  const account = companyWhatsAppAccount(company);
+export const ensureDefaultTemplates = async (company, { actor, account: given } = {}) => {
+  // The superadmin panel passes Operix's own account: the project notices of the demo go out with it
+  const account = given || companyWhatsAppAccount(company);
   if (!account) throw new Error('El proyecto no tiene un número de WhatsApp conectado');
 
   const existing = await whatsappService.getTemplates(account);

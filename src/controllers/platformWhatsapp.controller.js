@@ -11,8 +11,10 @@ import { escapeRegex } from '../utils/regex.js';
 import { connectMetaNumber, verifyManualNumber, releaseMetaNumber, fetchNumberStatus } from '../services/metaNumbers.service.js';
 import {
   SETTING_KEY, PLATFORM_TEMPLATES, accountOfNumber, envWhatsAppAccount, ensurePlatformTemplates, loadSetting,
-  maskPhone, refreshServerWhatsApp, reviewTemplates, sendPlatformTemplate, serverProjectsEnabled,
+  maskPhone, refreshServerWhatsApp, reviewTemplates as reviewWaba, sendPlatformTemplate, serverProjectsEnabled, envSlugs,
 } from '../services/platformWhatsapp.service.js';
+import { DEFAULT_TEMPLATES, ensureDefaultTemplates } from '../services/whatsappTemplates.service.js';
+import { actorOf } from '../services/templateHistory.service.js';
 
 /**
  * Administración › Plataforma › WhatsApp de Operix (superadmin only, see platformWhatsapp.routes.js).
@@ -27,6 +29,23 @@ const TEST_WINDOW_MS = 60 * 60 * 1000;
 const audit = (req, action, targetId, details) => logAudit(req, { action: `PLATFORM_WHATSAPP_${action}`, module: MODULE, targetId: targetId ? String(targetId) : undefined, details });
 const digits = (value) => String(value || '').replace(/\D/g, '');
 const validId = (id) => mongoose.isValidObjectId(id);
+
+/**
+ * Outside production the demo projects send their notices (codigo, bienvenida, cuotas, recibos…) with
+ * Operix's number, so its WABA needs the project templates too: they join the review and the
+ * «crear las que faltan» button. In production the Operix number only has its own templates.
+ */
+const templateNames = () => [...Object.keys(PLATFORM_TEMPLATES), ...(serverProjectsEnabled() ? Object.keys(DEFAULT_TEMPLATES) : [])];
+const reviewTemplates = (account) => reviewWaba(account, templateNames());
+
+/** First project that sends with Operix's number: its inmobiliaria signs the footer of the notices. */
+const serverProject = async () => {
+  if (!serverProjectsEnabled()) return null;
+  const { serverProjectIds } = await loadSetting();
+  if (serverProjectIds?.length) return Company.findOne({ _id: { $in: serverProjectIds } });
+  const slugs = envSlugs();
+  return slugs.length ? Company.findOne({ slug: { $in: slugs } }) : null;
+};
 
 /** After every change the cached sender of the whole API is read again. */
 const changed = () => refreshServerWhatsApp().catch((error) => console.error('[PLATFORM WHATSAPP] refresh failed:', error.message));
@@ -47,7 +66,7 @@ const reviewsByWaba = async (numbers) => {
     try {
       reviews[number.wabaId] = await reviewTemplates(accountOfNumber(number));
     } catch (error) {
-      reviews[number.wabaId] = { wabaId: number.wabaId, error: error.message, templates: [], counts: null, total: Object.keys(PLATFORM_TEMPLATES).length };
+      reviews[number.wabaId] = { wabaId: number.wabaId, error: error.message, templates: [], counts: null, total: templateNames().length };
     }
   }
   return reviews;
@@ -305,6 +324,11 @@ export const createWabaTemplates = async (req, res, next) => {
     const account = await wabaAccount(req.params.wabaId);
     if (!account) return next(new AppError('Ningún número de Operix está en esa cuenta de WhatsApp.', 404));
     const results = await ensurePlatformTemplates(account);
+    const project = await serverProject();
+    if (project) {
+      const notices = await ensureDefaultTemplates(project, { account, actor: actorOf(req.user) }).catch((error) => [{ name: 'operix_*', result: 'error', error: error.message }]);
+      results.push(...notices);
+    }
     await audit(req, 'TEMPLATES_DEFAULTS', req.params.wabaId, { results: results.map((r) => `${r.name}:${r.result}`) });
     res.json({ success: true, data: { results, review: await reviewTemplates(account) } });
   } catch (error) { next(error); }

@@ -30,7 +30,7 @@ export const envWhatsAppAccount = () => {
  */
 export const serverProjectsEnabled = () => process.env.NODE_ENV === 'test' || process.env.WHATSAPP_SERVER_PROJECTS_ENABLED === 'true';
 
-const envSlugs = () => (process.env.WHATSAPP_SERVER_ACCOUNT_SLUGS || '').split(',').map((s) => s.trim()).filter(Boolean);
+export const envSlugs = () => (process.env.WHATSAPP_SERVER_ACCOUNT_SLUGS || '').split(',').map((s) => s.trim()).filter(Boolean);
 
 /** The decrypted account of a connected platform number. */
 export const accountOfNumber = (number) => ({
@@ -153,11 +153,10 @@ export const PLATFORM_TEMPLATES = {
 const REVIEW_STATES = { APPROVED: 'approved', PENDING: 'pending', IN_APPEAL: 'pending', REJECTED: 'rejected', PAUSED: 'paused', DISABLED: 'rejected' };
 
 /**
- * PLATFORM_TEMPLATES against what Meta has in the WABA of an account: approved, in review
+ * PLATFORM_TEMPLATES (or the names given) against what Meta has in the WABA of an account: approved, in review
  * (pending), rejected (with Meta's reason), paused or missing. Never throws: a failing call gives { error }.
  */
-export const reviewTemplates = async (account) => {
-  const names = Object.keys(PLATFORM_TEMPLATES);
+export const reviewTemplates = async (account, names = Object.keys(PLATFORM_TEMPLATES)) => {
   let existing;
   try {
     existing = await whatsappService.getTemplates(account);

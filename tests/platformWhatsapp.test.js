@@ -44,6 +44,8 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
     if (path.endsWith('/deregister')) return failDeregister ? json({ error: { message: 'Temporary Meta error', code: 1 } }, false, 500) : json({ success: true });
     if (path.endsWith('/subscribed_apps')) return json({ success: true });
     if (path.endsWith('/messages')) return json({ messages: [{ id: `wamid.${stamp}` }] });
+    if (path.endsWith('/uploads')) return json({ id: `upload:${stamp}` });
+    if (path.startsWith('upload:')) return json({ h: `handle-${stamp}` });
     if (path.endsWith('/message_templates')) {
       const waba = path.split('/')[0];
       if (method === 'POST') {
@@ -311,6 +313,27 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
     }
     await as('superadmin', request(app).put('/api/platform/whatsapp/server-projects')).send({ companyIds: [] });
     expect(companyWhatsAppAccount(project)).toBeNull();
+  });
+
+  it('outside production the WABA of the sender also gets the notices of the demo projects, signed by their inmobiliaria', async () => {
+    templatesByWaba[`waba-a-${stamp}`] = [{ name: 'operix_prueba_plataforma', language: 'es', status: 'APPROVED' }];
+    await as('superadmin', request(app).put('/api/platform/whatsapp/server-projects')).send({ companyIds: [String(project._id)] });
+    try {
+      const res = await as('superadmin', request(app).post(`/api/platform/whatsapp/wabas/waba-a-${stamp}/templates/defaults`));
+      expect(res.statusCode).toBe(200);
+      const created = res.body.data.results.filter((r) => r.result === 'created').map((r) => r.name);
+      expect(created).toEqual(expect.arrayContaining(['operix_codigo', 'operix_bienvenida', 'operix_pago_recibido', 'operix_estado_cuenta', 'operix_cuota_vencida']));
+      expect(res.body.data.results.filter((r) => r.result === 'error')).toEqual([]);
+      // Every template went to the sender's WABA, with the PDF header sample where the notice carries one
+      const posted = calls.filter((c) => c.method === 'POST' && c.url.includes('/message_templates'));
+      expect(posted.every((c) => c.url.includes(`waba-a-${stamp}`))).toBe(true);
+      const receipt = JSON.parse(posted.find((c) => JSON.parse(c.body).name === 'operix_pago_recibido').body);
+      expect(receipt.components.find((c) => c.type === 'HEADER')).toMatchObject({ format: 'DOCUMENT' });
+      expect(res.body.data.review.total).toBe(res.body.data.review.templates.length);
+      expect(res.body.data.review.templates.map((t) => t.name)).toContain('operix_bienvenida');
+    } finally {
+      await as('superadmin', request(app).put('/api/platform/whatsapp/server-projects')).send({ companyIds: [] });
+    }
   });
 
   it('keeps every change in the history', async () => {
