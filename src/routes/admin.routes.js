@@ -10,6 +10,8 @@ import {
   uploadProfileImage,
   getSellers,
   getSystemLogs,
+  getSystemLogsMetadata,
+  exportSystemLogs,
 } from '../controllers/admin.controller.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
@@ -24,6 +26,8 @@ router.use(tenantMiddleware);
 
 // Superadmin only
 router.get('/logs', checkPermission(PERMISSIONS.SYSTEM_LOGS), getSystemLogs);
+router.get('/logs/metadata', checkPermission(PERMISSIONS.SYSTEM_LOGS), getSystemLogsMetadata);
+router.get('/logs/export', checkPermission(PERMISSIONS.SYSTEM_LOGS), exportSystemLogs);
 
 // Other admin routes
 router.get('/all', checkPermission(PERMISSIONS.EQUIPO_VIEW), getAllUsers);

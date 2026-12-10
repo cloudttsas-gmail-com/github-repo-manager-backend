@@ -2,6 +2,9 @@ import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import UserCompany from '../models/UserCompany.js';
 import Company from '../models/Company.js';
+import Tenant from '../models/Tenant.js';
+import XLSX from 'xlsx';
+import { escapeRegex } from '../utils/regex.js';
 import mongoose from 'mongoose';
 import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
 import AuditLog from '../models/AuditLog.js';
@@ -483,46 +486,108 @@ export const deleteUser = async (req, res, next) => {
 /**
  * Superadmin: Get system audit logs
  */
+// The filters of «Logs del sistema», shared by the list and the download
+const systemLogsQuery = ({ search, action, module, tenantId, from, to }) => {
+  const query = {};
+  if (tenantId && mongoose.isValidObjectId(tenantId)) query.tenantId = tenantId;
+  if (action) query.action = String(action);
+  if (module) query.module = String(module);
+  if (from || to) {
+    query.createdAt = {};
+    // Dates are Bogotá days (UTC-5): «to» includes the whole day
+    if (from) query.createdAt.$gte = new Date(`${from}T00:00:00-05:00`);
+    if (to) query.createdAt.$lte = new Date(`${to}T23:59:59.999-05:00`);
+  }
+  if (search) {
+    const pattern = { $regex: escapeRegex(String(search).trim()), $options: 'i' };
+    query.$or = ['userFullName', 'userEmail', 'targetId', 'action', 'module'].map((field) => ({ [field]: pattern }));
+  }
+  return query;
+};
+
+// Each log with the names of its inmobiliaria and project (the log keeps only their ids)
+const withPlaceNames = async (logs) => {
+  const ids = (field) => [...new Set(logs.map((l) => l[field]).filter(Boolean).map(String))];
+  const [tenants, companies] = await Promise.all([
+    Tenant.find({ _id: { $in: ids('tenantId') } }, 'name').lean(),
+    Company.find({ _id: { $in: ids('companyId') } }, 'name').lean(),
+  ]);
+  const tenantName = new Map(tenants.map((t) => [String(t._id), t.name]));
+  const companyName = new Map(companies.map((c) => [String(c._id), c.name]));
+  return logs.map((log) => ({
+    ...log,
+    tenantName: log.tenantId ? tenantName.get(String(log.tenantId)) || null : null,
+    companyName: log.companyId ? companyName.get(String(log.companyId)) || null : null,
+  }));
+};
+
 export const getSystemLogs = async (req, res, next) => {
   try {
-    const { page = 1, limit = 50, search, action, module, tenantId } = req.query;
-    
-    const pageNum = parseInt(page);
-    const limitNum = parseInt(limit);
-    const skip = (pageNum - 1) * limitNum;
+    const pageNum = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const query = systemLogsQuery(req.query);
 
-    const query = {};
-    
-    if (tenantId) query.tenantId = tenantId;
-    if (action) query.action = action;
-    if (module) query.module = module;
-    
-    if (search) {
-      query.$or = [
-        { userFullName: { $regex: search, $options: 'i' } },
-        { userEmail: { $regex: search, $options: 'i' } },
-        { targetId: { $regex: search, $options: 'i' } },
-      ];
-    }
-
-    const total = await AuditLog.countDocuments(query);
-    const logs = await AuditLog.find(query)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limitNum);
+    const [total, logs] = await Promise.all([
+      AuditLog.countDocuments(query),
+      AuditLog.find(query).sort({ createdAt: -1 }).skip((pageNum - 1) * limitNum).limit(limitNum).lean(),
+    ]);
 
     res.json({
       success: true,
       data: {
-        logs,
-        pagination: {
-          total,
-          page: pageNum,
-          limit: limitNum,
-          pages: Math.ceil(total / limitNum),
-        },
+        logs: await withPlaceNames(logs),
+        pagination: { total, page: pageNum, limit: limitNum, pages: Math.ceil(total / limitNum) },
       },
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** The modules and actions found in the log, for the filters */
+export const getSystemLogsMetadata = async (req, res, next) => {
+  try {
+    const [modules, actions] = await Promise.all([AuditLog.distinct('module'), AuditLog.distinct('action')]);
+    res.json({ success: true, data: { modules: modules.sort(), actions: actions.sort() } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const SYSTEM_LOGS_EXPORT_LIMIT = 20000;
+
+/** «Logs del sistema» as an Excel file, with the same filters as the list (newest first) */
+export const exportSystemLogs = async (req, res, next) => {
+  try {
+    const query = systemLogsQuery(req.query);
+    const total = await AuditLog.countDocuments(query);
+    const logs = await withPlaceNames(
+      await AuditLog.find(query).sort({ createdAt: -1 }).limit(SYSTEM_LOGS_EXPORT_LIMIT).lean(),
+    );
+    const bogota = (date) => new Date(new Date(date).getTime() - 5 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
+    const rows = logs.map((log) => [
+      bogota(log.createdAt), log.userFullName || '', log.userEmail || '', log.role || '',
+      log.tenantName || '', log.companyName || '', log.module || '', log.action || '', log.targetId || '',
+      log.details === undefined ? '' : JSON.stringify(log.details), log.ip || '', log.userAgent || '',
+    ]);
+    const headers = ['Fecha (Bogotá)', 'Usuario', 'Correo', 'Rol', 'Inmobiliaria', 'Proyecto', 'Módulo', 'Acción', 'Registro afectado', 'Detalles', 'IP', 'Navegador'];
+    const worksheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    worksheet['!cols'] = [20, 24, 28, 16, 28, 24, 18, 32, 26, 80, 16, 40].map((wch) => ({ wch }));
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Logs');
+
+    // Downloading the log is itself recorded
+    await logAudit(req, {
+      action: 'EXPORT_SYSTEM_LOGS',
+      module: 'PLATFORM',
+      details: { filters: req.query, rows: logs.length, total },
+    });
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename=logs-operix-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    res.setHeader('X-Total-Rows', String(total));
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Total-Rows');
+    res.send(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
   } catch (error) {
     next(error);
   }
