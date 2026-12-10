@@ -189,7 +189,7 @@ describe('Each company sends its notices with templates of its own WhatsApp acco
       expect(results.find((r) => r.name === 'operix_bienvenida')).toMatchObject({ result: 'resubmitted', status: 'PENDING' });
       expect(editSpy).toHaveBeenCalledTimes(1);
       expect(editSpy.mock.calls[0][1]).toBe('id-operix_bienvenida');
-      expect(editSpy.mock.calls[0][2].components.find((c) => c.type === 'BODY').text).toMatch(/registró tu compra de/);
+      expect(editSpy.mock.calls[0][2].components.find((c) => c.type === 'BODY').text).toMatch(/confirma el registro de tu compra de/);
       expect(createSpy).not.toHaveBeenCalled();
     } finally {
       listSpy.mockRestore();
