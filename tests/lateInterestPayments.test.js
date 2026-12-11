@@ -154,6 +154,18 @@ describe('Payments cover the late interest first', () => {
     expect(summary.lateInterest).toMatchObject({ accrued: 17100, paid: 10000, total: 7100 });
   });
 
+  it('a cancelled quota and a charge cause no late interest', async () => {
+    const { contract, overdue } = await newContract();
+    await Quota.updateOne({ _id: overdue._id }, { $set: { status: 'anulada' } });
+    await Quota.create({
+      tenantId: org.tenantId, companyId: org.companyId, contract: contract._id, type: 'normal', number: 3,
+      value: 500000, status: 'mora', dueDate: at(bogota(-30)), concept: 'lot_transfer_fee',
+    });
+    const { summary } = await loadStatement({ _id: contract._id });
+    expect(summary.lateInterest).toMatchObject({ accrued: 0, total: 0 });
+    expect(summary.lateInterest.rows).toEqual([]);
+  });
+
   it('a project without late interest applies the whole payment to the quotas', async () => {
     const { contract, overdue } = await newContract({ interestPolicy: { late: { enabled: false } } });
     expect((await manual(overdue, 500000)).statusCode).toBe(200);

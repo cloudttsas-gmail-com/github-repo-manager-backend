@@ -1,4 +1,4 @@
-import Quota from '../models/Quota.js';
+import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import UsuryRate from '../models/UsuryRate.js';
 import { graceEndDay } from '../utils/businessDays.js';
@@ -179,7 +179,9 @@ export const contractLateInterest = async (contract, { now = new Date(), policy,
   const today = toDay(now);
   if (!late.enabled) return { ...computeLateInterest({ late, today }), accrued: 0, paid: 0 };
 
-  const quotas = await Quota.find({ contract: contract._id }).lean();
+  // A quota cancelled with its terminated contract owes nothing; a charge (the lot transfer fee)
+  // is not financed capital and causes no late interest
+  const quotas = await Quota.find({ contract: contract._id, status: { $ne: QUOTA_CANCELLED }, concept: { $in: [null, ''] } }).lean();
   const ids = quotas.map((q) => q._id);
   const attempts = ids.length
     ? await PaymentAttempt.find({ 'quotas.quotaId': { $in: ids }, ...(excludeAttemptId ? { _id: { $ne: excludeAttemptId } } : {}) })
