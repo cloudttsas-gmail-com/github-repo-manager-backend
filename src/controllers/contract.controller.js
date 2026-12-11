@@ -10,6 +10,20 @@ import {
   setContractLegalStatus,
 } from '../services/paymentPlan.service.js';
 import { terminateContract as terminate, listTerminatedContracts } from '../services/contractTermination.service.js';
+import { setPazYSalvo } from '../services/pazYSalvo.service.js';
+
+/**
+ * «Paz y salvo»: registers whether the certificate was issued and its date (issued outside Operix).
+ */
+export const updatePazYSalvo = async (req, res, next) => {
+  try {
+    const { tenantId, companyId } = req.user;
+    const contract = await setPazYSalvo({ contractId: req.params.id, tenantId, companyId, body: req.body, req });
+    res.json({ success: true, message: 'Paz y salvo registrado', data: { contract: { _id: contract._id, pazYSalvo: contract.pazYSalvo } } });
+  } catch (error) {
+    next(error);
+  }
+};
 
 /**
  * Payment plan policy of the active company (project).

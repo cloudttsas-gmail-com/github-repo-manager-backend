@@ -9,6 +9,7 @@ import {
   createOtrosi,
   terminateContract,
   getTerminatedContracts,
+  updatePazYSalvo,
 } from '../controllers/contract.controller.js';
 import { protect, checkPermission, checkAnyPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
@@ -55,6 +56,12 @@ router.put('/:id/legal-status',
   companyMiddleware,
   checkPermission(PERMISSIONS.CONTRATOS_LEGAL),
   updateLegalStatus,
+);
+// «Paz y salvo» issued outside Operix: whether it was and when
+router.put('/:id/paz-y-salvo',
+  companyMiddleware,
+  checkPermission(PERMISSIONS.CONTRATOS_LEGAL),
+  updatePazYSalvo,
 );
 router.post('/:id/initial-extension',
   companyMiddleware,
