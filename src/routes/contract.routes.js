@@ -19,6 +19,9 @@ import { uploadDocument } from '../middleware/upload.js';
 import validate from '../middleware/validate.js';
 import { terminateContractValidation } from '../validators/contract.validators.js';
 import { updateLegalFollowUp } from '../controllers/legalRequirement.controller.js';
+import {
+  getContractClauses, getRefunds, seeRefundAlerts, createRefundPayment, transferLot,
+} from '../controllers/contractClauses.controller.js';
 
 const router = express.Router();
 
@@ -49,6 +52,19 @@ router.get('/terminated',
   companyMiddleware,
   checkAnyPermission([PERMISSIONS.LOTES_VIEW, PERMISSIONS.CLIENTES_DETAILS]),
   getTerminatedContracts,
+);
+
+// Refunds owed after a termination (contract clause): list and «visto» of my alerts
+const REFUND_VIEW_PERMISSIONS = [PERMISSIONS.CARTERA_DASHBOARD, PERMISSIONS.CONTRATOS_LEGAL, PERMISSIONS.CONTRATOS_TERMINATE];
+router.get('/refunds',
+  companyMiddleware,
+  checkAnyPermission(REFUND_VIEW_PERMISSIONS),
+  getRefunds,
+);
+router.post('/refunds/seen',
+  companyMiddleware,
+  checkAnyPermission(REFUND_VIEW_PERMISSIONS),
+  seeRefundAlerts,
 );
 
 // Legal state and plan changes registered on a contract (approved outside Operix)
@@ -96,6 +112,28 @@ router.post('/:id/terminate',
   checkPermission(PERMISSIONS.CONTRATOS_TERMINATE),
   validate(terminateContractValidation),
   terminateContract,
+);
+
+// What the project clauses propose for this contract (termination by type, transfer fee)
+router.get('/:id/clauses',
+  companyMiddleware,
+  checkPermission(PERMISSIONS.CONTRATOS_TERMINATE),
+  getContractClauses,
+);
+
+// A payment of the refund to the buyer or the heirs (optional PDF: the support)
+router.post('/:id/refund-payments',
+  uploadDocument.single('document'),
+  companyMiddleware,
+  checkAnyPermission([PERMISSIONS.CONTRATOS_TERMINATE, PERMISSIONS.CONTRATOS_LEGAL]),
+  createRefundPayment,
+);
+
+// «Trasladar a otro lote»: same permission as terminating (administrators and Gerente)
+router.post('/:id/transfer-lot',
+  companyMiddleware,
+  checkPermission(PERMISSIONS.CONTRATOS_TERMINATE),
+  transferLot,
 );
 
 export default router;
