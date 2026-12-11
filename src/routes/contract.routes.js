@@ -18,6 +18,7 @@ import { companyMiddleware } from '../middleware/company.js';
 import { uploadDocument } from '../middleware/upload.js';
 import validate from '../middleware/validate.js';
 import { terminateContractValidation } from '../validators/contract.validators.js';
+import { updateLegalFollowUp } from '../controllers/legalRequirement.controller.js';
 
 const router = express.Router();
 
@@ -78,6 +79,14 @@ router.post('/:id/otrosi',
   companyMiddleware,
   checkPermission(PERMISSIONS.CONTRATOS_LEGAL),
   createOtrosi,
+);
+
+// «Alarma: para requerimiento»: move, set or clear the legal stage (optional PDF: the requerimiento letter)
+router.put('/:id/legal-follow-up',
+  uploadDocument.single('document'),
+  companyMiddleware,
+  checkPermission(PERMISSIONS.CONTRATOS_LEGAL),
+  updateLegalFollowUp,
 );
 
 // «Terminar contrato»: ends a sold contract and frees its lot (optional PDF: acta or letter)
