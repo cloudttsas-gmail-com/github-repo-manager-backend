@@ -21,7 +21,85 @@ const planHistorySchema = new mongoose.Schema({
   deadlineOption: { type: String, enum: ['15', '30', 'more'] },
   extraDays: Number,
   authorizerSeenAt: Date,
+  // Otrosí written in Operix: clauses added to the document generated for it (contractDocs/compose.js)
+  documentClauses: {
+    type: [{ title: { type: String, maxlength: 200 }, body: { type: String, maxlength: 20000 } }],
+    default: undefined,
+  },
 }, { _id: true });
+
+// A clause written for one contract (clauses of its template are edited with `clauseEdits`)
+const contractClauseSchema = new mongoose.Schema({
+  id: { type: String, required: true },
+  title: { type: String, default: '', maxlength: 200 },
+  body: { type: String, default: '', maxlength: 30000 },
+  paragraphs: { type: [{ type: String, maxlength: 20000 }], default: [] },
+  afterClauseId: String,
+}, { _id: false });
+
+// The contract document generated from a template (services/contractDocument.service.js). Values and
+// clauses given here belong to this contract only and never change the template.
+const contractDocumentSchema = new mongoose.Schema({
+  templateId: { type: mongoose.Schema.Types.ObjectId, ref: 'ContractTemplate' },
+  templateVersionId: { type: mongoose.Schema.Types.ObjectId, ref: 'ContractTemplateVersion' },
+  templateVersion: Number,
+  templateName: String,
+  // { fieldKey: text } and coBuyers [{ name, idNumber, expeditionPlace, address, phone, email }]
+  fields: { type: mongoose.Schema.Types.Mixed, default: undefined },
+  coBuyers: {
+    type: [{ name: String, idNumber: String, expeditionPlace: String, address: String, phone: String, email: String }],
+    default: undefined,
+  },
+  extraClauses: { type: [contractClauseSchema], default: undefined },
+  clauseEdits: {
+    type: [{ clauseId: String, title: String, body: String, paragraphs: [String], removed: Boolean }],
+    default: undefined,
+  },
+  updatedAt: Date,
+  updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  updatedByName: String,
+  generatedAt: Date,
+  generatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  generatedByName: String,
+  generatedCount: { type: Number, default: 0 },
+}, { _id: false });
+
+export const SIGNATURE_STATUSES = ['borrador', 'listo_para_firmar', 'enviado_a_firma', 'firmado_manual', 'firmado_electronico'];
+
+// Signing: by hand (print, sign, upload the scan) now; with an e-signature provider later
+// (services/contractDocs/esign.js), without changing this shape
+const signatureSchema = new mongoose.Schema({
+  status: { type: String, enum: SIGNATURE_STATUSES, default: 'borrador' },
+  signers: {
+    type: [{
+      role: { type: String, enum: ['comprador', 'representante_legal'] },
+      name: String,
+      documentNumber: String,
+      email: String,
+      phone: String,
+      status: { type: String, enum: ['pendiente', 'firmado', 'rechazado'], default: 'pendiente' },
+      signedAt: Date,
+      providerSignerId: String,
+    }],
+    default: undefined,
+  },
+  provider: String,
+  envelopeId: String,
+  sentAt: Date,
+  completedAt: Date,
+  signedDocumentUrl: String,
+  events: {
+    type: [{
+      type: { type: String },
+      at: { type: Date, default: Date.now },
+      by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      byName: String,
+      provider: String,
+      detail: mongoose.Schema.Types.Mixed,
+    }],
+    default: undefined,
+  },
+}, { _id: false });
 
 const contractSchema = new mongoose.Schema({
   tenantId: {
@@ -89,6 +167,8 @@ const contractSchema = new mongoose.Schema({
   signedAt: Date,
   contractDocumentUrl: String,
   planHistory: { type: [planHistorySchema], default: undefined },
+  contractDocument: { type: contractDocumentSchema, default: undefined },
+  signature: { type: signatureSchema, default: undefined },
 }, { timestamps: true });
 
 contractSchema.index({ tenantId: 1, companyId: 1 });
