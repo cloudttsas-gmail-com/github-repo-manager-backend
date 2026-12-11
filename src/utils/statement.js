@@ -190,9 +190,11 @@ export const generateStatementStream = async (data, res) => {
       color: C.red, bg: C.redBg,
       text: `${summary.overdueCount === 1 ? 'Tienes 1 cuota vencida' : `Tienes ${summary.overdueCount} cuotas vencidas`} por ${money(summary.overdueAmount)}, con ${summary.daysOverdue} ${summary.daysOverdue === 1 ? 'día' : 'días'} de atraso.`,
     }
-    : paidOff
-      ? { color: C.green, bg: C.greenBg, text: 'Tu inmueble está pagado por completo.' }
-      : { color: C.green, bg: C.greenBg, text: 'Estás al día con tus pagos.' };
+    : summary.status === 'terminado'
+      ? { color: C.red, bg: C.redBg, text: `Este contrato se terminó${summary.termination?.date ? ` el ${new Date(summary.termination.date).toLocaleDateString('es-CO', { timeZone: 'America/Bogota' })}` : ''}: ya no tiene cuotas por pagar.` }
+      : paidOff
+        ? { color: C.green, bg: C.greenBg, text: 'Tu inmueble está pagado por completo.' }
+        : { color: C.green, bg: C.greenBg, text: 'Estás al día con tus pagos.' };
   box(L, y, CONTENT, 26, status.bg, 6);
   doc.save().circle(L + 14, y + 13, 3).fill(status.color).restore();
   font('Helvetica-Bold', 9, status.color);

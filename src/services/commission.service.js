@@ -189,6 +189,8 @@ export const syncRetroactiveCommissions = async ({ tenantId, companyId }) => {
     tenantId,
     companyId,
     sellerId: { $exists: true, $ne: null },
+    // A terminated contract (desistimiento) gets no new commission
+    status: { $ne: 'TERMINADO' },
   });
 
   let createdCount = 0;

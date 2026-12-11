@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import Contract from '../models/Contract.js';
+import Contract, { NOT_TERMINATED } from '../models/Contract.js';
 import Lot from '../models/Lot.js';
 import User from '../models/User.js';
 import Company from '../models/Company.js';
@@ -48,10 +48,12 @@ export const getSalesReport = async (req, res, next) => {
 
     const { startPeriod, endPeriod } = getDateRange(period, startDate, endDate);
 
+    // Terminated sales (desistimientos) do not count: their lot went back to the inventory
     const matchQuery = {
       tenantId: new mongoose.Types.ObjectId(tenantId),
       companyId: new mongoose.Types.ObjectId(companyId),
       contractDate: { $gte: startPeriod, $lte: endPeriod },
+      status: NOT_TERMINATED,
     };
 
     // If commercial role, only show personal sales
@@ -80,6 +82,7 @@ export const getSalesReport = async (req, res, next) => {
       tenantId: new mongoose.Types.ObjectId(tenantId),
       companyId: new mongoose.Types.ObjectId(companyId),
       contractDate: { $gte: startPeriod, $lte: endPeriod },
+      status: NOT_TERMINATED,
     };
     if (matchQuery.sellerId) advisorMatch.sellerId = matchQuery.sellerId;
 
@@ -611,7 +614,8 @@ export const getLotsReport = async (req, res, next) => {
       .populate('reservationBy', 'name idNumber')
       .sort({ stage: 1, manzana: 1, lotNumber: 1 });
 
-    const contracts = await Contract.find({ tenantId, companyId })
+    // The sale in force of each lot (a terminated contract is history, not the lot's buyer)
+    const contracts = await Contract.find({ tenantId, companyId, status: NOT_TERMINATED })
       .populate('client', 'name idNumber phone')
       .populate('lot', 'nomenclature stage manzana lotNumber status')
       .populate({ path: 'sellerId', select: 'accountId', populate: { path: 'accountId', select: 'fullName' } });
@@ -744,6 +748,7 @@ export const getAdvisorReport = async (req, res, next) => {
       tenantId: new mongoose.Types.ObjectId(tenantId),
       companyId: new mongoose.Types.ObjectId(companyId),
       contractDate: { $gte: startPeriod, $lte: endPeriod },
+      status: NOT_TERMINATED,
     };
     // Seller roles only see their own rows (personal report)
     if (['ejecutivo_comercial', 'vendedor', 'agent'].includes(role)) {

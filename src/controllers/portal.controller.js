@@ -52,7 +52,7 @@ export const getPortalHome = async (req, res, next) => {
 
       const totalValue = summary.totalValue;
       const cuotasPagadas = summary.paidQuotasCount;
-      const cuotasPendientes = summary.quotasCount - summary.paidQuotasCount;
+      const cuotasPendientes = summary.quotasCount - summary.paidQuotasCount - (summary.cancelledQuotasCount || 0);
       const totalPagado = summary.totalPaid;
       const totalPendiente = summary.balance;
       const porcentajePagado = summary.percentPaid;
@@ -382,6 +382,9 @@ export const reportPortalPayment = async (req, res, next) => {
     if (!contract) {
       return next(new AppError('El contrato no pertenece al cliente autenticado', 403));
     }
+    if (contract.status === 'TERMINADO') {
+      return next(new AppError('Este contrato está terminado: ya no recibe pagos. Si tienes dudas, escríbele a la inmobiliaria.', 400));
+    }
 
     // The quota the payment starts from: the one the buyer chose, if it is of this contract and still owes,
     // or else the oldest unpaid one (initial quotas first, then by number, as the cascade applies it).
@@ -625,6 +628,10 @@ export const getPortalContractDetail = async (req, res, next) => {
       proximaCuota: summary.nextQuota,
       estadoCuenta: { status: summary.status, statementUrl: summary.statementUrl, excelUrl: summary.excelUrl },
       estadoLegal: contract.legalStatus || null,
+      // A terminated contract: when and how it ended (the amounts stay with the team)
+      terminacion: contract.status === 'TERMINADO' && contract.termination
+        ? { fecha: contract.termination.date, tipo: contract.termination.type }
+        : null,
     };
 
     res.json({

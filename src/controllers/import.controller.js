@@ -179,7 +179,8 @@ export const importExcel = async (req, res) => {
     });
 
     const contractMap = new Map(); // key: clientId|lotId
-    existingContracts.forEach((c) => contractMap.set(`${c.client}|${c.lot}`, c));
+    // A terminated contract is history: a row for the same buyer and lot creates a new contract
+    existingContracts.filter((c) => c.status !== 'TERMINADO').forEach((c) => contractMap.set(`${c.client}|${c.lot}`, c));
 
     // Operations collectors for bulkWrite
     const lotOps = [];
@@ -658,7 +659,8 @@ export const exportExcel = async (req, res) => {
     console.log(`Lotes encontrados: ${lots.length}`);
 
     // 2. Fetch all Contracts to map to lots
-    const contracts = await Contract.find({ tenantId, companyId })
+    // The sale in force of each lot; terminated contracts are not exported as its buyer
+    const contracts = await Contract.find({ tenantId, companyId, status: { $ne: 'TERMINADO' } })
       .populate('client')
       .lean();
     

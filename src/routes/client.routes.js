@@ -1,7 +1,7 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import Client from '../models/Client.js';
-import Contract from '../models/Contract.js';
+import Contract, { CONTRACT_TERMINATED, NOT_TERMINATED } from '../models/Contract.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
@@ -82,12 +82,13 @@ const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}
     { $match: matchQuery },
     // The data-validation token is a secret link of the buyer: never in list responses
     { $unset: 'validationToken' },
-    // Join with Contracts
+    // Join with Contracts (a terminated one owes nothing and does not count in the totals)
     {
       $lookup: {
         from: 'contracts',
         localField: '_id',
         foreignField: 'client',
+        pipeline: [{ $match: { status: NOT_TERMINATED } }],
         as: 'contracts',
       },
     },
@@ -400,7 +401,7 @@ router.get('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_DETAI
         totalCuotas: contract.installmentsCount || normal.count || 0,
         valorCuota: contract.installmentValue || 0,
         diasMora: statement.daysOverdue,
-        status: 'ACTIVO',
+        status: contract.status === CONTRACT_TERMINATED ? CONTRACT_TERMINATED : 'ACTIVO',
         statement,
         statementUrl: statement.statementUrl,
         quotas: allQuotas.map((q) => ({ ...q.toObject(), receiptUrl: publicLinkUrl('receipt', q._id, apiUrl) })),
@@ -588,6 +589,9 @@ router.post('/resend-plan/:contractId', companyMiddleware, checkPermission(PERMI
     const contract = await Contract.findOne({ _id: contractId, tenantId, companyId });
     if (!contract) {
       return res.status(404).json({ success: false, message: 'Contrato no encontrado' });
+    }
+    if (contract.status === CONTRACT_TERMINATED) {
+      return res.status(400).json({ success: false, message: 'Este contrato está terminado: ya no tiene plan de pagos que enviar' });
     }
 
     const client = await Client.findOne({ _id: contract.client, tenantId, companyId });
