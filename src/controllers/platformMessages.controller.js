@@ -8,7 +8,7 @@ import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { getServerWhatsAppAccount, maskPhone, reviewTemplates } from '../services/platformWhatsapp.service.js';
 import {
-  TENANT_TEMPLATES, MANUAL_KINDS, PLAN_LABELS, kindOfTemplate, loadMessagingSetting, validateMessagingSetting,
+  TENANT_TEMPLATES, MANUAL_KINDS, kindOfTemplate, loadMessagingSetting, validateMessagingSetting,
   tenantRecipients, sendTenantMessage, sendWelcome, fillTemplateBody, tenantTemplateList,
 } from '../services/tenantMessages.service.js';
 import { PLATFORM_TEMPLATES } from '../services/platformWhatsapp.service.js';
@@ -79,7 +79,7 @@ export const listTenants = async (req, res, next) => {
       data: tenants.map((t) => {
         const recipient = recipients.get(String(t._id));
         return {
-          _id: t._id, name: t.name, status: t.status, plan: t.plan, planLabel: PLAN_LABELS[t.plan] || t.plan, subscriptionEnd: t.subscriptionEnd,
+          _id: t._id, name: t.name, status: t.status, subscriptionEnd: t.subscriptionEnd,
           marketingOptIn: Boolean(t.platformMessages?.marketingOptIn),
           recipient: recipient.to ? { to: maskPhone(recipient.to), source: recipient.source, name: recipient.name } : null,
           recipientReason: recipient.to ? undefined : recipient.reason,

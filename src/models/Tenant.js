@@ -7,11 +7,6 @@ const tenantSchema = new mongoose.Schema({
     trim: true,
     maxlength: [150, 'Name cannot exceed 150 characters'],
   },
-  plan: {
-    type: String,
-    enum: ['basic', 'premium', 'enterprise'],
-    default: 'basic',
-  },
   subscriptionStart: {
     type: Date,
     default: Date.now,

@@ -32,7 +32,6 @@ export const AUTOMATIC_KINDS = ['welcome', 'expiring', 'expired', 'suspended', '
 export const MANUAL_KINDS = ['followup', 'news'];
 export const kindOfTemplate = (templateName) => Object.keys(TENANT_TEMPLATES).find((kind) => TENANT_TEMPLATES[kind] === templateName) || null;
 
-export const PLAN_LABELS = { basic: 'Básico', premium: 'Premium', enterprise: 'Enterprise' };
 const DAY_MS = 24 * 60 * 60 * 1000;
 // The expired notice is still sent up to a week late (the API was down that day); older ends are never warned
 const EXPIRED_WINDOW_DAYS = 7;
