@@ -22,7 +22,7 @@ import { amortizationTable, initialQuotasTable, initialQuotasDetail, bankAccount
  * Any text field can be given a value for one contract («datos especiales del contrato»).
  *
  * Adding a field is one line. For project rules (they live in the project, `ctx.company`):
- *   percentField('penalidad_desistimiento', 'Penalidad por desistimiento o retracto', (ctx) => ctx.company.contractRules?.withdrawalPenaltyPercent),
+ *   percentField('penalidad_desistimiento', 'Penalidad por desistimiento o retracto', (ctx) => ctx.company?.contractClauses?.withdrawalPenaltyPercent),
  * gives «veinte por ciento (20 %)»; countField(…) gives «veinticuatro (24)».
  */
 
@@ -144,6 +144,13 @@ export const CONTRACT_FIELDS = [
   // Mora e incumplimiento (configuración de intereses del proyecto, copiada al contrato al vender)
   field('mora_tasa', 'Tasa de los intereses de mora', 'Reglas del proyecto', (ctx) => lateRateText(ctx), { sample: 'la tasa máxima legalmente permitida' }),
   countField('incumplimiento_dias', 'Días de mora para el incumplimiento', (ctx) => ctx.interest?.default?.afterDays),
+
+  // Cláusulas del contrato (Configuración › Cláusulas del contrato); vacío = no aplica
+  percentField('penalidad_desistimiento', 'Penalidad por desistimiento o retracto', (ctx) => ctx.company?.contractClauses?.withdrawalPenaltyPercent),
+  percentField('clausula_penal_porcentaje', 'Cláusula penal', (ctx) => ctx.company?.contractClauses?.penaltyClausePercent),
+  percentField('gastos_traslado', 'Gastos de traslado de lote', (ctx) => ctx.company?.contractClauses?.lotTransferFeePercent),
+  countField('plazo_devolucion_meses', 'Plazo para devolver lo pagado (meses)', (ctx) => ctx.company?.contractClauses?.refundTermMonths),
+  countField('requerimiento_dias_mora', 'Días de mora para la alarma de requerimiento', (ctx) => ctx.company?.legalRequirementRule?.overdueDays),
 ];
 
 export const FIELDS_BY_KEY = new Map(CONTRACT_FIELDS.map((f) => [f.key, f]));
