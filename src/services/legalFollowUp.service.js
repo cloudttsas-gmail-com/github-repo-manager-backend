@@ -17,7 +17,7 @@ import { roleName } from './deadlineNotice.service.js';
  * «Alarma: para requerimiento». A contract that falls behind the project rule (3 overdue quotas by
  * default, or optionally N days late) goes to `para_requerimiento` on the daily round, and the team
  * of the project is told once (in Operix and by WhatsApp from the project's own number). The team then
- * moves it by hand: requerimiento enviado → plazo vencido sin pago → terminación pendiente → «Terminar
+ * moves it by hand: comunicación de incumplimiento enviada (key requerimiento_enviado) → plazo vencido sin pago → terminación pendiente → «Terminar
  * contrato». Only an automatic para_requerimiento clears itself when the contract gets current; the
  * later stages never do. The buyer is never told (the requerimiento is sent by the legal team).
  */
@@ -25,7 +25,7 @@ import { roleName } from './deadlineNotice.service.js';
 export { LEGAL_STAGES };
 export const STAGE_LABELS = {
   para_requerimiento: 'Para requerimiento',
-  requerimiento_enviado: 'Requerimiento enviado',
+  requerimiento_enviado: 'Comunicación de incumplimiento enviada',
   plazo_vencido: 'Plazo vencido sin pago',
   terminacion_pendiente: 'Terminación pendiente',
 };
@@ -42,6 +42,8 @@ export const RECIPIENT_ROLE_OPTIONS = [
   ...DEFAULT_RECIPIENT_ROLES, 'tenant_admin', 'company_admin', 'administrador', 'agent',
 ];
 const SELLER_ROLES = ['vendedor', 'ejecutivo_comercial', 'agent'];
+/** Commercial roles are only told about their own sales (Contract.sellerId), even with «Todos». */
+export const OWN_SALES_ONLY_ROLES = SELLER_ROLES;
 export const AUTO_CLEAR_NOTE = 'Se puso al día';
 
 const toId = (value) => new mongoose.Types.ObjectId(String(value));
@@ -137,12 +139,18 @@ export const projectTeam = async (company) => {
     .sort((x, y) => x.name.localeCompare(y.name, 'es'));
 };
 
-/** The people told by the alarm in this project today. */
-export const alertRecipients = async (company) => {
+/**
+ * The people told by the alarm in this project today. With a contract, the commercial roles keep
+ * only the seller of that contract (whether the role is on «Todos» or the person was picked).
+ */
+export const alertRecipients = async (company, contract = null) => {
   const { roles, perRole } = resolveRecipients(company);
   if (!roles.length) return [];
   const team = await projectTeam(company);
-  return team.filter((m) => roles.includes(m.role) && (perRole[m.role] === 'all' || perRole[m.role].includes(String(m._id))));
+  const sellerId = contract?.sellerId ? String(contract.sellerId) : null;
+  return team
+    .filter((m) => roles.includes(m.role) && (perRole[m.role] === 'all' || perRole[m.role].includes(String(m._id))))
+    .filter((m) => !contract || !OWN_SALES_ONLY_ROLES.includes(m.role) || (sellerId && String(m._id) === sellerId));
 };
 
 // ---------------------------------------------------------------- overdue
@@ -196,7 +204,7 @@ export const contractPath = (contract) => `${contract.client}/contracts/${contra
  * number, never the buyer. Each channel's result is returned; nothing throws.
  */
 export const sendLegalRequirementAlert = async ({ company, contract, stats, rule }) => {
-  const recipients = await alertRecipients(company);
+  const recipients = await alertRecipients(company, contract);
   const alerts = [];
   let values = null;
   try {

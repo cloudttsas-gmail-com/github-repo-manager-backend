@@ -189,9 +189,10 @@ describe('«Alarma: para requerimiento»', () => {
       expect(saved.legalFollowUp).toMatchObject({ stage: 'para_requerimiento', triggeredBy: 'auto', overdueQuotasAtTrigger: 3 });
       expect(saved.legalFollowUp.history).toHaveLength(1);
       expect(saved.legalFollowUp.history[0]).toMatchObject({ stage: 'para_requerimiento', auto: true, overdueQuotas: 3 });
-      // Default recipients: active people of the default roles in the project (not the inactive one, not the owner)
+      // Default recipients: active people of the default roles in the project (not the inactive one, not the owner);
+      // the commercial roles only for their own sales, and this contract has no seller
       const told = saved.legalFollowUp.alerts.map((r) => String(r.userId)).sort();
-      expect(told).toEqual([jefe, auxiliar, contador, vendedor, otherVendedor, gerente].map((m) => m.userId).sort());
+      expect(told).toEqual([jefe, auxiliar, contador, gerente].map((m) => m.userId).sort());
       expect((await reload(below.contract)).legalFollowUp).toBeUndefined();
 
       const second = await evaluateProject(scope());
@@ -298,11 +299,45 @@ describe('«Alarma: para requerimiento»', () => {
       await Company.updateOne({ _id: a.companyId }, {
         legalRequirementRecipients: { roles: ['vendedor', 'auxiliar_contable', 'tenant_admin'], perRole: { vendedor: [otherVendedor.userId] } },
       });
-      const { contract } = await contractWith({ overdue: 3 });
+      const { contract } = await contractWith({ overdue: 3, sellerId: otherVendedor.userId });
       await evaluateProject(scope());
       const alerts = (await reload(contract)).legalFollowUp.alerts;
       const ownerUser = await User.findOne({ tenantId: a.tenantId, role: 'tenant_admin' });
       expect(alerts.map((r) => String(r.userId)).sort()).toEqual([otherVendedor.userId, String(ownerUser._id)].sort());
+    });
+
+    it('commercial roles are only told about their own sales, with «Todos» or picked by name', async () => {
+      const ejecutivo = await createMember(a, 'ejecutivo_comercial', { key: 'ejecutivo', phone: '3001110006' });
+      const mine = await contractWith({ overdue: 3, sellerId: vendedor.userId });
+      const ejecutivoSale = await contractWith({ overdue: 3, sellerId: ejecutivo.userId });
+      const nobodys = await contractWith({ overdue: 3 });
+      await evaluateProject(scope());
+      const told = async ({ contract }) => (await reload(contract)).legalFollowUp.alerts.map((r) => String(r.userId));
+
+      const toMine = await told(mine);
+      expect(toMine).toContain(vendedor.userId);
+      expect(toMine).not.toContain(otherVendedor.userId);
+      expect(toMine).not.toContain(ejecutivo.userId);
+      // Other roles are told about every contract
+      expect(toMine).toEqual(expect.arrayContaining([jefe.userId, gerente.userId]));
+      const toEjecutivo = await told(ejecutivoSale);
+      expect(toEjecutivo).toContain(ejecutivo.userId);
+      expect(toEjecutivo).not.toContain(vendedor.userId);
+      const toNobody = await told(nobodys);
+      expect(toNobody).not.toEqual(expect.arrayContaining([vendedor.userId]));
+      expect(toNobody).not.toContain(ejecutivo.userId);
+      expect(toNobody).toContain(jefe.userId);
+
+      // Picked by name: still only their own sales
+      await Contract.updateMany(scope(), { $unset: { legalFollowUp: 1 } });
+      await Company.updateOne({ _id: a.companyId }, {
+        legalRequirementRecipients: { roles: ['vendedor', 'jefe_cartera'], perRole: { vendedor: [vendedor.userId, otherVendedor.userId] } },
+      });
+      const otherSale = await contractWith({ overdue: 3, sellerId: otherVendedor.userId });
+      await evaluateProject(scope());
+      expect((await told(otherSale)).sort()).toEqual([otherVendedor.userId, jefe.userId].sort());
+      expect((await told(mine)).sort()).toEqual([vendedor.userId, jefe.userId].sort());
+      await User.updateOne({ _id: ejecutivo.userId }, { status: 'inactive' });
     });
 
     it('WhatsApp from the project number with operix_alerta_requerimiento, to the team only; failures are reported, not thrown', async () => {
@@ -472,7 +507,20 @@ describe('«Alarma: para requerimiento»', () => {
       const XLSX = (await import('xlsx')).default;
       const rows = XLSX.utils.sheet_to_json(XLSX.read(excel.body).Sheets[XLSX.read(excel.body).SheetNames[0]]);
       expect(rows).toHaveLength(2);
-      expect(rows.map((r) => r['ETAPA JURIDICA']).sort()).toEqual(['Para requerimiento', 'Requerimiento enviado']);
+      expect(rows.map((r) => r['ETAPA JURIDICA']).sort()).toEqual(['Comunicación de incumplimiento enviada', 'Para requerimiento']);
+
+      // The main portfolio export carries the stage too (ETAPA JURIDICA, after Proceso Juridico)
+      const portfolio = await request(app).get(`/api/import/export?companyId=${a.companyId}`).set(auth(a.token)).buffer(true)
+        .parse((res, cb) => { const chunks = []; res.on('data', (c) => chunks.push(c)); res.on('end', () => cb(null, Buffer.concat(chunks))); });
+      expect(portfolio.statusCode).toBe(200);
+      const book = XLSX.read(portfolio.body);
+      const sheet = book.Sheets[book.SheetNames[0]];
+      const header = XLSX.utils.sheet_to_json(sheet, { header: 1 })[0];
+      expect(header.indexOf('ETAPA JURIDICA')).toBe(header.indexOf('Proceso Juridico') + 1);
+      const byLot = Object.fromEntries(XLSX.utils.sheet_to_json(sheet).map((r) => [r.LOTE, r['ETAPA JURIDICA'] || '']));
+      expect(byLot[behind.lot.lotNumber]).toBe('Para requerimiento');
+      expect(byLot[other.lot.lotNumber]).toBe('Comunicación de incumplimiento enviada');
+      expect(byLot[fine.lot.lotNumber]).toBe('');
 
       const clients = await request(app).get(`/api/clients?companyId=${a.companyId}&legalStage=para_requerimiento&limit=50`).set(auth(a.token));
       expect(clients.body.data.clients.map((c) => String(c._id))).toEqual([String(behind.client._id)]);
