@@ -13,6 +13,7 @@ import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { buildStatementSummary, startOfBogotaDay } from '../services/statementSummary.service.js';
+import { refundView } from '../services/contractRefund.service.js';
 import { overdueCutoff } from '../utils/businessDays.js';
 import { sendClientStatement, shareClientStatementLink, getClientStatementDeliveries } from '../controllers/statement.controller.js';
 import { escapeRegex } from '../utils/regex.js';
@@ -416,6 +417,8 @@ router.get('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_DETAI
         status: contract.status === CONTRACT_TERMINATED ? CONTRACT_TERMINATED : 'ACTIVO',
         statement,
         statementUrl: statement.statementUrl,
+        // The refund owed after a termination: balance, deadline and state (contract clauses)
+        refund: refundView(contract.termination?.refund),
         quotas: allQuotas.map((q) => ({ ...q.toObject(), receiptUrl: publicLinkUrl('receipt', q._id, apiUrl) })),
       };
     }));

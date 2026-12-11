@@ -12,6 +12,8 @@ import { parseBusinessDate } from '../utils/dates.js';
 import { escapeRegex } from '../utils/regex.js';
 import { bogotaDay, lotLabel, quotaPaidAmount, quotaPendingAmount } from './statementSummary.service.js';
 import { terminationInputSchema } from '../validators/contract.validators.js';
+import { differs, loadCompanyClauses, terminationProposal } from './contractClauses.service.js';
+import { buildRefund } from './contractRefund.service.js';
 
 /**
  * «Terminar contrato» (desistimiento, incumplimiento or mutuo acuerdo) and the historical load of
@@ -31,6 +33,7 @@ export const TERMINATION_TYPE_LABELS = {
   desistimiento: 'Desistimiento del comprador',
   incumplimiento: 'Terminación por incumplimiento',
   mutuo_acuerdo: 'Mutuo acuerdo',
+  fallecimiento: 'Fallecimiento del comprador',
 };
 
 const SELLER_ROLES = ['vendedor', 'ejecutivo_comercial', 'agent'];
@@ -71,7 +74,44 @@ export const parseTermination = (input = {}, { contractDate, now = new Date() } 
     reason: data.reason,
     refundAmount: data.refundAmount ?? 0,
     retainedAmount: data.retainedAmount ?? 0,
+    // Whether the amounts were typed (a «Terminar contrato» without them takes the proposal)
+    amountsGiven: { refund: data.refundAmount !== undefined, retained: data.retainedAmount !== undefined },
     ...(data.observations ? { observations: data.observations } : {}),
+    ...(data.adjustmentReason ? { adjustmentReason: data.adjustmentReason } : {}),
+    ...(data.type === 'fallecimiento' && data.heirsNote ? { heirsNote: data.heirsNote } : {}),
+  };
+};
+
+/**
+ * Applies the project clauses to a termination: the proposal (retained = percent × contract value,
+ * never more than paid; refund = paid − retained) fills the amounts not typed, and typed amounts that
+ * differ from it need a reason. Proposed and final amounts are both kept.
+ */
+export const applyClauses = (input, { contract, paidAmount, clauses }) => {
+  const proposal = terminationProposal({ type: input.type, contract, paidAmount, clauses });
+  const { amountsGiven, ...termination } = input;
+  // A project without that clause: the amounts as typed (missing = 0), as before the clauses
+  if (!proposal.applies) {
+    const rest = { ...termination };
+    delete rest.adjustmentReason;
+    return rest;
+  }
+  const retainedAmount = amountsGiven.retained ? input.retainedAmount : proposal.retainedAmount;
+  const refundAmount = amountsGiven.refund ? input.refundAmount : Math.max(0, paidAmount - retainedAmount);
+  const adjusted = differs(retainedAmount, proposal.retainedAmount) || differs(refundAmount, proposal.refundAmount);
+  if (adjusted && !termination.adjustmentReason) {
+    throw new AppError('Los valores no son los que propone Operix con las cláusulas del proyecto: escribe el motivo del ajuste', 400);
+  }
+  const { adjustmentReason, ...rest } = termination;
+  return {
+    ...rest,
+    retainedAmount,
+    refundAmount,
+    retentionPercent: proposal.percent,
+    retentionBase: proposal.base,
+    proposedRetainedAmount: proposal.retainedAmount,
+    proposedRefundAmount: proposal.refundAmount,
+    ...(adjusted ? { adjustmentReason } : {}),
   };
 };
 
@@ -126,6 +166,7 @@ export const terminateContract = async ({ contractId, tenantId, companyId, body 
     throw new AppError(`Solo se puede terminar un contrato vendido o firmado; este está «${contract.status}»`, 400);
   }
   const input = parseTermination(body, { contractDate: contract.contractDate || contract.createdAt });
+  const clauses = await loadCompanyClauses({ tenantId, companyId });
 
   // A reported payment would be applied to cancelled quotas: it is reviewed first
   const pendingReports = await PaymentAttempt.countDocuments({ contractId: contract._id, tenantId, companyId, status: 'PENDIENTE' });
@@ -144,9 +185,13 @@ export const terminateContract = async ({ contractId, tenantId, companyId, body 
     const unpaid = quotas.filter((q) => !SETTLED_QUOTA_STATUSES.includes(q.status));
     const lot = await Lot.findOne({ _id: contract.lot, tenantId, companyId }).session(session);
 
+    const paidAmount = quotas.reduce((sum, q) => sum + quotaPaidAmount(q), 0);
+    const withClauses = applyClauses(input, { contract, paidAmount, clauses });
+    const refund = buildRefund({ amount: withClauses.refundAmount, terminationDate: withClauses.date, contract, clauses });
     const termination = {
-      ...input,
-      paidAmount: quotas.reduce((sum, q) => sum + quotaPaidAmount(q), 0),
+      ...withClauses,
+      ...(refund ? { refund } : {}),
+      paidAmount,
       cancelledQuotas: unpaid.length,
       cancelledAmount: unpaid.reduce((sum, q) => sum + quotaPendingAmount(q), 0),
       previousStatus: contract.status || 'ACTIVO',
@@ -225,6 +270,11 @@ export const terminateContract = async ({ contractId, tenantId, companyId, body 
         paidAmount: termination.paidAmount,
         refundAmount: termination.refundAmount,
         retainedAmount: termination.retainedAmount,
+        proposedRefundAmount: termination.proposedRefundAmount,
+        proposedRetainedAmount: termination.proposedRetainedAmount,
+        retentionPercent: termination.retentionPercent,
+        ...(termination.adjustmentReason ? { adjustmentReason: termination.adjustmentReason } : {}),
+        ...(termination.refund?.deadline ? { refundDeadline: bogotaDay(termination.refund.deadline) } : {}),
         cancelledQuotas: termination.cancelledQuotas,
         cancelledAmount: termination.cancelledAmount,
         previousStatus: termination.previousStatus,
@@ -261,12 +311,15 @@ const IMPORT_QUOTA_FIELDS = ['_id', 'paymentMethod', 'paymentBank', 'paymentObse
  * @param {Array}  [args.quotas]  [{ type: 'inicial'|'normal', number, value, amountPaid, dueDate, paymentDate, _id?, receiptNumber?, receiptUrl?, paymentMethod?, ... }]
  * @param {Object} [args.session]  Mongo session of the importer's transaction
  * @param {Object} [args.req]  Request of the importer, for the author and the audit log
+ * @param {Object} [args.previousRefund]  Refund of the historical contract this one replaces (its payments are kept)
  */
 export const importTerminatedContract = async ({
-  tenantId, companyId, lotId, clientId, contract: data = {}, termination: terminationInput, quotas = [], session, req,
+  tenantId, companyId, lotId, clientId, contract: data = {}, termination: terminationInput, quotas = [], session, req, previousRefund,
 }) => {
   const contractDate = data.contractDate ? parseBusinessDate(data.contractDate, null) : null;
   const input = parseTermination(terminationInput, { contractDate });
+  delete input.amountsGiven;
+  const clauses = await loadCompanyClauses({ tenantId, companyId });
 
   if (!mongoose.isValidObjectId(lotId)) throw new AppError('Lote no encontrado', 404);
   if (!mongoose.isValidObjectId(clientId)) throw new AppError('Cliente no encontrado', 404);
@@ -296,9 +349,28 @@ export const importTerminatedContract = async ({
     });
 
     const fields = Object.fromEntries(IMPORT_CONTRACT_FIELDS.filter((key) => data[key] !== undefined).map((key) => [key, data[key]]));
+    const paidAmount = quotaDocs.reduce((sum, q) => sum + quotaPaidAmount(q), 0);
+    // Imported amounts stay exactly as in the file; the clauses only leave their proposal next to them
+    const proposal = terminationProposal({ type: input.type, contract: { totalValue: data.totalValue }, paidAmount, clauses });
+    const imported = { ...input };
+    delete imported.adjustmentReason;
+    const refund = buildRefund({ amount: input.refundAmount, terminationDate: input.date, contract: {}, clauses });
+    // A replaced historical contract keeps the refund payments the team had recorded on it
+    if (refund && previousRefund?.payments?.length) {
+      refund.payments = previousRefund.payments;
+      refund.paidAmount = Math.min(refund.amount, previousRefund.paidAmount || 0);
+      if (refund.amount - refund.paidAmount < 0.5) refund.settledAt = previousRefund.settledAt || new Date();
+    }
     const termination = {
-      ...input,
-      paidAmount: quotaDocs.reduce((sum, q) => sum + quotaPaidAmount(q), 0),
+      ...imported,
+      ...(proposal.applies ? {
+        retentionPercent: proposal.percent,
+        retentionBase: proposal.base,
+        proposedRetainedAmount: proposal.retainedAmount,
+        proposedRefundAmount: proposal.refundAmount,
+      } : {}),
+      ...(refund ? { refund } : {}),
+      paidAmount,
       cancelledQuotas: quotaDocs.filter((q) => q.status === QUOTA_CANCELLED).length,
       cancelledAmount: quotaDocs.filter((q) => q.status === QUOTA_CANCELLED).reduce((sum, q) => sum + Math.max(0, q.value - q.amountPaid), 0),
       previousStatus: data.status ? String(data.status) : 'FIRMADO',

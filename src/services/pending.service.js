@@ -11,6 +11,7 @@ import { overdueCutoff } from '../utils/businessDays.js';
 import { openPromises, SELLER_ROLES, sellerClientIds } from './collectionActions.service.js';
 import { unseenDeadlineChanges } from './paymentPlan.service.js';
 import { unseenLegalAlerts } from './legalFollowUp.service.js';
+import { unseenRefundAlerts } from './contractRefund.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RESERVATION_WARNING_DAYS = 3;
@@ -177,6 +178,9 @@ export const buildPendingItems = async ({ tenantId, companyId, role, userId }, n
   if (userId) {
     tasks.push(unseenLegalAlerts({ tenantId, companyId, userId })
       .then((result) => items.push({ key: 'legal_requirement_alerts', ...result })));
+    // Refunds of terminated contracts whose deadline is near or passed, until I open the list
+    tasks.push(unseenRefundAlerts({ tenantId, companyId, userId })
+      .then((result) => items.push({ key: 'refund_alerts', ...result })));
   }
 
   await Promise.all(tasks);

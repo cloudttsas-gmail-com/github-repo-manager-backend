@@ -367,6 +367,10 @@ export const runLegalRequirementRound = async (now = new Date(), { force = false
     if (!company) continue;
     try {
       const result = await evaluateLegalFollowUp({ company, now });
+      // Refund deadlines of terminated contracts (contract clauses) go with the same daily round
+      const { runRefundAlertRound } = await import('./contractRefund.service.js');
+      const refunds = await runRefundAlertRound({ company, now });
+      totals.refundAlerts = (totals.refundAlerts || 0) + refunds.upcoming + refunds.overdue;
       totals.projects += 1;
       totals.triggered += result.triggered;
       totals.cleared += result.cleared;

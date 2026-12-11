@@ -657,7 +657,7 @@ export const importExcel = async (req, res) => {
         }
         const type = terminationTypeOf(getVal(row, 'TIPO TERMINACION'));
         if (!type) {
-          errors.push(`${where}: TIPO TERMINACION «${String(getVal(row, 'TIPO TERMINACION')).trim()}» no es válido: usa desistimiento, incumplimiento o mutuo_acuerdo`);
+          errors.push(`${where}: TIPO TERMINACION «${String(getVal(row, 'TIPO TERMINACION')).trim()}» no es válido: usa desistimiento, incumplimiento, mutuo_acuerdo o fallecimiento`);
           continue;
         }
         const contractInfo = contractDataOf(row);
@@ -847,6 +847,7 @@ async function importTerminatedPlan(plan, { tenantId, companyId, req }) {
         quotas: quotas.map(({ contract: _ignored, tenantId: _t, companyId: _c, status: _s, ...q }) => q),
         session,
         req,
+        previousRefund: previous?.termination?.refund,
       });
       const now = new Date();
       const attempts = payments.map(({ quota, clientId }) => ({
