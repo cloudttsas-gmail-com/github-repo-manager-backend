@@ -1,6 +1,6 @@
 import { describe, it, expect } from '@jest/globals';
 import {
-  colombianHolidays, isBusinessDay, graceEndDay, overdueCutoff, daysLate,
+  colombianHolidays, isBusinessDay, graceEndDay, overdueCutoff, daysLate, payByDay, nonBusinessReason,
 } from '../src/utils/businessDays.js';
 import { colombianHolidays as fromContactPolicy } from '../src/services/contactPolicy.service.js';
 
@@ -65,5 +65,21 @@ describe('business days in Colombia', () => {
   it('late in the evening in Bogotá is still the same day', () => {
     const lateEvening = new Date('2026-01-13T23:30:00-05:00');
     expect(due('2026-01-12') < overdueCutoff(lateEvening)).toBe(false);
+  });
+
+  it('the day to pay a quota due on a Sunday or holiday is the last business day before it', () => {
+    expect(payByDay(due('2026-12-20'))).toBe('2026-12-19'); // Sunday → Saturday
+    expect(payByDay(due('2027-01-11'))).toBe('2027-01-09'); // Reyes on Monday → Saturday
+    expect(payByDay(due('2027-12-26'))).toBe('2027-12-24'); // Sunday after a Saturday holiday → Friday
+    expect(payByDay(due('2026-04-03'))).toBe('2026-04-01'); // Good Friday → Holy Wednesday
+    expect(payByDay(due('2026-12-08'))).toBe('2026-12-07');
+    expect(payByDay('2026-12-18')).toBe('2026-12-18'); // a business day stays as it is
+  });
+
+  it('says why a day is not a business day', () => {
+    expect(nonBusinessReason('2026-12-20')).toBe('domingo');
+    expect(nonBusinessReason('2026-12-08')).toBe('festivo');
+    expect(nonBusinessReason('2025-07-20')).toBe('domingo'); // a holiday on a Sunday reads as Sunday
+    expect(nonBusinessReason('2026-12-19')).toBeNull();
   });
 });

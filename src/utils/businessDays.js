@@ -62,6 +62,25 @@ export const graceEndDay = (dueDate) => {
 };
 
 /**
+ * Day (YYYY-MM-DD) Operix asks the buyer to pay by: the due day, or, when it is a Sunday or a holiday,
+ * the last business day before it (Saturdays count), as finance companies do. The grace of
+ * `graceEndDay` stays as a cushion; the reminder never mentions it.
+ */
+export const payByDay = (dueDate) => {
+  let day = toDay(dueDate);
+  if (isBusinessDay(day)) return day;
+  do day = shiftDay(day, -1); while (!isBusinessDay(day));
+  return day;
+};
+
+/** Why a Bogotá day (YYYY-MM-DD) is not a business day: 'domingo', 'festivo' or null. */
+export const nonBusinessReason = (ymd) => {
+  const day = toDay(ymd);
+  if (isBusinessDay(day)) return null;
+  return dayToUtc(day).getUTCDay() === 0 ? 'domingo' : 'festivo';
+};
+
+/**
  * Due dates before this instant are overdue: midnight in Bogotá of the day after the last business
  * day before today. On an ordinary day it is today's midnight, as before; after a Sunday or holiday
  * it goes back, so quotas due on those days are still in time.

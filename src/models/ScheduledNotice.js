@@ -33,6 +33,8 @@ const scheduledNoticeSchema = new mongoose.Schema({
   // Set when the notice is claimed, so a message whose fate is unknown still counts for the weekly limit
   sentAt: Date,
   phone: String,
+  // Meta template that went out (a «por vencer» due on a Sunday or holiday may use operix_cuota_por_vencer_festivo)
+  template: String,
   waMessageId: String,
 }, { timestamps: true });
 

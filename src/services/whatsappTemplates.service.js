@@ -147,6 +147,25 @@ export const DEFAULT_TEMPLATES = {
       },
     ],
   },
+  // Same reminder when the quota falls due on a Sunday or a holiday: asks to pay by the last business
+  // day before, as finance companies do (planes/2026-12-11-aviso-pago-anticipado.md)
+  operix_cuota_por_vencer_festivo: {
+    category: 'UTILITY',
+    components: ({ agency }) => [
+      body(
+        'Hola {{1}}, esperamos que estés muy bien. Te recordamos que la cuota {{2}} para {{3}}, por {{4}}, vence el {{5}}, que es {{6}}. Como ese día no es hábil, te recomendamos pagar a más tardar el {{7}} para que tu pago quede a tiempo.\n\nSi ya pagaste, no te preocupes: recibirás tu recibo cuando {{8}} confirme el pago.',
+        [EXAMPLE.client, '5', EXAMPLE.propertyInProject, EXAMPLE.money, '21/03/2027', 'domingo', 'sábado 20/03/2027', EXAMPLE.agency],
+      ),
+      footer(agency),
+      {
+        type: 'BUTTONS',
+        buttons: [
+          urlButton('Pagar o reportar un pago', publicPageBase(), 'inmobiliaria-horizonte/payments'),
+          { type: 'QUICK_REPLY', text: 'Ya pagué' },
+        ],
+      },
+    ],
+  },
   operix_cuota_vencida: {
     category: 'UTILITY',
     components: ({ agency, companyPhone }) => [
@@ -256,6 +275,10 @@ export const TEMPLATE_TRIGGERS = {
   operix_cuota_por_vencer: {
     to: 'Comprador',
     when: 'Solo si el proyecto activó los recordatorios automáticos: unos días antes del vencimiento (1, 2, 3, 5 o 7; 3 por defecto). Uno por contrato, dentro del horario de contacto y del límite de un mensaje por semana.',
+  },
+  operix_cuota_por_vencer_festivo: {
+    to: 'Comprador',
+    when: 'En lugar del recordatorio «por vencer» cuando la cuota vence en domingo o festivo: le pide al comprador pagar a más tardar el último día hábil anterior (el sábado cuenta). Los días de anticipación se cuentan desde ese día. Mientras Meta no la apruebe, sale el recordatorio de siempre.',
   },
   operix_cuota_vencida: {
     to: 'Comprador',
@@ -414,6 +437,10 @@ const NOTICES = {
     bodyParams([v.clientName, v.quotaNumber, v.property, v.amount, v.date, v.agency]),
     urlParam(`${v.slug}/payments`),
   ],
+  cuota_por_vencer_festivo: (v) => [
+    bodyParams([v.clientName, v.quotaNumber, v.property, v.amount, v.date, v.dayKind, v.payBy, v.agency]),
+    urlParam(`${v.slug}/payments`),
+  ],
   // The call button carries a fixed number: nothing to fill
   cuota_vencida: (v) => [
     bodyParams([v.clientName, v.quotaNumber, v.property, v.date, v.amount, v.agency]),
@@ -467,6 +494,13 @@ export const money = (value) => `$${Number(value || 0).toLocaleString('es-CO', {
 export const shortDate = (date) => (date
   ? new Date(date).toLocaleDateString('es-CO', { timeZone: 'America/Bogota', day: '2-digit', month: '2-digit', year: 'numeric' })
   : '-');
+
+/** «sábado 19/12/2026» for a Bogotá day (YYYY-MM-DD). */
+export const weekdayDate = (ymd) => {
+  const date = new Date(`${ymd}T12:00:00-05:00`);
+  const weekday = date.toLocaleDateString('es-CO', { timeZone: 'America/Bogota', weekday: 'long' });
+  return `${weekday} ${shortDate(date)}`;
+};
 
 const PROPERTY_NOUNS = { lotes: 'el lote', casas: 'la casa', apartamentos: 'el apartamento', locales: 'el local' };
 

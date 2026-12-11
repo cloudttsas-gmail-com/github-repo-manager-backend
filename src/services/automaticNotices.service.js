@@ -5,12 +5,13 @@ import Contract from '../models/Contract.js';
 import Quota from '../models/Quota.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
 import {
-  companyWhatsAppAccount, money, propertyName, quotaNumberText, sendCompanyNotice, shortDate,
+  companyWhatsAppAccount, money, propertyName, quotaNumberText, sendCompanyNotice, shortDate, weekdayDate,
 } from './whatsappTemplates.service.js';
+import { whatsappService } from './whatsapp.service.js';
 import { isWithinContactHours, resolveContactPolicy, weeklyWhatsAppContacts } from './contactPolicy.service.js';
 import { buildAudience, mobilePhone } from './campaignAudience.service.js';
 import { bogotaDay, quotaPendingAmount } from './statementSummary.service.js';
-import { daysLate } from '../utils/businessDays.js';
+import { daysLate, nonBusinessReason, payByDay } from '../utils/businessDays.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 
 /**
@@ -31,6 +32,7 @@ const CLOSED_CONTRACT = /cancel|anulad|desist/i;
 // skipped: turning reminders on never floods old debts (those go by Envíos)
 export const OVERDUE_STEPS = [1, 8, 15, 30];
 const STEP_WINDOW_DAYS = 7;
+const NON_BUSINESS_MARGIN_DAYS = 7;
 export const REMINDER_DAYS_BEFORE = [1, 2, 3, 5, 7];
 export const REMINDER_DEFAULTS = { enabled: false, daysBefore: 3 };
 
@@ -123,6 +125,9 @@ export const queueRejectedPaymentNotice = async (attempt) => {
 /**
  * Queues today's quota reminders of a project that turned them on: the quotas due in the next
  * `daysBefore` days (`operix_cuota_por_vencer`) and the overdue ones on their step (`operix_cuota_vencida`).
+ * A quota due on a Sunday or a holiday counts those days from the day the buyer is asked to pay by
+ * (the last business day before, `payByDay`), so the reminder arrives while there is still a contact
+ * window: with «1 day before» and a Monday holiday it goes out on Friday instead of being lost.
  * One reminder per contract and run: its oldest overdue quota, or else the next one to fall due.
  * Returns how many were queued.
  */
@@ -132,7 +137,9 @@ export const planQuotaReminders = async (company, now = new Date()) => {
   const today = bogotaDay(now);
   const lastDay = bogotaDay(new Date(now.getTime() + reminders.daysBefore * DAY_MS));
   const oldest = new Date(now.getTime() - (OVERDUE_STEPS.at(-1) + STEP_WINDOW_DAYS + 1) * DAY_MS);
-  const newest = new Date(now.getTime() + (reminders.daysBefore + 1) * DAY_MS);
+  // A run of non-business days (a Saturday holiday, Sunday and a Monday holiday) moves the day to pay
+  // a few days before the due date: fetch a week more and let payByDay decide
+  const newest = new Date(now.getTime() + (reminders.daysBefore + 1 + NON_BUSINESS_MARGIN_DAYS) * DAY_MS);
 
   const quotas = await Quota.find({
     tenantId: company.tenantId, companyId: company._id, status: { $ne: 'pagado' }, dueDate: { $gte: oldest, $lte: newest },
@@ -149,13 +156,14 @@ export const planQuotaReminders = async (company, now = new Date()) => {
     const contract = contractOf.get(String(quota.contract));
     if (!contract) continue;
     const due = bogotaDay(quota.dueDate);
+    const payBy = payByDay(due);
     const late = daysLate(quota.dueDate, now);
     let reminder = null;
     if (late >= 1) {
       const step = [...OVERDUE_STEPS].reverse().find((s) => s <= late);
       if (step && late - step < STEP_WINDOW_DAYS) reminder = { notice: 'cuota_vencida', key: `cuota_vencida:${quota._id}:${step}`, order: -late };
-    } else if (due > today && due <= lastDay) {
-      reminder = { notice: 'cuota_por_vencer', key: `cuota_por_vencer:${quota._id}:${due}`, order: daysBetween(today, due) };
+    } else if (due > today && payBy >= today && payBy <= lastDay) {
+      reminder = { notice: 'cuota_por_vencer', key: `cuota_por_vencer:${quota._id}:${due}`, order: daysBetween(today, payBy) };
     }
     if (!reminder) continue;
     const current = candidates.get(String(contract._id));
@@ -187,6 +195,24 @@ const phoneOptedOut = async (notice, phone) => {
   return buyers.some((b) => mobilePhone(b.phone) === phone);
 };
 
+const FESTIVO_NOTICE = 'cuota_por_vencer_festivo';
+// Names of the project's approved templates, asked to Meta at most once per project and round
+let roundTemplates = new Map();
+const approvedTemplates = (company) => {
+  const id = String(company._id);
+  if (!roundTemplates.has(id)) {
+    const account = companyWhatsAppAccount(company);
+    roundTemplates.set(id, (account ? whatsappService.getTemplates(account) : Promise.resolve([]))
+      .then((list) => new Set(list.filter((t) => t.status === 'APPROVED' && t.language === 'es').map((t) => t.name)))
+      // Without the list the usual reminder goes out: a missing template never stops it
+      .catch((error) => {
+        console.error('[NOTICES] templates could not be read for a project:', error.message);
+        return new Set();
+      }));
+  }
+  return roundTemplates.get(id);
+};
+
 const finishAs = (notice, update) => ScheduledNotice.updateOne({ _id: notice._id }, update);
 const skip = (notice, skipReason) => finishAs(notice, { status: 'skipped', skipReason, sentAt: null });
 
@@ -203,7 +229,9 @@ const deliver = async (notice, company, policy, now) => {
   if (notice.collection) {
     quota = await Quota.findOne({ _id: notice.quotaId, companyId: notice.companyId }).lean();
     if (!quota || quota.status === 'pagado' || quotaPendingAmount(quota) <= 0) return skip(notice, 'paid');
-    // A reminder that waited past the due date (Sunday, holiday) is no longer «por vencer»
+    // A reminder that waited past the due date (Sunday, holiday), or past the day to pay a quota due
+    // on one, is no longer «por vencer»
+    if (notice.notice === 'cuota_por_vencer' && payByDay(quota.dueDate) < bogotaDay(now)) return skip(notice, 'expired');
     if (notice.notice === 'cuota_por_vencer' && bogotaDay(quota.dueDate) <= bogotaDay(now)) return skip(notice, 'expired');
     // The same exclusions as a send: a payment in review, an open promise and the weekly limit (by number)
     const scope = { tenantId: notice.tenantId, companyId: notice.companyId };
@@ -227,9 +255,18 @@ const deliver = async (notice, company, policy, now) => {
   };
   if (['plan_pagos', 'plan_actualizado'].includes(notice.notice) && !contract) return skip(notice, 'no_contract');
 
-  const result = await sendCompanyNotice({ company, to: phone, notice: notice.notice, values });
-  if (!result.success) return finishAs(notice, { status: 'failed', error: String(result.error || 'Meta no aceptó el mensaje').slice(0, 500), sentAt: null, phone });
-  return finishAs(notice, { status: 'sent', sentAt: now, phone, waMessageId: result.data?.messages?.[0]?.id });
+  // Due on a Sunday or a holiday: ask to pay by the last business day before, once that template is approved
+  let send = notice.notice;
+  const dayKind = notice.notice === 'cuota_por_vencer' ? nonBusinessReason(quota.dueDate) : null;
+  if (dayKind && await approvedTemplates(company).then((names) => names.has(`operix_${FESTIVO_NOTICE}`))) {
+    send = FESTIVO_NOTICE;
+    Object.assign(values, { dayKind, payBy: weekdayDate(payByDay(quota.dueDate)) });
+  }
+
+  const result = await sendCompanyNotice({ company, to: phone, notice: send, values });
+  const template = `operix_${send}`;
+  if (!result.success) return finishAs(notice, { status: 'failed', error: String(result.error || 'Meta no aceptó el mensaje').slice(0, 500), sentAt: null, phone, template });
+  return finishAs(notice, { status: 'sent', sentAt: now, phone, template, waMessageId: result.data?.messages?.[0]?.id });
 };
 
 let running = false;
@@ -244,6 +281,7 @@ export const processScheduledNotices = async (now = () => new Date(), { plan = f
   if (process.env.ENABLE_NOTIFICATIONS !== 'true') return;
   if (running) return;
   running = true;
+  roundTemplates = new Map();
   try {
     // A notice claimed by a round that died never knows whether Meta got it: say so instead of resending
     await ScheduledNotice.updateMany(
