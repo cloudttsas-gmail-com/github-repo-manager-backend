@@ -12,6 +12,7 @@
     "lint:fix": "eslint src/ --fix",
     "seed:test-users": "node seed-test-users.js",
     "migrate:receipts": "node src/scripts/migrateReceiptNumbers.js",
+    "seed:plans": "node src/scripts/seedPricingPlans.js",
     "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --forceExit --runInBand"
   },
   "jest": {

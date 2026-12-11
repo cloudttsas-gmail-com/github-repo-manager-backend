@@ -106,6 +106,20 @@ const companySchema = new mongoose.Schema({
     saturdayStart: Number,
     saturdayEnd: Number,
   },
+  // Operix plan this project pays (Administración › Plataforma › Planes, superadmin only). Missing = auto:
+  // the cheapest plan for its active units (services/pricingRules.js). custom: values negotiated for a fixed plan
+  pricing: {
+    mode: { type: String, enum: ['auto', 'fixed'] },
+    planKey: String,
+    custom: {
+      base: Number,
+      includedUnits: Number,
+      extraUnit: Number,
+      floor: Number,
+    },
+    assignedAt: Date,
+    assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'UserAccount' },
+  },
   // Quota reminders Operix sends on its own by WhatsApp (operix_cuota_por_vencer / operix_cuota_vencida); off until the project turns them on
   reminders: {
     enabled: { type: Boolean, default: false },

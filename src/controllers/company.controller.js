@@ -1,6 +1,9 @@
 import Company, { WHATSAPP_CONNECTION_FIELDS } from '../models/Company.js';
 import Tenant from '../models/Tenant.js';
 import AppError from '../utils/AppError.js';
+import { logAudit } from '../utils/auditLogger.js';
+import { validatePricing } from '../services/pricingRules.js';
+import { loadPlans } from '../services/pricing.service.js';
 
 /**
  * Get all companies for the current tenant.
@@ -114,6 +117,14 @@ export const createCompany = async (req, res, next) => {
       return next(new AppError('Elige la inmobiliaria del proyecto', 400));
     }
 
+    // Only the superadmin chooses the Operix plan of a new project; otherwise it starts in auto
+    let chosen = { mode: 'auto' };
+    if (req.user.role === 'superadmin' && req.body.pricing) {
+      const checked = validatePricing(req.body.pricing, await loadPlans());
+      if (checked.errors.length) return next(new AppError(checked.errors.join('. '), 400));
+      chosen = checked.pricing;
+    }
+
     // Basic slugification
     const baseSlug = name
       .toLowerCase()
@@ -134,7 +145,14 @@ export const createCompany = async (req, res, next) => {
       phone,
       email,
       ...(propertyType && { propertyType }),
+      pricing: { ...chosen, assignedAt: new Date(), assignedBy: req.user.accountId || req.user._id },
     });
+    if (chosen.mode === 'fixed') {
+      await logAudit(req, {
+        action: 'PLATFORM_PLANS_SET_PROJECT_PLAN', module: 'PLATFORM_PLANS', targetId: String(company._id),
+        details: { projectName: company.name, tenantId: String(company.tenantId), before: null, after: chosen },
+      });
+    }
 
     res.status(201).json({
       success: true,
