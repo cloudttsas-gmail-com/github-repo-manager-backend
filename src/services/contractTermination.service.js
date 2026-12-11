@@ -226,15 +226,18 @@ const IMPORT_CONTRACT_FIELDS = [
   'excelRowId', 'legalStatus', 'recaudadoSiigo2024', 'recaudadoSiigo2025',
 ];
 
+const IMPORT_QUOTA_FIELDS = ['_id', 'paymentMethod', 'paymentBank', 'paymentObservations', 'receiptNumber', 'receiptUrl', 'excelRowId'];
+
 /**
  * Historical load (DESISTIMIENTOS sheet): creates a contract that is already TERMINADO on a lot,
  * without changing the lot's current status (it may be available or sold to someone else today).
- * Paid quotas stay 'pagado'; the rest are created cancelled. It creates no payments.
+ * Paid quotas stay 'pagado'; the rest are created cancelled. It creates no payments: the importer
+ * creates them for the paid quotas (with their receipts), passing each quota's _id and receipt.
  *
  * @param {Object} args
  * @param {Object} args.contract  Contract data (whitelisted fields, contractDate, startDate, sellerId, status before ending)
  * @param {Object} args.termination  { type, date, reason, refundAmount, retainedAmount, observations }
- * @param {Array}  [args.quotas]  [{ type: 'inicial'|'normal', number, value, amountPaid, dueDate, paymentDate }]
+ * @param {Array}  [args.quotas]  [{ type: 'inicial'|'normal', number, value, amountPaid, dueDate, paymentDate, _id?, receiptNumber?, receiptUrl?, paymentMethod?, ... }]
  * @param {Object} [args.session]  Mongo session of the importer's transaction
  * @param {Object} [args.req]  Request of the importer, for the author and the audit log
  */
@@ -265,6 +268,8 @@ export const importTerminatedContract = async ({
         amountPaid,
         dueDate: q.dueDate ? parseBusinessDate(q.dueDate, null) : undefined,
         ...(q.paymentDate ? { paymentDate: parseBusinessDate(q.paymentDate, null) } : {}),
+        // The importer gives the paid quotas their id, receipt and payment data (its payments point at them)
+        ...Object.fromEntries(IMPORT_QUOTA_FIELDS.filter((key) => q[key] !== undefined).map((key) => [key, q[key]])),
         status: value > 0 && amountPaid >= value ? 'pagado' : QUOTA_CANCELLED,
       };
     });
