@@ -151,7 +151,7 @@ export const createOtrosi = async (req, res, next) => {
 export const terminateContract = async (req, res, next) => {
   try {
     const { tenantId, companyId } = req.user;
-    const { contract, lot, cancelledQuotas } = await terminate({
+    const { contract, lot, cancelledQuotas, cancelledCommissionInstallments } = await terminate({
       contractId: req.params.id, tenantId, companyId, body: req.body, file: req.file, req,
     });
     res.json({
@@ -159,7 +159,7 @@ export const terminateContract = async (req, res, next) => {
       message: lot?.status === 'disponible'
         ? 'Contrato terminado. El inmueble quedó disponible.'
         : 'Contrato terminado.',
-      data: { contract, lot, cancelledQuotas },
+      data: { contract, lot, cancelledQuotas, cancelledCommissionInstallments },
     });
   } catch (error) {
     next(error);
