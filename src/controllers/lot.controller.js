@@ -1270,25 +1270,13 @@ export const assignLotSeller = async (req, res, next) => {
 
     // Generar comisión si el contrato histórico no tiene una (alimenta comisiones e informes)
     // Says whether the commission stayed with the previous seller, so the panel can warn about it
+    const { syncCommissionSeller, SELLER_COMMISSION_FAILED } = await import('../services/commission.service.js');
     let commissionWarning = null;
     try {
-      const { buildCommissionForContract, evaluateCommissionMilestones } = await import('../services/commission.service.js');
-      const Commission = (await import('../models/Commission.js')).default;
-      const existing = await Commission.findOne({ contractId: contract._id, tenantId, companyId });
-      if (!existing) {
-        await buildCommissionForContract({ contract, tenantId, companyId });
-      } else if (String(existing.sellerId) !== String(seller._id)
-        && existing.installments.every((i) => ['PENDING', 'AVAILABLE'].includes(i.status))) {
-        // Nothing filed yet: the commission follows the contract's new seller
-        existing.sellerId = seller._id;
-        await existing.save();
-      } else if (String(existing.sellerId) !== String(seller._id)) {
-        commissionWarning = 'La comisión de este contrato ya tiene cuotas radicadas, aprobadas o pagadas y sigue a nombre del asesor anterior.';
-      }
-      await evaluateCommissionMilestones({ contractId: contract._id, tenantId, companyId });
+      commissionWarning = await syncCommissionSeller({ contract, sellerId: seller._id, tenantId, companyId });
     } catch (commissionError) {
       console.error('[ASSIGN_SELLER][COMMISSION] Error generando comisión:', commissionError);
-      commissionWarning = 'El asesor quedó en el contrato, pero la comisión no se pudo actualizar. Revísala en Comisiones.';
+      commissionWarning = SELLER_COMMISSION_FAILED;
     }
 
     await logAudit(req, {
