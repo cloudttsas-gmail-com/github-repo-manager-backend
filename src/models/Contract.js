@@ -57,6 +57,15 @@ const terminationSchema = new mongoose.Schema({
   recordedAt: { type: Date, default: Date.now },
 }, { _id: false });
 
+// «Paz y salvo»: the certificate that the buyer owes nothing, issued outside Operix (only registered here)
+const pazYSalvoSchema = new mongoose.Schema({
+  issued: { type: Boolean, default: false },
+  date: Date,
+  updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  updatedByName: String,
+  updatedAt: Date,
+}, { _id: false });
+
 const contractSchema = new mongoose.Schema({
   tenantId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -123,6 +132,7 @@ const contractSchema = new mongoose.Schema({
   legalStatus: { type: String, enum: ['sin_firmar', 'firmado', 'con_otrosi'] },
   signedAt: Date,
   contractDocumentUrl: String,
+  pazYSalvo: { type: pazYSalvoSchema, default: undefined },
   planHistory: { type: [planHistorySchema], default: undefined },
 }, { timestamps: true });
 
