@@ -6,6 +6,7 @@ const BOGOTA_DATE = new Intl.DateTimeFormat('en-US', {
 
 // The separation (initial quota #0) and the initial quotas are told apart from ordinary quota #1
 const quotaLabel = (quota) => {
+  if (quota.concept === 'lot_transfer_fee') return 'GASTOS TRASLADO DE LOTE';
   if (quota.type === 'inicial') {
     return quota.number === 0 ? 'SEPARACION' : `CUOTA INICIAL ${quota.number || 1}`;
   }

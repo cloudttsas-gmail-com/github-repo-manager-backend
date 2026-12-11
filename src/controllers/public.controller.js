@@ -343,6 +343,9 @@ export const reportPayment = async (req, res, next) => {
     if (!contract || contract.client.toString() !== verifiedSession.clientId.toString()) {
       return next(new AppError('La cuota a reportar no pertenece al cliente verificado', 403));
     }
+    if (contract.status === 'TERMINADO' || quota.status === 'anulada') {
+      return next(new AppError('Este contrato está terminado: ya no recibe pagos. Si tienes dudas, escríbele a la inmobiliaria.', 400));
+    }
 
     console.log('[LOG][PUBLIC_REPORT_PAYMENT] Cuota encontrada antes de actualizar:', {
       quotaId: quota._id,
@@ -565,9 +568,11 @@ export const verifyOTPCodePublic = async (req, res, next) => {
       return next(new AppError('Cliente no encontrado', 404));
     }
 
-    const contracts = await Contract.find({ 
+    // Only contracts in force take payments: a terminated one is left out
+    const contracts = await Contract.find({
       client: client._id,
       companyId: company._id,
+      status: { $ne: 'TERMINADO' },
     }).populate('lot').lean();
 
     const contractIds = contracts.map(c => c._id);

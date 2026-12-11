@@ -125,6 +125,33 @@ const companySchema = new mongoose.Schema({
     enabled: { type: Boolean, default: false },
     daysBefore: Number,
   },
+  // «Alarma: para requerimiento» (legalFollowUp.service.js): missing fields use the defaults there
+  legalRequirementRule: {
+    enabled: Boolean,
+    overdueQuotas: Number,
+    // Optional: also fires when the oldest overdue quota is this many days late (whichever comes first)
+    overdueDays: Number,
+  },
+  // Who is told: roles, and per role 'all' or the ids of specific people (User) of that role
+  legalRequirementRecipients: {
+    roles: { type: [String], default: undefined },
+    perRole: { type: mongoose.Schema.Types.Mixed, default: undefined },
+  },
+  // Bogotá day of the last daily round of the alarm (claimed once per day and project)
+  legalRequirementRunDay: String,
+  // Clauses of the project's sale contract (contractClauses.service.js); missing = not applied
+  contractClauses: {
+    // Kept on a desistimiento or retracto: percentage of the contract value
+    withdrawalPenaltyPercent: Number,
+    // Penalty clause on a termination for breach: percentage of the contract value
+    penaltyClausePercent: Number,
+    // Months to pay back the refund, from the «comunicación de incumplimiento» (or the termination)
+    refundTermMonths: Number,
+    // Days before that deadline when the team is told
+    refundAlertDaysBefore: Number,
+    // Administrative fee of a lot transfer: percentage of the contract value
+    lotTransferFeePercent: Number,
+  },
 }, {
   timestamps: true,
 });

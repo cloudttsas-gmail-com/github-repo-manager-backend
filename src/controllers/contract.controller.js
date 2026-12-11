@@ -9,6 +9,21 @@ import {
   registerOtrosi,
   setContractLegalStatus,
 } from '../services/paymentPlan.service.js';
+import { terminateContract as terminate, listTerminatedContracts } from '../services/contractTermination.service.js';
+import { setPazYSalvo } from '../services/pazYSalvo.service.js';
+
+/**
+ * «Paz y salvo»: registers whether the certificate was issued and its date (issued outside Operix).
+ */
+export const updatePazYSalvo = async (req, res, next) => {
+  try {
+    const { tenantId, companyId } = req.user;
+    const contract = await setPazYSalvo({ contractId: req.params.id, tenantId, companyId, body: req.body, req });
+    res.json({ success: true, message: 'Paz y salvo registrado', data: { contract: { _id: contract._id, pazYSalvo: contract.pazYSalvo } } });
+  } catch (error) {
+    next(error);
+  }
+};
 
 /**
  * Payment plan policy of the active company (project).
@@ -124,6 +139,41 @@ export const createOtrosi = async (req, res, next) => {
       contractId: req.params.id, tenantId, companyId, body: req.body, file: req.file, req,
     });
     res.json({ success: true, message: 'Otrosí registrado y plan recalculado', data: { contract } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * «Terminar contrato»: desistimiento, incumplimiento or mutuo acuerdo. Cancels the unpaid quotas
+ * and frees the lot; payments and receipts stay.
+ */
+export const terminateContract = async (req, res, next) => {
+  try {
+    const { tenantId, companyId } = req.user;
+    const { contract, lot, cancelledQuotas, cancelledCommissionInstallments } = await terminate({
+      contractId: req.params.id, tenantId, companyId, body: req.body, file: req.file, req,
+    });
+    res.json({
+      success: true,
+      message: lot?.status === 'disponible'
+        ? 'Contrato terminado. El inmueble quedó disponible.'
+        : 'Contrato terminado.',
+      data: { contract, lot, cancelledQuotas, cancelledCommissionInstallments },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Terminated contracts of the active project (filters: type, from, to, search, lotId; paged).
+ */
+export const getTerminatedContracts = async (req, res, next) => {
+  try {
+    const { tenantId, companyId } = req.user;
+    const result = await listTerminatedContracts({ tenantId, companyId, user: req.user, query: req.query });
+    res.json({ success: true, ...result });
   } catch (error) {
     next(error);
   }

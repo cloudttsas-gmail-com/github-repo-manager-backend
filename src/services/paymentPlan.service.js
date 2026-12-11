@@ -14,6 +14,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { visibleEmail } from '../utils/portalAccount.js';
 import { notifyDeadlineAuthorizer, noticeChannels } from './deadlineNotice.service.js';
 import { parseBusinessDate } from '../utils/dates.js';
+import { assertContractOpen } from './contractTermination.service.js';
 import {
   PLAN_RULES_VERSION,
   resolvePaymentPlanPolicy,
@@ -78,6 +79,7 @@ const pushHistory = (contract, entry) => {
 const loadContract = async ({ contractId, tenantId, companyId }) => {
   const contract = await Contract.findOne({ _id: contractId, tenantId, companyId });
   if (!contract) throw new AppError('Contrato no encontrado', 404);
+  assertContractOpen(contract, 'Este contrato está terminado: su plan y su estado legal ya no se pueden cambiar.');
   return contract;
 };
 
@@ -144,7 +146,7 @@ const realignOrdinariesFromInitialEnd = async ({ contract, quotas, initialEnd })
 export const recalculatePlanAfterInitialPayment = async ({ contractId, tenantId, companyId, req }) => {
   try {
     const contract = await Contract.findOne({ _id: contractId, tenantId, companyId });
-    if (!contract || contract.planRules !== PLAN_RULES_VERSION) return null;
+    if (!contract || contract.planRules !== PLAN_RULES_VERSION || contract.status === 'TERMINADO') return null;
     const quotas = await loadQuotas({ contract, tenantId, companyId });
     const paymentDay = contractPaymentDay(contract, quotas);
     if (!paymentDay) return null;
@@ -491,6 +493,29 @@ const parseOptionalInt = (value, min, max, message) => {
 };
 
 /**
+ * Clauses written for an otrosí (they go into the document Operix generates for it): an array, or
+ * its JSON when the form is sent as multipart. Each { title, body } in the template text format.
+ */
+const parseOtrosiClauses = (value) => {
+  if (value === undefined || value === null || value === '') return [];
+  let list = value;
+  if (typeof value === 'string') {
+    try {
+      list = JSON.parse(value);
+    } catch {
+      throw new AppError('Las cláusulas del otrosí no tienen el formato esperado', 400);
+    }
+  }
+  if (!Array.isArray(list) || list.length > 20) throw new AppError('Agrega hasta 20 cláusulas al otrosí', 400);
+  return list.map((c, i) => {
+    const title = typeof c?.title === 'string' ? c.title.trim().slice(0, 200) : '';
+    const body = typeof c?.body === 'string' ? c.body.replace(/\r\n?/g, '\n').slice(0, 20000) : '';
+    if (!body.trim()) throw new AppError(`Escribe el texto de la cláusula ${i + 1} del otrosí`, 400);
+    return { title, body };
+  });
+};
+
+/**
  * «Registrar otrosí»: records a change approved and signed outside Operix and
  * recalculates only the unpaid quotas from the next one. Paid quotas are never touched.
  */
@@ -507,8 +532,10 @@ export const registerOtrosi = async ({ contractId, tenantId, companyId, body, fi
   if (totalValue !== undefined && !(totalValue > 0)) throw new AppError('El nuevo valor del contrato debe ser mayor a 0', 400);
   const newDeadline = body.initialDeadline ? parseRequiredDate(body.initialDeadline, 'La nueva fecha límite no es válida') : undefined;
 
-  if (paymentDay === undefined && installmentsCount === undefined && totalValue === undefined && !newDeadline) {
-    throw new AppError('Indica qué cambia el otrosí: día de pago, plazo de la inicial, número de cuotas o valor', 400);
+  const documentClauses = parseOtrosiClauses(body.clauses);
+  const planChanges = paymentDay !== undefined || installmentsCount !== undefined || totalValue !== undefined || Boolean(newDeadline);
+  if (!planChanges && documentClauses.length === 0) {
+    throw new AppError('Indica qué cambia el otrosí: día de pago, plazo de la inicial, número de cuotas, valor o una cláusula', 400);
   }
 
   const contract = await loadContract({ contractId, tenantId, companyId });
@@ -598,6 +625,7 @@ export const registerOtrosi = async ({ contractId, tenantId, companyId, body, fi
   if (changes.initialDeadline) parts.push(`plazo de la inicial ${displayDate(changes.initialDeadline.from)} → ${displayDate(changes.initialDeadline.to)}`);
   if (changes.installmentsCount) parts.push(`cuotas ordinarias ${changes.installmentsCount.from ?? '-'} → ${changes.installmentsCount.to}`);
   if (changes.totalValue) parts.push(`valor ${displayMoney(changes.totalValue.from)} → ${displayMoney(changes.totalValue.to)}`);
+  if (documentClauses.length) parts.push(documentClauses.length === 1 ? `cláusula «${documentClauses[0].title || 'sin título'}»` : `${documentClauses.length} cláusulas`);
   pushHistory(contract, {
     kind: 'otrosi',
     summary: `Otrosí: ${parts.join('; ')}`,
@@ -607,6 +635,7 @@ export const registerOtrosi = async ({ contractId, tenantId, companyId, body, fi
     approvedAt,
     documentUrl,
     contractSigned: signed,
+    documentClauses: documentClauses.length ? documentClauses : undefined,
     ...historyAuthor(req),
   });
   await contract.save();
@@ -615,9 +644,10 @@ export const registerOtrosi = async ({ contractId, tenantId, companyId, body, fi
     action: 'REGISTER_OTROSI',
     module: 'CONTRACTS',
     targetId: contract._id,
-    details: { changes, reason, approvedByName, approvedAt, documentUrl },
+    details: { changes, reason, approvedByName, approvedAt, documentUrl, clauses: documentClauses.length },
   });
-  await sendUpdatedPlan({ contract, tenantId, companyId, reason: 'se registró un otrosí a tu contrato' });
+  // A clause-only otrosí does not change the plan: nothing to send
+  if (planChanges) await sendUpdatedPlan({ contract, tenantId, companyId, reason: 'se registró un otrosí a tu contrato' });
   return contract;
 };
 
@@ -640,6 +670,9 @@ export const setContractLegalStatus = async ({ contractId, tenantId, companyId, 
   }
   contract.legalStatus = next;
   contract.signedAt = status === 'firmado' ? parseBusinessDate(body.signedAt, new Date()) : undefined;
+  // Uploading the signed copy is the manual signature of the contract document
+  const { applyLegalStatusToSignature } = await import('./contractDocument.service.js');
+  applyLegalStatusToSignature(contract, { status, documentUrl, req });
   pushHistory(contract, {
     kind: 'legal_status',
     summary: `Estado del contrato: ${legalLabel(previous)} → ${legalLabel(next)}`,

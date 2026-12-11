@@ -10,7 +10,7 @@ import { sendCompanyNotice, propertyName } from '../services/whatsappTemplates.s
 
 // «el lote 12 de la manzana B» from the buyer's latest contract in the project
 const buyerProperty = async (client, companyId, company) => {
-  const contract = await Contract.findOne({ client: client._id, companyId }).sort({ createdAt: -1 }).populate('lot');
+  const contract = await Contract.findOne({ client: client._id, companyId, status: { $ne: 'TERMINADO' } }).sort({ createdAt: -1 }).populate('lot');
   return propertyName(contract?.lot, company?.propertyType);
 };
 
