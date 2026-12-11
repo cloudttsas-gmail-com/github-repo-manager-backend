@@ -44,6 +44,12 @@ const userAccountSchema = new mongoose.Schema({
     default: 'user',
   },
   lastLogin: Date,
+  // One-time link to create the password (the welcome of a new inmobiliaria): only the hash is kept
+  passwordSetup: {
+    type: new mongoose.Schema({ tokenHash: String, expiresAt: Date }, { _id: false }),
+    select: false,
+    default: undefined,
+  },
   profileImage: {
     type: String,
     default: null,
@@ -80,6 +86,7 @@ userAccountSchema.methods.comparePassword = async function (candidatePassword) {
 userAccountSchema.methods.toJSON = function () {
   const obj = this.toObject();
   delete obj.passwordHash;
+  delete obj.passwordSetup;
   delete obj.__v;
   return obj;
 };

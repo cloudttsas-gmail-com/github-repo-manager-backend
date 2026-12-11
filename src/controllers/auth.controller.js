@@ -7,6 +7,8 @@ import AppError from '../utils/AppError.js';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { visibleEmail, MIN_PORTAL_PASSWORD } from '../utils/portalAccount.js';
+import { findPasswordSetupAccount, consumePasswordSetupToken } from '../utils/passwordSetup.js';
+import { sendWelcome, whatsappNumber } from '../services/tenantMessages.service.js';
 import {
   generateAccessToken,
   generateRefreshToken,
@@ -91,6 +93,8 @@ const buildUserResponse = (account, membership) => {
 export const register = async (req, res, next) => {
   try {
     const { fullName, email, password, tenantName, companyName, propertyType } = req.body;
+    // Optional WhatsApp of the person who registers: Operix's welcome goes there
+    const phone = whatsappNumber(req.body.phone) ? String(req.body.phone).replace(/\D/g, '') : '';
 
     // Check if account already exists
     const existingAccount = await UserAccount.findOne({ email });
@@ -108,6 +112,7 @@ export const register = async (req, res, next) => {
       email,
       passwordHash: password,
       fullName,
+      phone,
     });
 
     // 3. Create User membership (tenant_admin)
@@ -134,6 +139,9 @@ export const register = async (req, res, next) => {
 
     setTokenCookies(res, accessToken, refreshToken);
 
+    // Operix's welcome (they chose their password: the button opens the login). Never blocks the sign-up
+    const welcome = phone ? await sendWelcome(tenant, { account }) : { sent: false, reason: 'Sin WhatsApp en el registro.' };
+
     res.status(201).json({
       success: true,
       data: {
@@ -146,6 +154,7 @@ export const register = async (req, res, next) => {
         tenant: tenant.toJSON(),
         company: company.toJSON(),
         accessToken,
+        welcome,
       },
     });
   } catch (error) {
@@ -692,5 +701,32 @@ export const refreshTokenHandler = async (req, res, next) => {
   } catch (error) {
     clearTokenCookies(res);
     next(new AppError('Tu sesión venció. Inicia sesión de nuevo.', 401));
+  }
+};
+
+/**
+ * GET /auth/password-setup/:token: whether the one-time link of the welcome still works, with the
+ * name and email of its account (to show who is creating the password). Does not burn it.
+ */
+export const checkPasswordSetup = async (req, res, next) => {
+  try {
+    const account = await findPasswordSetupAccount(req.params.token);
+    if (!account) return next(new AppError('Este enlace ya se usó o venció. Pídele a Operix uno nuevo o entra con tu contraseña.', 400));
+    res.json({ success: true, data: { fullName: account.fullName, email: visibleEmail(account.email) } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** POST /auth/password-setup { token, password }: creates the password and burns the link. */
+export const completePasswordSetup = async (req, res, next) => {
+  try {
+    const account = await consumePasswordSetupToken(req.body.token);
+    if (!account) return next(new AppError('Este enlace ya se usó o venció. Pídele a Operix uno nuevo o entra con tu contraseña.', 400));
+    account.passwordHash = req.body.password;
+    await account.save();
+    res.json({ success: true, message: 'Contraseña creada. Ya puedes entrar a Operix.', data: { email: visibleEmail(account.email) } });
+  } catch (error) {
+    next(error);
   }
 };

@@ -3,10 +3,14 @@ import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import Company from '../models/Company.js';
 import AppError from '../utils/AppError.js';
+import { notifyStatusChange, sendWelcome, whatsappNumber } from '../services/tenantMessages.service.js';
 
 /**
- * Superadmin can create a brand new Tenant (Enterprise) 
- * along with its first Tenant Administrator.
+ * Superadmin can create a brand new Tenant (Enterprise) along with its first Tenant Administrator.
+ * The admin's WhatsApp (adminPhone) is required and kept on the account: Operix's welcome
+ * (plataforma_bienvenida) goes there with a one-time link to create the password. When the welcome
+ * cannot go out the tenant is still created and `welcome.reason` says why («Reenviar bienvenida»).
+ * marketingOptIn: the inmobiliaria accepts Operix's news.
  */
 export const createTenantWithAdmin = async (req, res, next) => {
   try {
@@ -21,11 +25,16 @@ export const createTenantWithAdmin = async (req, res, next) => {
       tenantAddress, 
       tenantPhone, 
       tenantEmail,
-      propertyType
+      propertyType,
+      adminPhone,
+      marketingOptIn,
     } = req.body;
 
     if (!tenantName || !fullName || !email || !password) {
       return next(new AppError('All fields are required', 400));
+    }
+    if (!whatsappNumber(adminPhone)) {
+      return next(new AppError('Escribe el WhatsApp del administrador: un celular colombiano de 10 dígitos o un número con su indicativo (+).', 400));
     }
 
     // Check if email already registered globally
@@ -43,15 +52,17 @@ export const createTenantWithAdmin = async (req, res, next) => {
       address: tenantAddress,
       phone: tenantPhone,
       email: tenantEmail,
+      platformMessages: marketingOptIn === true ? { marketingOptIn: true, marketingOptInAt: new Date() } : { marketingOptIn: false },
     });
 
     // 2. Create the UserAccount
     const newAccount = await UserAccount.create({
       email,
-      passwordHash: password, 
+      passwordHash: password,
       fullName,
       documentoIdentidad,
-      role: 'user', 
+      phone: String(adminPhone).replace(/\D/g, ''),
+      role: 'user',
     });
 
     // 3. Create the User membership (tenant_admin)
@@ -62,15 +73,21 @@ export const createTenantWithAdmin = async (req, res, next) => {
     });
 
     // 4. Create a default Company for this new Enterprise
+    // With a slug, as /auth/register: the unique index takes a single project without one
+    const baseSlug = String(tenantName).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '') || 'proyecto';
     const defaultCompany = await Company.create({
       tenantId: newTenant._id,
       name: tenantName,
+      slug: `${baseSlug}-${Date.now().toString().slice(-6)}`,
       nit: nit,
       address: tenantAddress,
       phone: tenantPhone,
       email: tenantEmail,
       propertyType: propertyType || 'lotes',
     });
+
+    // 5. Operix's welcome, from Operix's number; a failure never undoes the creation
+    const welcome = await sendWelcome(newTenant, { account: newAccount, passwordLink: true, actor: req.user });
 
     res.status(201).json({
       success: true,
@@ -80,6 +97,7 @@ export const createTenantWithAdmin = async (req, res, next) => {
         admin: newAccount,
         membership,
         company: defaultCompany,
+        welcome,
       },
     });
   } catch (error) {
@@ -123,6 +141,7 @@ export const updateTenant = async (req, res, next) => {
       return next(new AppError('Tenant not found', 404));
     }
 
+    const statusBefore = tenant.status;
     if (name) tenant.name = name;
     if (plan) tenant.plan = plan;
     if (subscriptionStart) tenant.subscriptionStart = subscriptionStart;
@@ -136,9 +155,12 @@ export const updateTenant = async (req, res, next) => {
 
     await tenant.save();
 
+    // Suspended or reactivated: Operix tells the admin (plataforma_cuenta_suspendida / _reactivada)
+    const platformMessage = await notifyStatusChange(tenant, statusBefore, tenant.status, req.user);
+
     res.json({
       success: true,
-      data: { tenant },
+      data: { tenant, platformMessage },
     });
   } catch (error) {
     next(error);

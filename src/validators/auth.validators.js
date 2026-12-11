@@ -35,3 +35,15 @@ export const loginValidation = z.object({
       .min(1, 'Password is required'), // Ensures it is not empty
   })
 });
+
+/** POST /auth/password-setup: the same rules as a new account's password. */
+export const passwordSetupValidation = z.object({
+  body: z.object({
+    token: z.string({ required_error: 'Falta el enlace para crear la contraseña' }).min(1, 'Falta el enlace para crear la contraseña'),
+    password: z.string({ required_error: 'Escribe la contraseña' })
+      .min(8, 'La contraseña debe tener al menos 8 caracteres')
+      .regex(/[a-z]/, 'La contraseña debe tener una minúscula')
+      .regex(/[A-Z]/, 'La contraseña debe tener una mayúscula')
+      .regex(/[0-9]/, 'La contraseña debe tener un número'),
+  }),
+});

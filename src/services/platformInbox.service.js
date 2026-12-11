@@ -1,5 +1,6 @@
 import PlatformConversation from '../models/PlatformConversation.js';
 import PlatformChatMessage from '../models/PlatformChatMessage.js';
+import PlatformMessage from '../models/PlatformMessage.js';
 
 /**
  * Inbox of Operix's own WhatsApp numbers (Administración › Plataforma › Conversaciones de Operix).
@@ -71,6 +72,12 @@ const STATUS_ORDER = { sent: 1, delivered: 2, read: 3, failed: 4 };
 export const recordPlatformStatus = async (status) => {
   try {
     if (!status?.id || !STATUS_ORDER[status.status]) return;
+    // The history of Mensajes a inmobiliarias shows what Meta says about each message
+    const earlier = Object.keys(STATUS_ORDER).filter((s) => STATUS_ORDER[s] < STATUS_ORDER[status.status]);
+    await PlatformMessage.updateOne(
+      { waMessageId: status.id, metaStatus: { $in: [null, 'accepted', ...earlier] } },
+      { $set: { metaStatus: status.status, ...(status.status === 'failed' ? { reason: status.errors?.[0]?.title || status.errors?.[0]?.message || 'Meta no entregó el mensaje' } : {}) } },
+    );
     const message = await PlatformChatMessage.findOne({ waMessageId: status.id });
     if (!message || (STATUS_ORDER[message.status] || 0) >= STATUS_ORDER[status.status]) return;
     message.status = status.status;

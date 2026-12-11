@@ -19,6 +19,7 @@ import { GRAPH_API_VERSION } from '../config/meta.js';
 import { connectMetaNumber } from '../services/metaNumbers.service.js';
 import { isPlatformPhoneNumberId } from '../services/platformWhatsapp.service.js';
 import { recordPlatformInbound, recordPlatformStatus } from '../services/platformInbox.service.js';
+import { applyMarketingOptOut } from '../services/tenantMessages.service.js';
 import crypto from 'crypto';
 
 /**
@@ -136,6 +137,9 @@ const processInboundMessage = async (value, messageData) => {
         phoneNumberId: phoneId, from: waId, profileName: value.contacts?.find((c) => c.wa_id === waId)?.profile?.name,
         waMessageId: messageData.id, type: MESSAGE_TYPES[messageData.type] || messageData.type, text: inboundText(messageData),
       });
+      // «NO» to Operix's news (plataforma_novedades) turns them off for that inmobiliaria
+      await applyMarketingOptOut({ from: waId, text: inboundText(messageData) })
+        .catch((error) => console.error('[WHATSAPP WEBHOOK] opt-out not applied:', error.message));
       console.log(`[WHATSAPP WEBHOOK] ${messageData.type} message to an Operix number stored in its inbox`);
       return;
     }

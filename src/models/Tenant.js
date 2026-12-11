@@ -47,6 +47,15 @@ const tenantSchema = new mongoose.Schema({
   },
   // Interest the agency charges by default in its projects, only the fields it set (interestPolicy.service.js)
   interestPolicy: { type: mongoose.Schema.Types.Mixed, default: undefined },
+  // Messages from Operix to the inmobiliaria (tenantMessages.service.js): Operix's news by WhatsApp
+  // only with marketingOptIn, set when it is created and turned off by the superadmin or a NO reply
+  platformMessages: {
+    marketingOptIn: { type: Boolean, default: false },
+    marketingOptInAt: Date,
+    marketingOptOutAt: Date,
+    // superadmin | reply
+    marketingOptOutSource: String,
+  },
 }, {
   timestamps: true,
 });

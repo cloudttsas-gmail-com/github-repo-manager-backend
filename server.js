@@ -5,6 +5,7 @@ import { startCampaignWorker } from './src/services/campaignSender.service.js';
 import { startUsuryWorker } from './src/services/usury.service.js';
 import { startNoticeWorker } from './src/services/automaticNotices.service.js';
 import { refreshServerWhatsApp } from './src/services/platformWhatsapp.service.js';
+import { startTenantMessagesWorker } from './src/services/tenantMessages.service.js';
 
 const PORT = process.env.PORT || 5000;
 
@@ -27,6 +28,8 @@ const startServer = async () => {
       startNoticeWorker();
       // Usury rate of the month from datos.gov.co (Configuración › Intereses)
       startUsuryWorker();
+      // Operix's subscription notices to the inmobiliarias, once a day from 9:00 in Bogotá
+      startTenantMessagesWorker();
     }
   } catch (error) {
     console.error('Failed to start database connection:', error.message);
