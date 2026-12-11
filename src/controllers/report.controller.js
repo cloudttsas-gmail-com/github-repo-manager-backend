@@ -834,7 +834,10 @@ export const getAdvisorReport = async (req, res, next) => {
       {
         $group: {
           _id: '$sellerId',
-          comisionGenerada: { $sum: '$installments.amount' },
+          // Installments cancelled by a terminated contract were never earned
+          comisionGenerada: {
+            $sum: { $cond: [{ $eq: ['$installments.status', 'CANCELLED'] }, 0, '$installments.amount'] },
+          },
           comisionDisponible: {
             $sum: { $cond: [{ $eq: ['$installments.status', 'AVAILABLE'] }, '$installments.amount', 0] },
           },

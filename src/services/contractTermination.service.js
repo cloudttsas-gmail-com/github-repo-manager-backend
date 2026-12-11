@@ -5,6 +5,7 @@ import Lot from '../models/Lot.js';
 import Client from '../models/Client.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
+import Commission from '../models/Commission.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { parseBusinessDate } from '../utils/dates.js';
@@ -193,6 +194,24 @@ export const terminateContract = async ({ contractId, tenantId, companyId, body 
       { session },
     );
 
+    // The seller keeps what was already earned (available, filed, approved, paid); only the
+    // installments whose milestone was not reached yet are cancelled, since those quotas are gone
+    const commissions = await Commission.find({ contractId: contract._id, tenantId, companyId }).session(session);
+    let cancelledCommissionInstallments = 0;
+    let cancelledCommissionAmount = 0;
+    for (const commission of commissions) {
+      let changed = false;
+      for (const installment of commission.installments) {
+        if (installment.status !== 'PENDING') continue;
+        installment.status = 'CANCELLED';
+        installment.history.push({ action: 'CANCELLED', at: new Date(), by: req?.user?._id, note: 'Contrato terminado' });
+        cancelledCommissionInstallments += 1;
+        cancelledCommissionAmount += installment.amount || 0;
+        changed = true;
+      }
+      if (changed) await commission.save({ session });
+    }
+
     await logAudit(req, {
       action: 'TERMINATE_CONTRACT',
       module: 'CONTRACTS',
@@ -211,12 +230,14 @@ export const terminateContract = async ({ contractId, tenantId, companyId, body 
         previousStatus: termination.previousStatus,
         previousLotStatus: termination.previousLotStatus,
         lotFreed: Boolean(freedLot && freedLot.status === 'disponible'),
+        cancelledCommissionInstallments,
+        cancelledCommissionAmount,
         ...(documentUrl ? { documentUrl } : {}),
       },
       session,
     });
 
-    return { contract: updated, lot: freedLot, cancelledQuotas: unpaid.length };
+    return { contract: updated, lot: freedLot, cancelledQuotas: unpaid.length, cancelledCommissionInstallments };
   });
 };
 
