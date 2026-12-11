@@ -20,10 +20,11 @@ router.get('/public/:id', getCompanyPublic);
 router.use(protect);
 router.use(tenantMiddleware);
 
-// Only tenant_admin creates and deletes projects; whoever configures the tenant edits its own projects
+// tenant_admin creates and deletes projects (the superadmin also creates them, in the inmobiliaria
+// named by tenantId); whoever configures the tenant edits its own projects
 router.get('/', getCompanies);
 router.get('/:id', getCompany);
-router.post('/', restrictTo('tenant_admin'), createCompany);
+router.post('/', restrictTo('tenant_admin', 'superadmin'), createCompany);
 router.put('/:id', checkPermission(PERMISSIONS.CONFIG_TENANT), updateCompany);
 router.delete('/:id', restrictTo('tenant_admin'), deleteCompany);
 
