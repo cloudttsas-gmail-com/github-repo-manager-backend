@@ -162,7 +162,7 @@ export const PLATFORM_TEMPLATES = {
     sendComponents: (values = {}) => [{ type: 'body', parameters: [{ type: 'text', text: String(values.name || 'equipo Operix') }] }],
   },
   plataforma_bienvenida: platformTemplate({
-    trigger: { to: 'Administrador de la inmobiliaria', when: 'Al crear la inmobiliaria (superadmin o registro propio) y con «Reenviar bienvenida». El botón lleva a crear la contraseña si la cuenta aún no entra.' },
+    trigger: { to: 'Administrador de la inmobiliaria', when: 'Al crear la inmobiliaria desde el superadmin y con «Reenviar bienvenida». El botón lleva a crear la contraseña si la cuenta aún no entra.' },
     body: 'Hola {{1}}, {{2}} ya tiene su cuenta en Operix. Entra para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.',
     fields: [NAME, AGENCY],
     button: { ...ENTER, key: 'link', sample: 'admin/login' },
