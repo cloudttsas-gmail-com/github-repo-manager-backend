@@ -106,6 +106,51 @@ export const isPlatformPhoneNumberId = async (phoneNumberId) => {
  * Templates Operix uses with its own number. Each WABA has its own: they must exist and be approved
  * in the WABA of the sender number. The notices of the projects (DEFAULT_TEMPLATES) never live here.
  */
+const appUrl = () => (process.env.FRONTEND_URL || 'http://localhost:3002').replace(/\/$/, '');
+// Meta rejects parameters with line breaks, tabs or more than four spaces in a row
+const paramText = (value, fallback) => String(value ?? '').replace(/[\r\n\t]+/g, ' ').replace(/ {2,}/g, ' ').trim() || fallback;
+
+/**
+ * One of Operix's templates to the inmobiliarias: positional body variables (`fields`, in order, each
+ * with its sample for Meta), the «Operix» footer and an optional URL button. A button with `key` has
+ * a variable suffix after the app's address (filled from that value, `sample` when missing); without
+ * it the URL is fixed (`path`).
+ */
+const platformTemplate = ({ category = 'UTILITY', trigger, body, fields, button }) => ({
+  category,
+  trigger,
+  body,
+  fields,
+  button: button ? { text: button.text, key: button.key, path: button.path } : undefined,
+  components: () => [
+    { type: 'BODY', text: body, example: { body_text: [fields.map((f) => f.sample)] } },
+    { type: 'FOOTER', text: 'Operix' },
+    ...(button ? [{
+      type: 'BUTTONS',
+      buttons: [button.key
+        ? { type: 'URL', text: button.text, url: `${appUrl()}/{{1}}`, example: [`${appUrl()}/${button.sample}`] }
+        : { type: 'URL', text: button.text, url: `${appUrl()}/${button.path}` }],
+    }] : []),
+  ],
+  params: (values = {}) => fields.map((f) => paramText(values[f.key], f.fallback ?? f.sample)),
+  sendComponents(values = {}) {
+    return [
+      { type: 'body', parameters: this.params(values).map((text) => ({ type: 'text', text })) },
+      ...(button?.key ? [{ type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: paramText(values[button.key], button.sample) }] }] : []),
+    ];
+  },
+});
+
+const NAME = { key: 'name', label: 'Nombre del administrador', sample: 'Carlos', fallback: 'equipo' };
+const AGENCY = { key: 'agency', label: 'Inmobiliaria', sample: 'Inmobiliaria Horizonte', fallback: 'tu inmobiliaria' };
+const ENTER = { text: 'Entrar a Operix' };
+
+/**
+ * Templates Operix uses with its own number. Each WABA has its own: they must exist and be approved
+ * in the WABA of the sender number. The notices of the projects (DEFAULT_TEMPLATES) never live here.
+ * The plataforma_* go to the admin of an inmobiliaria (tenantMessages.service.js); texts of
+ * planes/2026-12-10-plantillas-operix-inmobiliarias.md, to be adjusted by Mario.
+ */
 export const PLATFORM_TEMPLATES = {
   operix_prueba_plataforma: {
     category: 'UTILITY',
@@ -116,6 +161,53 @@ export const PLATFORM_TEMPLATES = {
     ],
     sendComponents: (values = {}) => [{ type: 'body', parameters: [{ type: 'text', text: String(values.name || 'equipo Operix') }] }],
   },
+  plataforma_bienvenida: platformTemplate({
+    trigger: { to: 'Administrador de la inmobiliaria', when: 'Al crear la inmobiliaria (superadmin o registro propio) y con «Reenviar bienvenida». El botón lleva a crear la contraseña si la cuenta aún no entra.' },
+    body: 'Hola {{1}}, {{2}} ya tiene su cuenta en Operix. Entra para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.',
+    fields: [NAME, AGENCY],
+    button: { ...ENTER, key: 'link', sample: 'admin/login' },
+  }),
+  plataforma_suscripcion_por_vencer: platformTemplate({
+    trigger: { to: 'Administrador de la inmobiliaria', when: 'Una vez, los días configurados antes del fin de la suscripción (7 por defecto).' },
+    body: 'Hola {{1}}, el plan {{2}} de {{3}} en Operix vence el {{4}}. Responde este mensaje para renovarlo y seguir enviando avisos a tus compradores.',
+    fields: [NAME, { key: 'plan', label: 'Plan', sample: 'Premium', fallback: 'actual' }, AGENCY, { key: 'date', label: 'Fecha', sample: '15 de diciembre de 2026' }],
+  }),
+  plataforma_suscripcion_vencida: platformTemplate({
+    trigger: { to: 'Administrador de la inmobiliaria', when: 'Una vez, el día después del fin de la suscripción.' },
+    body: 'Hola {{1}}, el plan de {{2}} en Operix venció el {{3}}. Responde este mensaje para renovarlo.',
+    fields: [NAME, AGENCY, { key: 'date', label: 'Fecha', sample: '15 de diciembre de 2026' }],
+  }),
+  plataforma_cuenta_suspendida: platformTemplate({
+    trigger: { to: 'Administrador de la inmobiliaria', when: 'Al pasar la inmobiliaria a suspendida.' },
+    body: 'Hola {{1}}, la cuenta de {{2}} en Operix está suspendida y tu equipo no puede entrar. Responde este mensaje para reactivarla.',
+    fields: [NAME, AGENCY],
+  }),
+  plataforma_cuenta_reactivada: platformTemplate({
+    trigger: { to: 'Administrador de la inmobiliaria', when: 'Al pasar la inmobiliaria de suspendida a activa.' },
+    body: 'Hola {{1}}, la cuenta de {{2}} en Operix está activa otra vez.',
+    fields: [NAME, AGENCY],
+    button: { ...ENTER, path: 'admin/login' },
+  }),
+  plataforma_seguimiento: platformTemplate({
+    trigger: { to: 'Administrador de la inmobiliaria', when: 'Manual, desde Mensajes a inmobiliarias o Conversaciones de Operix. Meta puede pasarla a MARKETING.' },
+    body: 'Hola {{1}}, te escribimos de Operix sobre {{2}}. ¿Tienes un momento?',
+    fields: [NAME, { key: 'topic', label: 'Tema', sample: 'la conexión de tu WhatsApp', manual: true, max: 200 }],
+  }),
+  plataforma_novedades: platformTemplate({
+    category: 'MARKETING',
+    trigger: { to: 'Administrador de la inmobiliaria que acepta novedades', when: 'Manual, desde Mensajes a inmobiliarias, a una o varias inmobiliarias.' },
+    body: 'Hola {{1}}, hay novedades en Operix: {{2}}. Si no quieres recibir estos mensajes, responde NO.',
+    fields: [NAME, { key: 'news', label: 'Novedad', sample: 'ya puedes enviar estados de cuenta por WhatsApp', manual: true, max: 500 }],
+    button: { text: 'Ver novedades', key: 'link', sample: 'ayuda' },
+  }),
+};
+
+/** The body of an Operix template with its values, as the admin reads it (preview). */
+export const fillTemplateBody = (templateName, values = {}) => {
+  const definition = PLATFORM_TEMPLATES[templateName];
+  if (!definition?.params) return '';
+  const params = definition.params(values);
+  return definition.body.replace(/\{\{(\d+)\}\}/g, (match, n) => params[Number(n) - 1] ?? match);
 };
 
 const REVIEW_STATES = { APPROVED: 'approved', PENDING: 'pending', IN_APPEAL: 'pending', REJECTED: 'rejected', PAUSED: 'paused', DISABLED: 'rejected' };
@@ -184,13 +276,31 @@ const maskPhone = (phone) => {
  * number: when it is missing or not approved nothing goes out, no other WABA is tried, and the
  * reason stays in PlatformMessage. Same result shape as sendWhatsApp: { success, error } and never throws.
  * `account` defaults to the sender (getServerWhatsAppAccount); the panel test passes the chosen number.
+ * `meta` (tenantId, kind, trigger, sentBy) is kept with the message. With `dedupeKey` the message is
+ * claimed first: a key already claimed answers { success: false, duplicate: true } and sends nothing;
+ * a send that never reached Meta (skipped) frees the key so a later round can try again.
  */
-export const sendPlatformTemplate = async ({ to, templateName, values = {}, components, account: given, context } = {}) => {
+export const sendPlatformTemplate = async ({ to, templateName, values = {}, components, account: given, context, meta = {}, dedupeKey } = {}) => {
   const account = given || await getServerWhatsAppAccount();
-  const record = (status, extra = {}) => PlatformMessage.create({
+  const base = {
     to: maskPhone(to), templateName, numberId: account?.numberId || undefined, phoneNumberId: account?.phoneNumberId,
-    wabaId: account?.wabaId, source: account?.source, status, context, ...extra,
-  }).catch((error) => console.error('[PLATFORM WHATSAPP] message not recorded:', error.message));
+    wabaId: account?.wabaId, source: account?.source, context, ...meta,
+  };
+  let claim = null;
+  if (dedupeKey) {
+    try {
+      claim = await PlatformMessage.create({ ...base, status: 'sending', dedupeKey });
+    } catch (error) {
+      if (error?.code === 11000) return { success: false, duplicate: true, error: 'Ese mensaje ya se envió.' };
+      throw error;
+    }
+  }
+  const record = (status, extra = {}) => {
+    const write = claim
+      ? PlatformMessage.updateOne({ _id: claim._id }, { $set: { status, ...extra }, ...(status === 'skipped' ? { $unset: { dedupeKey: 1 } } : {}) })
+      : PlatformMessage.create({ ...base, status, ...extra });
+    return write.catch((error) => console.error('[PLATFORM WHATSAPP] message not recorded:', error.message));
+  };
 
   if (!account) {
     const reason = 'Operix no tiene un número de WhatsApp: no hay número de envío ni variables del servidor.';
@@ -202,7 +312,7 @@ export const sendPlatformTemplate = async ({ to, templateName, values = {}, comp
     const named = (await whatsappService.getTemplates(account)).filter((t) => t.name === templateName);
     template = named.find((t) => t.language === LANGUAGE) || named[0];
   } catch (error) {
-    await record('failed', { reason: error.message });
+    await record('skipped', { reason: error.message });
     return { success: false, error: error.message };
   }
   if (!template || template.status !== 'APPROVED') {
@@ -216,8 +326,8 @@ export const sendPlatformTemplate = async ({ to, templateName, values = {}, comp
     const sendComponents = components || PLATFORM_TEMPLATES[templateName]?.sendComponents(values) || [];
     const data = await whatsappService.sendTemplateMessage(account, to, templateName, template.language, sendComponents);
     const waMessageId = data?.messages?.[0]?.id;
-    await record('sent', { waMessageId });
-    return { success: true, provider: 'meta', data };
+    await record('sent', { waMessageId, metaStatus: 'accepted' });
+    return { success: true, provider: 'meta', data, waMessageId };
   } catch (error) {
     await record('failed', { reason: error.message });
     return { success: false, error: error.message };

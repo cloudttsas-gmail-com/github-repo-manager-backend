@@ -250,9 +250,10 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
     try {
       const review = await reviewTemplates(await getServerWhatsAppAccount());
       const state = Object.fromEntries(review.templates.map((t) => [t.name, t.state]));
-      expect(state).toEqual({ operix_prueba_plataforma: 'approved', operix_t_pending: 'pending', operix_t_rejected: 'rejected', operix_t_missing: 'missing' });
+      expect(state).toMatchObject({ operix_prueba_plataforma: 'approved', operix_t_pending: 'pending', operix_t_rejected: 'rejected', operix_t_missing: 'missing' });
+      expect(state.plataforma_bienvenida).toBe('missing');
       expect(review.templates.find((t) => t.name === 'operix_t_rejected').reason).toBe('INVALID_FORMAT');
-      expect(review.counts).toMatchObject({ approved: 1, pending: 1, rejected: 1, missing: 1 });
+      expect(review.counts).toMatchObject({ approved: 1, pending: 1, rejected: 1, missing: Object.keys(PLATFORM_TEMPLATES).length - 3 });
     } finally {
       extra.forEach((name) => { delete PLATFORM_TEMPLATES[name]; });
     }
