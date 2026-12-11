@@ -6,6 +6,7 @@ import UserAccount from '../models/UserAccount.js';
 import Company from '../models/Company.js';
 import UserCompany from '../models/UserCompany.js';
 import { sendEmail } from '../utils/notifications.js';
+import { isPlaceholderEmail } from '../utils/portalAccount.js';
 import { sendCompanyNotice } from './whatsappTemplates.service.js';
 
 const roundMoney = (n) => Math.round(n);
@@ -179,6 +180,36 @@ export const revokeUnmetCommissionMilestones = async ({ contractId, tenantId, co
   return result;
 };
 
+/** Warning when the seller was linked but its commission could not be updated. */
+export const SELLER_COMMISSION_FAILED = 'El asesor quedó en el contrato, pero la comisión no se pudo actualizar. Revísala en Comisiones.';
+
+/** Warning when the commission keeps the previous seller because some installment was already filed. */
+export const COMMISSION_KEPT_WARNING = 'La comisión de este contrato ya tiene cuotas radicadas, aprobadas o pagadas y sigue a nombre del asesor anterior.';
+
+/**
+ * Brings a contract's commission in line with the seller just linked to it («Vincular asesor» and
+ * «Actualizar columnas»): without a commission one is created from the active plan; one with nothing
+ * filed yet follows the new seller; one with installments filed, approved or paid stays with the
+ * previous seller and the warning says so. Then the milestones already met are evaluated.
+ * @returns {Promise<string|null>} COMMISSION_KEPT_WARNING or null
+ */
+export const syncCommissionSeller = async ({ contract, sellerId, tenantId, companyId }) => {
+  let warning = null;
+  const existing = await Commission.findOne({ contractId: contract._id, tenantId, companyId });
+  if (!existing) {
+    await buildCommissionForContract({ contract, tenantId, companyId });
+  } else if (String(existing.sellerId) !== String(sellerId)
+    && existing.installments.every((i) => ['PENDING', 'AVAILABLE'].includes(i.status))) {
+    // Nothing filed yet: the commission follows the contract's new seller
+    existing.sellerId = sellerId;
+    await existing.save();
+  } else if (String(existing.sellerId) !== String(sellerId)) {
+    warning = COMMISSION_KEPT_WARNING;
+  }
+  await evaluateCommissionMilestones({ contractId: contract._id, tenantId, companyId });
+  return warning;
+};
+
 /**
  * Synchronizes commissions retroactively for all existing contracts with a seller
  * that do not have a commission generated yet or need milestone evaluation.
@@ -189,6 +220,8 @@ export const syncRetroactiveCommissions = async ({ tenantId, companyId }) => {
     tenantId,
     companyId,
     sellerId: { $exists: true, $ne: null },
+    // A terminated contract (desistimiento) gets no new commission
+    status: { $ne: 'TERMINADO' },
   });
 
   let createdCount = 0;
@@ -241,7 +274,8 @@ const notifySellerCommissionAvailable = async (commission, activated) => {
     const total = activated.reduce((s, a) => s + a.amount, 0);
     const message = `Hola ${seller.accountId.fullName}, ¡buenas noticias! Ya tienes una comisión disponible por $${total.toLocaleString('es-CO')}. Radica tu cuenta de cobro desde el sistema para gestionar su pago.`;
 
-    if (seller.accountId.email) {
+    // A profile without access has an internal placeholder email: nothing to send there
+    if (seller.accountId.email && !isPlaceholderEmail(seller.accountId.email)) {
       await sendEmail(seller.accountId.email, 'Comisión disponible - Radica tu cuenta de cobro', `<p>${message}</p>`);
     }
     await sendTeamCommissionNotice({

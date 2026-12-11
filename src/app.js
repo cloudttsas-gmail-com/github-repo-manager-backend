@@ -35,6 +35,8 @@ import platformWhatsappRoutes from './routes/platformWhatsapp.routes.js';
 import platformMessagesRoutes from './routes/platformMessages.routes.js';
 import platformPlansRoutes from './routes/platformPlans.routes.js';
 import interestRoutes from './routes/interest.routes.js';
+import legalRequirementRoutes from './routes/legalRequirement.routes.js';
+import contractClausesRoutes from './routes/contractClauses.routes.js';
 import aiAgentToolRoutes from './routes/ai.routes.js';
 import knowledgeRoutes from './routes/knowledge.routes.js';
 import escalationRoutes from './routes/escalation.routes.js';
@@ -200,6 +202,8 @@ app.use('/api/platform/whatsapp', platformWhatsappRoutes);
 app.use('/api/platform/messages', platformMessagesRoutes);
 app.use('/api/platform/plans', platformPlansRoutes);
 app.use('/api/interest', interestRoutes);
+app.use('/api/legal-requirement', legalRequirementRoutes);
+app.use('/api/contract-clauses', contractClausesRoutes);
 
 // 404 handler
 app.use((req, res) => {

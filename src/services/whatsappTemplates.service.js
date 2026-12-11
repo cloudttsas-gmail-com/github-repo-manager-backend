@@ -212,6 +212,31 @@ export const DEFAULT_TEMPLATES = {
       { type: 'BUTTONS', buttons: [urlButton('Ver el contrato', `${frontendUrl()}/admin/clients/`, 'ejemplo/contracts/ejemplo')] },
     ],
   },
+  // To a team member whose profile the inmobiliaria completed (an advisor loaded without access):
+  // the button opens the one-time link to create the password. No email in the body (marketing for Meta)
+  operix_acceso_equipo: {
+    category: 'UTILITY',
+    components: ({ agency }) => [
+      body(
+        'Hola {{1}}, ya tienes acceso a Operix para el proyecto {{2}} de {{3}}.\n\nToca el botón para crear tu contraseña. El enlace sirve una sola vez y vence en 7 días.',
+        ['Andrés Pérez', EXAMPLE.project, EXAMPLE.agency],
+      ),
+      footer(agency),
+      { type: 'BUTTONS', buttons: [urlButton('Crear mi contraseña', `${frontendUrl()}/admin/create-password/`, 'ejemplo')] },
+    ],
+  },
+  // To the team picked in Configuración › Alarma de requerimiento, never to the buyer
+  operix_alerta_requerimiento: {
+    category: 'UTILITY',
+    components: ({ agency }) => [
+      body(
+        'Hola {{1}}, el contrato de {{2}} ({{3}}) tiene {{4}} y pasa a requerimiento.\n\nRevísalo en Operix.',
+        ['Ana Ruiz', EXAMPLE.client, EXAMPLE.propertyInProject, '3 cuotas vencidas'],
+      ),
+      footer(agency),
+      { type: 'BUTTONS', buttons: [urlButton('Ver el contrato', `${frontendUrl()}/admin/clients/`, 'ejemplo/contracts/ejemplo')] },
+    ],
+  },
   operix_estado_cuenta: {
     category: 'UTILITY',
     documentHeader: true,
@@ -276,6 +301,14 @@ export const TEMPLATE_TRIGGERS = {
   operix_cambio_plazo: {
     to: 'Equipo: quien autoriza',
     when: 'Cuando alguien cambia el plazo de la cuota inicial de un contrato y elige a esta persona como quien autoriza el cambio.',
+  },
+  operix_acceso_equipo: {
+    to: 'Equipo: asesor sin acceso',
+    when: 'Cuando la inmobiliaria completa el perfil de un asesor que no tenía acceso (le agrega correo y WhatsApp) y con «Reenviar acceso» en Equipo. Lleva el enlace para crear la contraseña (vence en 7 días). El correo sale aparte.',
+  },
+  operix_alerta_requerimiento: {
+    to: 'Equipo: los roles o personas elegidos en la alarma',
+    when: 'Cuando un contrato cumple la regla de la alarma de requerimiento del proyecto (3 cuotas vencidas por defecto) y pasa a «Para requerimiento». Una sola vez por contrato hasta que se ponga al día. Nunca al comprador.',
   },
   operix_estado_cuenta: {
     to: 'Comprador',
@@ -428,6 +461,8 @@ const NOTICES = {
     bodyParams([v.name, v.recordedByName, v.recordedByRole, v.clientName, v.property, v.from, v.to, v.reason]),
     urlParam(`${v.clientId}/contracts/${v.contractId}`),
   ],
+  acceso_equipo: (v) => [bodyParams([v.name, v.project, v.agency]), urlParam(v.token)],
+  alerta_requerimiento: (v) => [bodyParams([v.name, v.clientName, v.property, v.overdue]), urlParam(v.path)],
   estado_cuenta: (v) => [
     documentParam(v.statementUrl, `${v.title || 'Estado de cuenta'}.pdf`),
     bodyParams([v.clientName, v.property, v.agency, v.date, v.paid, v.balance, v.nextDue]),

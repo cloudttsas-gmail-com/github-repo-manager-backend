@@ -1,4 +1,4 @@
-import Quota from '../models/Quota.js';
+import Quota, { SETTLED_QUOTA_STATUSES } from '../models/Quota.js';
 import { overdueCutoff, daysLate } from '../utils/businessDays.js';
 
 
@@ -41,7 +41,7 @@ export const arrearsRangeOf = (days) => {
 export const overdueByContract = async (quotaMatch, now = new Date()) => {
   const cutoff = overdueCutoff(now);
   const rows = await Quota.aggregate([
-    { $match: { ...quotaMatch, status: { $ne: 'pagado' }, dueDate: { $lt: cutoff } } },
+    { $match: { ...quotaMatch, status: { $nin: SETTLED_QUOTA_STATUSES }, dueDate: { $lt: cutoff } } },
     { $addFields: { pending: { $subtract: [{ $ifNull: ['$value', 0] }, { $ifNull: ['$amountPaid', 0] }] } } },
     { $match: { pending: { $gt: 0 } } },
     { $group: { _id: '$contract', oldestDue: { $min: '$dueDate' }, amount: { $sum: '$pending' } } },

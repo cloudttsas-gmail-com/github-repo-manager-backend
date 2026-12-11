@@ -1,6 +1,8 @@
 import express from 'express';
 import multer from 'multer';
-import { importExcel, exportExcel, downloadTemplate, downloadLotsOnlyTemplate, importLotsOnly } from '../controllers/import.controller.js';
+import {
+  importExcel, exportExcel, downloadTemplate, downloadLotsOnlyTemplate, importLotsOnly, getUpdatableColumns, updateColumnsFromFile,
+} from '../controllers/import.controller.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
@@ -30,6 +32,10 @@ const upload = multer({
 
 // Route for Excel import (requires company context)
 router.post('/excel', protect, checkPermission(PERMISSIONS.IMPORT_MANAGE), tenantMiddleware, upload.single('file'), companyMiddleware, importExcel);
+
+// «Actualizar columnas»: change chosen columns of the contracts an imported file matches (same permission as the import)
+router.get('/update-columns', protect, checkPermission(PERMISSIONS.IMPORT_MANAGE), getUpdatableColumns);
+router.post('/update-columns', protect, checkPermission(PERMISSIONS.IMPORT_MANAGE), tenantMiddleware, upload.single('file'), companyMiddleware, updateColumnsFromFile);
 
 // Route for Lot-only Excel import (requires company context)
 // It creates and updates units, so it asks for the same permissions as creating and editing one

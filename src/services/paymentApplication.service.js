@@ -1,4 +1,4 @@
-import Quota from '../models/Quota.js';
+import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
 import { overdueCutoff } from '../utils/businessDays.js';
 
 /**
@@ -27,6 +27,8 @@ export const applyPaymentToQuotas = async ({ startQuota, amount, tenantId, compa
   let remaining = amount;
 
   const credit = async (quota, observations, isStart) => {
+    // A cancelled quota (terminated contract) never takes money
+    if (quota.status === QUOTA_CANCELLED) return;
     const pending = Math.max(0, quota.value - (quota.amountPaid || 0));
     const part = Math.min(remaining, pending);
     if (part <= 0) return;
@@ -80,7 +82,8 @@ export const revertAppliedPayment = async ({ entries, tenantId, companyId }) => 
     if (!quota) continue;
 
     quota.amountPaid = Math.max(0, (quota.amountPaid || 0) - entry.amount);
-    if (quota.amountPaid < quota.value) {
+    // A cancelled quota stays cancelled: it never owes again
+    if (quota.amountPaid < quota.value && quota.status !== QUOTA_CANCELLED) {
       quota.status = quota.dueDate && quota.dueDate < overdueCutoff() ? 'mora' : 'pendiente';
     }
     if (quota.amountPaid === 0) {

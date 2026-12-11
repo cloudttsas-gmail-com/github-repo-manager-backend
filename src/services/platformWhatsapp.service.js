@@ -168,6 +168,18 @@ export const PLATFORM_TEMPLATES = {
     fields: [NAME, AGENCY],
     button: { ...ENTER, key: 'link', sample: 'admin/login' },
   }),
+  // Access of a team member whose profile an Operix account completed (an advisor loaded without
+  // access). No email in the body (Meta took the welcome with it for marketing): the email channel carries it.
+  plataforma_acceso_equipo: platformTemplate({
+    trigger: { to: 'Persona del equipo (su propio WhatsApp)', when: 'Cuando una cuenta de Operix completa el perfil de un asesor que no tenía acceso (correo y WhatsApp) y con «Reenviar acceso». El botón lleva a crear la contraseña.' },
+    body: 'Hola {{1}}, ya tienes acceso a Operix para el proyecto {{2}} de {{3}}. Toca el botón para crear tu contraseña. Si necesitas ayuda, responde este mensaje.',
+    fields: [
+      { key: 'name', label: 'Nombre de la persona', sample: 'Andrés', fallback: 'equipo' },
+      { key: 'project', label: 'Proyecto', sample: 'Marbella', fallback: 'tu proyecto' },
+      AGENCY,
+    ],
+    button: { text: 'Crear mi contraseña', key: 'link', sample: 'admin/create-password/ejemplo' },
+  }),
   plataforma_suscripcion_por_vencer: platformTemplate({
     trigger: { to: 'Administrador de la inmobiliaria', when: 'Una vez, los días configurados antes del fin de la suscripción (7 por defecto).' },
     body: 'Hola {{1}}, el plan de {{2}} en Operix vence el {{3}}. Responde este mensaje para renovarlo y seguir enviando avisos a tus compradores.',

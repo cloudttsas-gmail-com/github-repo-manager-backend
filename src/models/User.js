@@ -30,6 +30,12 @@ const userSchema = new mongoose.Schema({
     enum: ['active', 'inactive'],
     default: 'active',
   },
+  // Cédula of the team member (advisors are matched by it on import); unique within the tenant when set
+  documentNumber: {
+    type: String,
+    trim: true,
+    default: undefined,
+  },
 }, {
   timestamps: true,
 });
@@ -38,6 +44,10 @@ const userSchema = new mongoose.Schema({
 userSchema.index({ accountId: 1, tenantId: 1 }, { unique: true });
 userSchema.index({ accountId: 1 });
 userSchema.index({ tenantId: 1 });
+userSchema.index(
+  { tenantId: 1, documentNumber: 1 },
+  { unique: true, partialFilterExpression: { documentNumber: { $type: 'string' } } },
+);
 
 userSchema.methods.toJSON = function () {
   const obj = this.toObject();
