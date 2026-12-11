@@ -11,6 +11,7 @@ import User from '../models/User.js';
 import UserAccount from '../models/UserAccount.js';
 import UserCompany from '../models/UserCompany.js';
 import { importTerminatedContract, parseTermination } from '../services/contractTermination.service.js';
+import { stageLabel } from '../services/legalFollowUp.service.js';
 import { IMPORTED_ADVISOR_ROLE, noAccessEmail, normalizeDocumentNumber, randomPassword } from '../utils/teamProfile.js';
 import { getSequenceBlock } from '../models/Counter.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
@@ -1029,6 +1030,7 @@ export const exportExcel = async (req, res) => {
         contract ? `${percentageRecaudo}%` : '', // % RECAUDO
         emptyIfEmpty(client?.behavior),
         contract ? emptyIfEmpty(contract.juridicalRequirement) : '',
+        contract ? stageLabel(contract.legalFollowUp?.stage) : '', // ETAPA JURIDICA
         contract?.pazYSalvo ? (contract.pazYSalvo.issued ? 'PAZ Y SALVO' : 'No') : '', // PAZ Y SALVO
         contract?.pazYSalvo?.issued && contract.pazYSalvo.date ? formatDate(contract.pazYSalvo.date) : '', // FECHA PAZ Y SALVO
         contract ? emptyIfEmpty(contract.observations) : (lot.status !== 'disponible' ? emptyIfEmpty(lot.reservationDetails) : ''),
@@ -1053,7 +1055,7 @@ export const exportExcel = async (req, res) => {
       headers.push(`CUOTA #${j}`, 'METODO DE PAGO');
     }
     headers.push(
-      'RECAUDADO', 'POR RECAUDAR', '% RECAUDO', 'Comportamiento Cliente', 'Proceso Juridico', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'OBSERVACIONES',
+      'RECAUDADO', 'POR RECAUDAR', '% RECAUDO', 'Comportamiento Cliente', 'Proceso Juridico', 'ETAPA JURIDICA', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'OBSERVACIONES',
     );
 
     // 3. Create workbook and sheet
