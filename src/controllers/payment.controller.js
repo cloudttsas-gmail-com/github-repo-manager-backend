@@ -140,6 +140,7 @@ export const getPayments = async (req, res, next) => {
         cuotaNumber: firstQuota?.number || 0,
         receiptNumber: qObj.receiptNumber || firstQuota?.receiptNumber || null,
         amount: qObj.amount || 0,
+        lateInterestPaid: qObj.lateInterestPaid || 0,
         paymentType: qObj.paymentType || 'TOTAL',
         quotaValue: qObj.quotaValue || firstQuota?.value || null,
         banco: qObj.banco || 'N/A',
@@ -418,8 +419,10 @@ export const approvePayment = async (req, res, next) => {
       success: true,
       message: unapplied > 0
         ? `Pago aprobado. $${unapplied.toLocaleString('es-CO')} superan el saldo del contrato y quedaron sin aplicar a ninguna cuota.`
-        : 'Intento de pago aprobado y cuotas actualizadas exitosamente',
-      data: { unappliedAmount: unapplied },
+        : claimed.lateInterestPaid > 0
+          ? `Pago aprobado. $${claimed.lateInterestPaid.toLocaleString('es-CO')} cubrieron intereses de mora y el resto se aplicó a las cuotas.`
+          : 'Intento de pago aprobado y cuotas actualizadas exitosamente',
+      data: { unappliedAmount: unapplied, lateInterestPaid: claimed.lateInterestPaid || 0 },
     });
   } catch (error) {
     console.error('[LOG][APPROVE_PAYMENT] Error crítico en aprobación:', error);
@@ -699,7 +702,10 @@ export const registerManualPayment = async (req, res, next) => {
 
     res.json({
       success: true,
-      message: 'Pago registrado y aprobado exitosamente',
+      message: lateInterest > 0
+        ? `Pago registrado. $${lateInterest.toLocaleString('es-CO')} cubrieron intereses de mora y $${toQuotas.toLocaleString('es-CO')} se aplicaron a las cuotas.`
+        : 'Pago registrado y aprobado exitosamente',
+      data: { lateInterestPaid: lateInterest },
     });
   } catch (error) {
     if (!quotasChanged) await releaseRequest();
@@ -954,6 +960,7 @@ export const editPayment = async (req, res, next) => {
         newAmount,
         receiptNumber: finalReceiptNumber,
         affectedQuotas: newQuotasToRecord,
+        lateInterestPaid: lateInterest,
         commissionWarning: commissionWarning(commissions),
       }
     });

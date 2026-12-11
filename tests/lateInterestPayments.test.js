@@ -67,6 +67,8 @@ describe('Payments cover the late interest first', () => {
     const { contract, overdue } = await newContract();
     const res = await manual(overdue, 500000);
     expect(res.statusCode).toBe(200);
+    expect(res.body.message).toBe('Pago registrado. $20.000 cubrieron intereses de mora y $480.000 se aplicaron a las cuotas.');
+    expect(res.body.data.lateInterestPaid).toBe(20000);
 
     const attempt = await PaymentAttempt.findOne({ contractId: contract._id });
     expect(attempt.lateInterestPaid).toBe(20000);
@@ -77,6 +79,10 @@ describe('Payments cover the late interest first', () => {
     // The statement: $20.000 accrued, all paid, nothing owed today
     const { summary } = await loadStatement({ _id: contract._id });
     expect(summary.lateInterest).toMatchObject({ accrued: 20000, paid: 20000, total: 0 });
+
+    // The payments list carries it for the panel
+    const list = await auth(request(app).get(`/api/payments/all?companyId=${org.companyId}&limit=100`));
+    expect(list.body.data.payments.find((p) => String(p.id) === String(attempt._id)).lateInterestPaid).toBe(20000);
   });
 
   it('a payment smaller than the interest owed goes entirely to the interest', async () => {
