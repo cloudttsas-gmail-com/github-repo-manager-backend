@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import Lot from '../models/Lot.js';
 import Client from '../models/Client.js';
-import Contract, { NOT_TERMINATED } from '../models/Contract.js';
+import Contract, { NOT_TERMINATED, LEGAL_STAGES } from '../models/Contract.js';
 import Quota from '../models/Quota.js';
 import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
 import { logAudit } from '../utils/auditLogger.js';
@@ -136,6 +136,7 @@ export const getLots = async (req, res, next) => {
       showDeleted,
       expiresWithinDays,
       terminated,
+      legalStage,
     } = req.query;
     const skip = (page - 1) * limit;
 
@@ -182,6 +183,12 @@ export const getLots = async (req, res, next) => {
     const terminations = await lotsWithTerminations({ tenantId, companyId });
     if (terminated === 'true') {
       query._id = { $in: [...terminations.keys()].map((lotId) => new mongoose.Types.ObjectId(lotId)) };
+    }
+    // «Para requerimiento» and the later legal stages of the sale in force (any: every stage)
+    const legalFilter = legalStage === 'any' ? { $in: LEGAL_STAGES } : (LEGAL_STAGES.includes(legalStage) ? legalStage : null);
+    if (legalFilter) {
+      const lotIds = await Contract.distinct('lot', { tenantId, companyId, status: NOT_TERMINATED, 'legalFollowUp.stage': legalFilter });
+      query.$and = [...(query.$and || []), { _id: { $in: lotIds } }];
     }
     if (minArea || maxArea) {
       query.area = {};
@@ -268,6 +275,15 @@ export const getLots = async (req, res, next) => {
 
     // How many terminated contracts each lot has (0 for most)
     lots = lots.map((l) => ({ ...l, terminatedCount: terminations.get(String(l._id)) || 0 }));
+
+    // The legal stage of each sold lot's contract in force (null for most)
+    const soldIds = lots.filter((l) => l.status === 'vendido').map((l) => l._id);
+    if (soldIds.length) {
+      const staged = await Contract.find({ lot: { $in: soldIds }, tenantId, companyId, status: NOT_TERMINATED, 'legalFollowUp.stage': { $in: LEGAL_STAGES } })
+        .select('lot legalFollowUp.stage').lean();
+      const stageByLot = new Map(staged.map((c) => [String(c.lot), c.legalFollowUp.stage]));
+      lots = lots.map((l) => ({ ...l, legalStage: stageByLot.get(String(l._id)) || null }));
+    }
 
     res.status(200).json({
       success: true,

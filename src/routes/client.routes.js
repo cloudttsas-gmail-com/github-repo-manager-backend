@@ -18,6 +18,7 @@ import { sendClientStatement, shareClientStatementLink, getClientStatementDelive
 import { escapeRegex } from '../utils/regex.js';
 import { contractsWithoutPlan } from '../services/pending.service.js';
 import { ARREARS_RANGES, LEGACY_ARREARS_RANGES } from '../services/arrears.service.js';
+import { LEGAL_STAGES } from '../models/Contract.js';
 
 const router = express.Router();
 
@@ -172,6 +173,8 @@ const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}
         totalPaid: { $sum: '$contracts.realPaid' },
         hasMora: { $max: '$contracts.hasMora' },
         oldestMoraDue: { $min: '$contracts.oldestMoraDue' },
+        // «Alarma: para requerimiento»: the legal stages of the client's contracts in force
+        legalStages: { $addToSet: '$contracts.legalFollowUp.stage' },
         contracts: { $push: '$contracts' },
       },
     },
@@ -221,6 +224,8 @@ router.get('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIEW), a
     const moraRange = MORA_RANGES[req.query.moraRange] || LEGACY_FILTER_RANGES[req.query.moraRange];
     // Pendientes › «Contratos sin plan de pagos»: the clients who own one
     const withoutPlan = req.query.withoutPlan === 'true';
+    // «Para requerimiento» and the later legal stages (any: every stage)
+    const legalStage = req.query.legalStage === 'any' ? 'any' : (LEGAL_STAGES.includes(req.query.legalStage) ? req.query.legalStage : null);
 
     // Dynamic sort
     let sortObj = { createdAt: -1 };
@@ -232,6 +237,10 @@ router.get('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIEW), a
     if (withoutPlan) {
       const rows = await contractsWithoutPlan({ tenantId: req.user.tenantId, companyId: req.user.companyId });
       aggregatePipeline.push({ $match: { _id: { $in: [...new Set(rows.map((row) => String(row.client)))].map((id) => new mongoose.Types.ObjectId(id)) } } });
+    }
+
+    if (legalStage) {
+      aggregatePipeline.push({ $match: { legalStages: legalStage === 'any' ? { $in: LEGAL_STAGES } : legalStage } });
     }
 
     if (moraRange) {
@@ -310,6 +319,7 @@ router.get('/stats', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIE
         EVASIVO: { $sum: { $cond: [{ $eq: ['$behavior', 'EVASIVO'] }, 1, 0] } },
         INDECISO: { $sum: { $cond: [{ $eq: ['$behavior', 'INDECISO'] }, 1, 0] } },
         ...rangeCounts,
+        ...Object.fromEntries(LEGAL_STAGES.map((stage) => [`legal_${stage}`, { $sum: { $cond: [{ $in: [stage, { $ifNull: ['$legalStages', []] }] }, 1, 0] } }])),
       },
     });
     const [row = {}] = await Client.aggregate(pipeline);
@@ -321,6 +331,8 @@ router.get('/stats', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIE
         enMora: row.enMora || 0,
         behavior: { DISPUESTO: row.DISPUESTO || 0, EVASIVO: row.EVASIVO || 0, INDECISO: row.INDECISO || 0 },
         moraRanges: Object.fromEntries(Object.keys(MORA_RANGES).map((key) => [key, row[key] || 0])),
+        // Clients with a contract in each legal stage
+        legalStages: Object.fromEntries(LEGAL_STAGES.map((stage) => [stage, row[`legal_${stage}`] || 0])),
       },
     });
   } catch (error) {

@@ -10,6 +10,7 @@ import { hasPermission, PERMISSIONS } from '../config/permissions.js';
 import { overdueCutoff } from '../utils/businessDays.js';
 import { openPromises, SELLER_ROLES, sellerClientIds } from './collectionActions.service.js';
 import { unseenDeadlineChanges } from './paymentPlan.service.js';
+import { unseenLegalAlerts } from './legalFollowUp.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RESERVATION_WARNING_DAYS = 3;
@@ -170,6 +171,12 @@ export const buildPendingItems = async ({ tenantId, companyId, role, userId }, n
   if (can(PERMISSIONS.CONTRATOS_LEGAL) && userId) {
     tasks.push(unseenDeadlineChanges({ tenantId, companyId, userId })
       .then((result) => items.push({ key: 'deadline_changes_authorized', ...result })));
+  }
+
+  // «Alarma: para requerimiento»: contracts that went to requerimiento and told me, until I open the list
+  if (userId) {
+    tasks.push(unseenLegalAlerts({ tenantId, companyId, userId })
+      .then((result) => items.push({ key: 'legal_requirement_alerts', ...result })));
   }
 
   await Promise.all(tasks);

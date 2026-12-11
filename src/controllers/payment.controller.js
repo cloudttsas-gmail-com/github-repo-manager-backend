@@ -19,6 +19,7 @@ import { resolveBankChoice } from '../utils/bankAccounts.js';
 import { claimPaymentRequest } from '../utils/idempotency.js';
 import { recalculatePlanAfterInitialPayment } from '../services/paymentPlan.service.js';
 import { applyPaymentToQuotas, isAppliedToQuotas, revertAppliedPayment } from '../services/paymentApplication.service.js';
+import { evaluateContractLegalFollowUp } from '../services/legalFollowUp.service.js';
 import { parsePositiveAmount } from '../utils/math.js';
 import { escapeRegex } from '../utils/regex.js';
 import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
@@ -396,6 +397,9 @@ export const approvePayment = async (req, res, next) => {
       console.error('[LOG][APPROVE_PAYMENT] Error al enviar notificaciones consolidadas:', notificationError);
     }
 
+    // «Alarma: para requerimiento»: the contract may have got current or fallen behind
+    await evaluateContractLegalFollowUp({ contractId: claimed.contractId, tenantId, companyId });
+
     await logAudit(req, {
       action: 'APPROVE_PAYMENT',
       module: 'PAYMENTS',
@@ -490,6 +494,9 @@ export const rejectPayment = async (req, res, next) => {
     } catch (noticeError) {
       console.error('[LOG][PAYMENTS] Error queuing the rejected payment notice:', noticeError.message);
     }
+
+    // «Alarma: para requerimiento»: the contract may have got current or fallen behind
+    await evaluateContractLegalFollowUp({ contractId: claimed.contractId, tenantId, companyId });
 
     await logAudit(req, {
       action: 'REJECT_PAYMENT',
@@ -664,6 +671,9 @@ export const registerManualPayment = async (req, res, next) => {
     } catch (error) {
       console.error('[LOG][REGISTER_MANUAL_PAYMENT] Error evaluando hitos de comisión:', error);
     }
+
+    // «Alarma: para requerimiento»: the contract may have got current or fallen behind
+    await evaluateContractLegalFollowUp({ contractId: quota.contract, tenantId, companyId });
 
     await logAudit(req, {
       action: 'REGISTER_MANUAL_PAYMENT',
@@ -907,6 +917,9 @@ export const editPayment = async (req, res, next) => {
     } catch (commissionError) {
       console.error('[LOG][EDIT_PAYMENT] Error evaluando hitos de comisión:', commissionError);
     }
+
+    // «Alarma: para requerimiento»: the contract may have got current or fallen behind
+    await evaluateContractLegalFollowUp({ contractId: attempt.contractId, tenantId, companyId });
 
     await logAudit(req, {
       action: 'EDIT_PAYMENT',
