@@ -32,6 +32,7 @@ import contractRoutes from './routes/contract.routes.js';
 import collectionActionRoutes from './routes/collectionAction.routes.js';
 import campaignRoutes from './routes/campaign.routes.js';
 import platformWhatsappRoutes from './routes/platformWhatsapp.routes.js';
+import platformPlansRoutes from './routes/platformPlans.routes.js';
 import interestRoutes from './routes/interest.routes.js';
 import aiAgentToolRoutes from './routes/ai.routes.js';
 import knowledgeRoutes from './routes/knowledge.routes.js';
@@ -195,6 +196,7 @@ app.use('/api/contracts', contractRoutes);
 app.use('/api/collection-actions', collectionActionRoutes);
 app.use('/api/campaigns', campaignRoutes);
 app.use('/api/platform/whatsapp', platformWhatsappRoutes);
+app.use('/api/platform/plans', platformPlansRoutes);
 app.use('/api/interest', interestRoutes);
 
 // 404 handler
