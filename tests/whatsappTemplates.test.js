@@ -32,14 +32,11 @@ const withEnv = async (vars, fn) => {
 describe('Each company sends its notices with templates of its own WhatsApp account', () => {
   beforeAll(async () => { await connectDB(); });
 
-  it('a company uses its own account; without one there is none, unless development lists its slug', async () => {
+  it('a company uses its own account; without one there is none, even with the server variables and the old slug list', async () => {
     expect(companyWhatsAppAccount(connected)).toMatchObject({ accessToken: 'company-token', phoneNumberId: 'company-phone', own: true });
     const loose = { name: 'Sin número', slug: `sin-numero-${stamp}`, integrations: {} };
-    await withEnv({ WHATSAPP_ACCESS_TOKEN: 'server-token', WHATSAPP_PHONE_NUMBER_ID: 'server-phone', WHATSAPP_SERVER_ACCOUNT_SLUGS: '' }, async () => {
+    await withEnv({ WHATSAPP_ACCESS_TOKEN: 'server-token', WHATSAPP_PHONE_NUMBER_ID: 'server-phone', WHATSAPP_SERVER_ACCOUNT_SLUGS: `otro, ${loose.slug}`, WHATSAPP_SERVER_PROJECTS_ENABLED: 'true' }, async () => {
       expect(companyWhatsAppAccount(loose)).toBeNull();
-    });
-    await withEnv({ WHATSAPP_ACCESS_TOKEN: 'server-token', WHATSAPP_PHONE_NUMBER_ID: 'server-phone', WHATSAPP_SERVER_ACCOUNT_SLUGS: `otro, ${loose.slug}` }, async () => {
-      expect(companyWhatsAppAccount(loose)).toMatchObject({ accessToken: 'server-token', own: false });
     });
   });
 
@@ -154,7 +151,7 @@ describe('Each company sends its notices with templates of its own WhatsApp acco
       const loose = { name: 'Sin número', slug: `sin-${stamp}`, integrations: {} };
       const off = await withEnv({ ENABLE_NOTIFICATIONS: 'false' }, () => sendCompanyNotice({ company: connected, to: '3001234567', notice: 'codigo', values: { code: '123456' } }));
       expect(off).toMatchObject({ success: true, provider: 'disabled' });
-      const none = await withEnv({ ENABLE_NOTIFICATIONS: 'true', WHATSAPP_SERVER_ACCOUNT_SLUGS: '' }, () => sendCompanyNotice({ company: loose, to: '3001234567', notice: 'codigo', values: { code: '123456' } }));
+      const none = await withEnv({ ENABLE_NOTIFICATIONS: 'true' }, () => sendCompanyNotice({ company: loose, to: '3001234567', notice: 'codigo', values: { code: '123456' } }));
       expect(none.success).toBe(false);
       expect(spy).not.toHaveBeenCalled();
     } finally {
@@ -167,7 +164,7 @@ describe('Each company sends its notices with templates of its own WhatsApp acco
     const company = await Company.create({ tenantId, name: `Sin número ${stamp}`, slug: `sin-codigo-${stamp}` });
     const client = await Client.create({ tenantId, companyId: company._id, name: 'Comprador', idNumber: `W${stamp}`, phone: '3001234567' });
     try {
-      await withEnv({ ENABLE_NOTIFICATIONS: 'true', WHATSAPP_SERVER_ACCOUNT_SLUGS: '' }, async () => {
+      await withEnv({ ENABLE_NOTIFICATIONS: 'true' }, async () => {
         await expect(sendOTPCode(tenantId, company._id, client._id, 'phone', '3001234567', company.name, 'login'))
           .rejects.toMatchObject({ statusCode: 502 });
       });

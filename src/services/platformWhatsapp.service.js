@@ -1,4 +1,3 @@
-import mongoose from 'mongoose';
 import PlatformWhatsappNumber from '../models/PlatformWhatsappNumber.js';
 import PlatformSetting from '../models/PlatformSetting.js';
 import PlatformMessage from '../models/PlatformMessage.js';
@@ -11,7 +10,7 @@ import { DEFAULT_TEMPLATES, EDITABLE_STATUSES, uploadSampleDocument } from './wh
  * Operix's own WhatsApp number (Administración › Plataforma › WhatsApp de Operix).
  * Several numbers may be connected; one is the sender of Operix's templates and messages.
  * Without a sender chosen in the panel, the WHATSAPP_* variables of the server are used.
- * The projects never send with it in production: they use their own number.
+ * The projects never send with it, in any environment: each one sends only with its own number.
  */
 
 export const SETTING_KEY = 'whatsapp';
@@ -24,15 +23,6 @@ export const envWhatsAppAccount = () => {
   if (!accessToken || !phoneNumberId) return null;
   return { accessToken, phoneNumberId, wabaId, own: false, source: 'env', numberId: null };
 };
-
-/**
- * Projects that send with Operix's number are chosen in the panel only outside production:
- * WHATSAPP_SERVER_PROJECTS_ENABLED=true (api-dev). api and api-dev both run with NODE_ENV=production,
- * so NODE_ENV cannot tell them apart.
- */
-export const serverProjectsEnabled = () => process.env.NODE_ENV === 'test' || process.env.WHATSAPP_SERVER_PROJECTS_ENABLED === 'true';
-
-export const envSlugs = () => (process.env.WHATSAPP_SERVER_ACCOUNT_SLUGS || '').split(',').map((s) => s.trim()).filter(Boolean);
 
 /** The decrypted account of a connected platform number. */
 export const accountOfNumber = (number) => ({
@@ -74,13 +64,12 @@ const buildSnapshot = async () => {
   return {
     account: account || envWhatsAppAccount(),
     senderNumberId: account ? setting.senderNumberId : null,
-    serverProjectIds: setting?.serverProjectIds ? setting.serverProjectIds.map(String) : null,
     error,
     loadedAt: Date.now(),
   };
 };
 
-/** Reads the sender and the project list again (after a change, or when the cache expired). */
+/** Reads the sender again (after a change, or when the cache expired). */
 export const refreshServerWhatsApp = async () => {
   if (!loading) {
     loading = buildSnapshot()
@@ -104,29 +93,6 @@ export const getServerWhatsAppAccount = async () => {
   return snapshot.account;
 };
 
-/** The cached state for synchronous callers; refreshes it in the background when it expired. */
-const currentSnapshot = () => {
-  if (isStale() && mongoose.connection.readyState === 1) {
-    refreshServerWhatsApp().catch((error) => console.error('[PLATFORM WHATSAPP] refresh failed:', error.message));
-  }
-  return snapshot || { account: envWhatsAppAccount(), senderNumberId: null, serverProjectIds: null };
-};
-
-/**
- * The server account for a project that has no number of its own, or null. Outside production the
- * projects of the panel list send with Operix's sender number; until that list is saved, the slugs
- * of WHATSAPP_SERVER_ACCOUNT_SLUGS (as before the panel existed).
- */
-export const serverAccountForCompany = (company) => {
-  if (!company) return null;
-  const state = currentSnapshot();
-  if (!state.account) return null;
-  const listed = serverProjectsEnabled() && state.serverProjectIds
-    ? state.serverProjectIds.includes(String(company._id))
-    : Boolean(company.slug && envSlugs().includes(company.slug));
-  return listed ? state.account : null;
-};
-
 /** True for a phone_number_id of an Operix number (panel or variables): its webhook events have no project. */
 export const isPlatformPhoneNumberId = async (phoneNumberId) => {
   if (!phoneNumberId) return false;
@@ -137,9 +103,8 @@ export const isPlatformPhoneNumberId = async (phoneNumberId) => {
 // ------------------------------------------------------------------ templates
 
 /**
- * Templates Operix uses with its own number, as DEFAULT_TEMPLATES for the projects. Each WABA has
- * its own: they must exist and be approved in the WABA of the sender number. For now only the
- * test; the notices and charges to the inmobiliarias join later.
+ * Templates Operix uses with its own number. Each WABA has its own: they must exist and be approved
+ * in the WABA of the sender number. The notices of the projects (DEFAULT_TEMPLATES) never live here.
  */
 export const PLATFORM_TEMPLATES = {
   operix_prueba_plataforma: {

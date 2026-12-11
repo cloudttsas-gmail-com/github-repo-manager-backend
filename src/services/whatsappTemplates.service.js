@@ -4,7 +4,6 @@ import { whatsappService } from './whatsapp.service.js';
 import AppError from '../utils/AppError.js';
 import { agencyName, inProject } from '../utils/agency.js';
 import { recordVersion } from './templateHistory.service.js';
-import { serverAccountForCompany } from './platformWhatsapp.service.js';
 import Lot from '../models/Lot.js';
 import Quota from '../models/Quota.js';
 import Contract from '../models/Contract.js';
@@ -23,9 +22,8 @@ const LANGUAGE = 'es';
 const FOOTER_MAX = 60;
 
 /**
- * The account a company sends from: its own connection or, outside production, Operix's sender
- * number for the projects listed in the panel (or in WHATSAPP_SERVER_ACCOUNT_SLUGS until that list
- * is saved). See serverAccountForCompany.
+ * The account a company sends from: only its own connection. Without one it has none (null), in
+ * every environment: a project never sends with Operix's number.
  */
 export const companyWhatsAppAccount = (company) => {
   const integrations = company?.integrations || {};
@@ -37,8 +35,7 @@ export const companyWhatsAppAccount = (company) => {
       own: true,
     };
   }
-  const server = serverAccountForCompany(company);
-  return server ? { accessToken: server.accessToken, phoneNumberId: server.phoneNumberId, wabaId: server.wabaId, own: false } : null;
+  return null;
 };
 
 const frontendUrl = () => (process.env.FRONTEND_URL || 'http://localhost:3002').replace(/\/$/, '');

@@ -2,26 +2,23 @@ import mongoose from 'mongoose';
 import PlatformWhatsappNumber from '../models/PlatformWhatsappNumber.js';
 import PlatformSetting from '../models/PlatformSetting.js';
 import Company from '../models/Company.js';
-import Tenant from '../models/Tenant.js';
 import AuditLog from '../models/AuditLog.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { encryptSecret, hasPlatformSecretsKey } from '../utils/secretBox.js';
-import { escapeRegex } from '../utils/regex.js';
 import { connectMetaNumber, verifyManualNumber, releaseMetaNumber, fetchNumberStatus } from '../services/metaNumbers.service.js';
 import {
   SETTING_KEY, PLATFORM_TEMPLATES, accountOfNumber, envWhatsAppAccount, ensurePlatformTemplates, loadSetting,
-  maskPhone, refreshServerWhatsApp, reviewTemplates as reviewWaba, sendPlatformTemplate, serverProjectsEnabled, envSlugs,
+  maskPhone, refreshServerWhatsApp, reviewTemplates as reviewWaba, sendPlatformTemplate,
   buildWabaTemplateEdit, templateEditBlock,
 } from '../services/platformWhatsapp.service.js';
-import { DEFAULT_TEMPLATES, TEMPLATE_TRIGGERS, ensureDefaultTemplates } from '../services/whatsappTemplates.service.js';
-import { actorOf } from '../services/templateHistory.service.js';
+import { DEFAULT_TEMPLATES, TEMPLATE_TRIGGERS } from '../services/whatsappTemplates.service.js';
 import { whatsappService } from '../services/whatsapp.service.js';
 
 /**
  * Administración › Plataforma › WhatsApp de Operix (superadmin only, see platformWhatsapp.routes.js).
- * Operix's own numbers: connect, choose the sender, disconnect, release from Meta, test, projects
- * that send with the sender (outside production) and the history.
+ * Operix's own numbers: connect, choose the sender, disconnect, release from Meta, test and the
+ * history. The projects never send with these numbers.
  */
 
 const MODULE = 'PLATFORM_WHATSAPP';
@@ -33,21 +30,11 @@ const digits = (value) => String(value || '').replace(/\D/g, '');
 const validId = (id) => mongoose.isValidObjectId(id);
 
 /**
- * Outside production the demo projects send their notices (codigo, bienvenida, cuotas, recibos…) with
- * Operix's number, so its WABA needs the project templates too: they join the review and the
- * «crear las que faltan» button. In production the Operix number only has its own templates.
+ * Operix's own templates (PLATFORM_TEMPLATES): the only ones the review counts and the «crear las
+ * que faltan» button creates. The notices of the projects live in each project's WABA.
  */
-const templateNames = () => [...Object.keys(PLATFORM_TEMPLATES), ...(serverProjectsEnabled() ? Object.keys(DEFAULT_TEMPLATES) : [])];
+const templateNames = () => Object.keys(PLATFORM_TEMPLATES);
 const reviewTemplates = (account) => reviewWaba(account, templateNames());
-
-/** First project that sends with Operix's number: its inmobiliaria signs the footer of the notices. */
-const serverProject = async () => {
-  if (!serverProjectsEnabled()) return null;
-  const { serverProjectIds } = await loadSetting();
-  if (serverProjectIds?.length) return Company.findOne({ _id: { $in: serverProjectIds } });
-  const slugs = envSlugs();
-  return slugs.length ? Company.findOne({ slug: { $in: slugs } }) : null;
-};
 
 /** After every change the cached sender of the whole API is read again. */
 const changed = () => refreshServerWhatsApp().catch((error) => console.error('[PLATFORM WHATSAPP] refresh failed:', error.message));
@@ -74,15 +61,7 @@ const reviewsByWaba = async (numbers) => {
   return reviews;
 };
 
-const projectsOf = async (ids) => {
-  if (!ids?.length) return [];
-  const companies = await Company.find({ _id: { $in: ids } }).select('name slug tenantId').lean();
-  const tenants = await Tenant.find({ _id: { $in: companies.map((c) => c.tenantId) } }).select('name').lean();
-  const tenantName = new Map(tenants.map((t) => [String(t._id), t.name]));
-  return companies.map((c) => ({ _id: c._id, name: c.name, slug: c.slug, tenantName: tenantName.get(String(c.tenantId)) || '' }));
-};
-
-/** GET /: numbers (without secrets), sender, where sending comes from, projects and template reviews. */
+/** GET /: numbers (without secrets), sender, where sending comes from and template reviews. */
 export const getOverview = async (req, res, next) => {
   try {
     const setting = await loadSetting();
@@ -102,12 +81,6 @@ export const getOverview = async (req, res, next) => {
         envReview,
         templateReviews: reviews,
         platformTemplates: Object.keys(PLATFORM_TEMPLATES),
-        serverProjects: {
-          enabled: serverProjectsEnabled(),
-          saved: Array.isArray(setting.serverProjectIds),
-          envSlugs: (process.env.WHATSAPP_SERVER_ACCOUNT_SLUGS || '').split(',').map((s) => s.trim()).filter(Boolean),
-          projects: await projectsOf(setting.serverProjectIds),
-        },
         secretsKeyConfigured: hasPlatformSecretsKey(),
       },
     });
@@ -375,12 +348,8 @@ export const createWabaTemplates = async (req, res, next) => {
   try {
     const account = await wabaAccount(req.params.wabaId);
     if (!account) return next(new AppError('Ningún número de Operix está en esa cuenta de WhatsApp.', 404));
+    // Only Operix's templates: the notices of the projects are never created in an Operix WABA
     const results = await ensurePlatformTemplates(account);
-    const project = await serverProject();
-    if (project) {
-      const notices = await ensureDefaultTemplates(project, { account, actor: actorOf(req.user) }).catch((error) => [{ name: 'operix_*', result: 'error', error: error.message }]);
-      results.push(...notices);
-    }
     await audit(req, 'TEMPLATES_DEFAULTS', req.params.wabaId, { results: results.map((r) => `${r.name}:${r.result}`) });
     res.json({ success: true, data: { results, review: await reviewTemplates(account) } });
   } catch (error) { next(error); }
@@ -419,34 +388,6 @@ export const sendTest = async (req, res, next) => {
     await audit(req, 'TEST', numberId || 'env', { sentTo: maskPhone(to), templateName, phoneNumberId: account.phoneNumberId, result: result.success ? 'sent' : 'not_sent', reason: result.error });
     if (!result.success) return res.status(400).json({ success: false, message: `La prueba no salió: ${result.error}` });
     res.json({ success: true, data: { sentTo: maskPhone(to), templateName } });
-  } catch (error) { next(error); }
-};
-
-/** GET /projects?search=: projects to choose for the list (any tenant). */
-export const searchProjects = async (req, res, next) => {
-  try {
-    const search = String(req.query.search || '').trim().slice(0, 60);
-    const filter = search ? { $or: [{ name: { $regex: escapeRegex(search), $options: 'i' } }, { slug: { $regex: escapeRegex(search), $options: 'i' } }] } : {};
-    const companies = await Company.find(filter).select('_id').sort({ name: 1 }).limit(30).lean();
-    res.json({ success: true, data: await projectsOf(companies.map((c) => c._id)) });
-  } catch (error) { next(error); }
-};
-
-/** PUT /server-projects { companyIds }: projects that send with the sender number (outside production only). */
-export const setServerProjects = async (req, res, next) => {
-  try {
-    if (!serverProjectsEnabled()) {
-      return next(new AppError('En producción los proyectos envían solo con su propio número: esta lista no aplica aquí.', 403));
-    }
-    const ids = [...new Set((Array.isArray(req.body?.companyIds) ? req.body.companyIds : []).map(String))];
-    if (ids.some((id) => !validId(id))) return next(new AppError('Hay un proyecto que no es válido.', 400));
-    const found = await Company.countDocuments({ _id: { $in: ids } });
-    if (found !== ids.length) return next(new AppError('Hay un proyecto que no existe.', 400));
-    const before = await loadSetting();
-    await PlatformSetting.updateOne({ key: SETTING_KEY }, { $set: { serverProjectIds: ids } });
-    await changed();
-    await audit(req, 'SERVER_PROJECTS', null, { from: (before.serverProjectIds || []).map(String), to: ids });
-    res.json({ success: true, data: { projects: await projectsOf(ids) } });
   } catch (error) { next(error); }
 };
 

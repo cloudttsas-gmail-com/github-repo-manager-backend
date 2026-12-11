@@ -24,8 +24,8 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
   let superadmin;
   let project;
   const saved = {};
-  const ENV_KEYS = ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_WABA_ID', 'WHATSAPP_SERVER_ACCOUNT_SLUGS',
-    'PLATFORM_SECRETS_KEY', 'META_APP_ID', 'META_APP_SECRET', 'ENABLE_NOTIFICATIONS', 'WHATSAPP_SERVER_PROJECTS_ENABLED'];
+  const ENV_KEYS = ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_WABA_ID',
+    'PLATFORM_SECRETS_KEY', 'META_APP_ID', 'META_APP_SECRET', 'ENABLE_NOTIFICATIONS', 'FRONTEND_URL'];
 
   // ---- Meta mock: per-WABA templates, every call recorded, failures on demand
   let calls = [];
@@ -87,7 +87,7 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
       WHATSAPP_ACCESS_TOKEN: `env-token-${stamp}`, WHATSAPP_PHONE_NUMBER_ID: `env-phone-${stamp}`, WHATSAPP_WABA_ID: `env-waba-${stamp}`,
       PLATFORM_SECRETS_KEY: 'a'.repeat(64), META_APP_ID: 'app-test', META_APP_SECRET: 'secret-test', ENABLE_NOTIFICATIONS: 'true',
     });
-    delete process.env.WHATSAPP_SERVER_ACCOUNT_SLUGS;
+    process.env.FRONTEND_URL = 'https://app.operix.test';
     // The first request opens the database connection
     const res = await request(app).post('/api/auth/register').send({
       name: 'Super', fullName: 'Super Admin', email, password, confirmPassword: password, tenantName: `Tenant pwa ${stamp}`, companyName: `Project pwa ${stamp}`,
@@ -268,16 +268,21 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
     expect(recorded).toMatchObject({ status: 'skipped', wabaId: `waba-a-${stamp}`, to: '••••••4567' });
   });
 
-  it('creates the missing Operix templates in a WABA', async () => {
+  it('creates the missing Operix templates in a WABA: only PLATFORM_TEMPLATES, never the notices of the projects', async () => {
     templatesByWaba[`waba-a-${stamp}`] = [];
     const res = await as('superadmin', request(app).post(`/api/platform/whatsapp/wabas/waba-a-${stamp}/templates/defaults`));
     expect(res.statusCode).toBe(200);
-    expect(res.body.data.results).toEqual([{ name: 'operix_prueba_plataforma', result: 'created', status: 'PENDING' }]);
+    const names = Object.keys(PLATFORM_TEMPLATES);
+    expect(res.body.data.results).toEqual(names.map((name) => ({ name, result: 'created', status: 'PENDING' })));
+    expect(names.some((name) => name.startsWith('operix_') && name !== 'operix_prueba_plataforma')).toBe(false);
+    expect(res.body.data.review.total).toBe(names.length);
     expect(res.body.data.review.templates[0].state).toBe('pending');
+    const posted = calls.filter((c) => c.method === 'POST' && c.url.includes('/message_templates')).map((c) => JSON.parse(c.body).name);
+    expect(posted.sort()).toEqual([...names].sort());
 
     const all = await as('superadmin', request(app).get(`/api/platform/whatsapp/wabas/waba-a-${stamp}/templates/all`));
     expect(all.statusCode).toBe(200);
-    expect(all.body.data[0]).toMatchObject({ name: 'operix_prueba_plataforma', status: 'PENDING', operix: true, use: 'platform' });
+    expect(all.body.data.find((t) => t.name === 'operix_prueba_plataforma')).toMatchObject({ status: 'PENDING', operix: true, use: 'platform' });
     expect((await as('tenant_admin', request(app).get(`/api/platform/whatsapp/wabas/waba-a-${stamp}/templates/all`))).statusCode).toBe(403);
   });
 
@@ -343,52 +348,33 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
     expect(logged.details).toMatchObject({ name: 'operix_bienvenida', fromStatus: 'APPROVED', after: { footer: 'Operix' } });
   });
 
-  it('the project list sends with the sender number outside production only', async () => {
+  it('a project without its own number never sends with Operix\'s number, and the project list is gone', async () => {
+    expect(await getServerWhatsAppAccount()).toBeTruthy();
     expect(companyWhatsAppAccount(project)).toBeNull();
-    const res = await as('superadmin', request(app).put('/api/platform/whatsapp/server-projects')).send({ companyIds: [String(project._id)] });
-    expect(res.statusCode).toBe(200);
-    expect(companyWhatsAppAccount(project)).toMatchObject({ phoneNumberId: `phone-a-${stamp}`, own: false });
-
-    const env = process.env.NODE_ENV;
-    process.env.NODE_ENV = 'production';
-    try {
-      const blocked = await as('superadmin', request(app).put('/api/platform/whatsapp/server-projects')).send({ companyIds: [] });
-      expect(blocked.statusCode).toBe(403);
-      // In production the saved list is ignored: the project has no number
-      expect(companyWhatsAppAccount(project)).toBeNull();
-    } finally {
-      process.env.NODE_ENV = env;
-    }
-    await as('superadmin', request(app).put('/api/platform/whatsapp/server-projects')).send({ companyIds: [] });
+    expect((await as('superadmin', request(app).put('/api/platform/whatsapp/server-projects')).send({ companyIds: [String(project._id)] })).statusCode).toBe(404);
     expect(companyWhatsAppAccount(project)).toBeNull();
+    const overview = await as('superadmin', request(app).get('/api/platform/whatsapp'));
+    expect(overview.body.data.serverProjects).toBeUndefined();
   });
 
-  it('outside production the WABA of the sender also gets the notices of the demo projects, signed by their inmobiliaria', async () => {
-    templatesByWaba[`waba-a-${stamp}`] = [{ name: 'operix_prueba_plataforma', language: 'es', status: 'APPROVED' }];
-    await as('superadmin', request(app).put('/api/platform/whatsapp/server-projects')).send({ companyIds: [String(project._id)] });
-    try {
-      const res = await as('superadmin', request(app).post(`/api/platform/whatsapp/wabas/waba-a-${stamp}/templates/defaults`));
-      expect(res.statusCode).toBe(200);
-      const created = res.body.data.results.filter((r) => r.result === 'created').map((r) => r.name);
-      expect(created).toEqual(expect.arrayContaining(['operix_codigo', 'operix_bienvenida', 'operix_pago_recibido', 'operix_estado_cuenta', 'operix_cuota_vencida']));
-      expect(res.body.data.results.filter((r) => r.result === 'error')).toEqual([]);
-      // Every template went to the sender's WABA, with the PDF header sample where the notice carries one
-      const posted = calls.filter((c) => c.method === 'POST' && c.url.includes('/message_templates'));
-      expect(posted.every((c) => c.url.includes(`waba-a-${stamp}`))).toBe(true);
-      const receipt = JSON.parse(posted.find((c) => JSON.parse(c.body).name === 'operix_pago_recibido').body);
-      expect(receipt.components.find((c) => c.type === 'HEADER')).toMatchObject({ format: 'DOCUMENT' });
-      expect(res.body.data.review.total).toBe(res.body.data.review.templates.length);
-      expect(res.body.data.review.templates.map((t) => t.name)).toContain('operix_bienvenida');
-    } finally {
-      await as('superadmin', request(app).put('/api/platform/whatsapp/server-projects')).send({ companyIds: [] });
-    }
+  it('a template of the projects already in the WABA is listed but is not one of Operix\'s', async () => {
+    templatesByWaba[`waba-a-${stamp}`] = [
+      { name: 'operix_prueba_plataforma', language: 'es', status: 'APPROVED' },
+      { name: 'operix_bienvenida', language: 'es', status: 'APPROVED', components: [{ type: 'BODY', text: 'Hola {{1}}' }] },
+    ];
+    const res = await as('superadmin', request(app).post(`/api/platform/whatsapp/wabas/waba-a-${stamp}/templates/defaults`));
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data.results.map((r) => r.name)).not.toContain('operix_bienvenida');
+    expect(res.body.data.review.templates.map((t) => t.name)).not.toContain('operix_bienvenida');
+    const all = await as('superadmin', request(app).get(`/api/platform/whatsapp/wabas/waba-a-${stamp}/templates/all`));
+    expect(all.body.data.find((t) => t.name === 'operix_bienvenida')).toMatchObject({ operix: false, use: 'notice' });
   });
 
   it('keeps every change in the history', async () => {
     const res = await as('superadmin', request(app).get('/api/platform/whatsapp/history'));
     expect(res.statusCode).toBe(200);
     const actions = new Set(res.body.data.map((r) => r.action));
-    ['CONNECT', 'SENDER', 'DISCONNECT', 'RELEASE', 'TEMPLATES_DEFAULTS', 'TEST', 'SERVER_PROJECTS']
+    ['CONNECT', 'SENDER', 'DISCONNECT', 'RELEASE', 'TEMPLATES_DEFAULTS', 'TEST']
       .forEach((a) => expect(actions.has(`PLATFORM_WHATSAPP_${a}`)).toBe(true));
   });
 
