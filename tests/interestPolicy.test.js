@@ -67,6 +67,44 @@ describe('Interest policy (rules)', () => {
     expect(typeof Object.prototype.hasOwnProperty).toBe('function');
   });
 
+  it('each project chooses how arrears are settled: monthly rate, day basis, holidays and start', () => {
+    const check = (late, usuryEA = USURY) => validateInterestPolicy({ late }, { usuryEA });
+    expect(INTEREST_DEFAULTS.late).toMatchObject({ dayBasis: 'actual365', shiftNonBusinessDue: true, startsOn: 'dueDate', rateMonthly: null });
+
+    // Marbella: 2 % monthly, rate ÷ 30 per calendar day, from the due date even on a Sunday
+    const marbella = { enabled: true, rateMode: 'fixedMonthly', rateMonthly: 2, dayBasis: 'monthly30', shiftNonBusinessDue: false, startsOn: 'dueDate' };
+    const { policy, effective, warnings } = check(marbella);
+    expect(policy.late).toEqual(marbella);
+    expect(effective.late).toMatchObject({ ...marbella, graceDays: 0, graceMode: 'fromDueDate' });
+    expect(warnings).toHaveLength(0);
+
+    // 2 % monthly is 26.82 % E.A.: over a 26 % usury, near a 27.5 % one
+    expect(() => check({ rateMode: 'fixedMonthly', rateMonthly: 2 }, 26)).toThrow(/26,82 % E.A.*usura/);
+    expect(check({ rateMode: 'fixedMonthly', rateMonthly: 2 }, 27.5).warnings).toHaveLength(1);
+    expect(() => check({ rateMode: 'fixedMonthly' })).toThrow(/tasa mensual/);
+    expect(() => check({ rateMode: 'fixedMonthly', rateMonthly: 0 })).toThrow(/mensual/);
+    expect(() => check({ rateMode: 'fixedMonthly', rateMonthly: 2 }, null)).toThrow(/usura/);
+    // A monthly rate stored without that mode is not checked against usury
+    expect(check({ rateMonthly: 5 }).policy.late.rateMonthly).toBe(5);
+
+    expect(() => check({ dayBasis: 'days360' })).toThrow(/días/);
+    expect(() => check({ shiftNonBusinessDue: 'no' })).toThrow(/festivo/);
+    expect(check({ startsOn: '2026-12-15' }).policy.late.startsOn).toBe('2026-12-15');
+    expect(() => check({ startsOn: '2026-02-30' })).toThrow(/fecha/);
+    expect(() => check({ startsOn: 'ayer' })).toThrow(/fecha/);
+  });
+
+  it('turning arrears on counts them from that day unless a start is chosen', () => {
+    const today = '2026-12-11';
+    const on = validateInterestPolicy({ late: { enabled: true } }, { usuryEA: USURY, today });
+    expect(on.policy.late.startsOn).toBe(today);
+    const chosen = validateInterestPolicy({ late: { enabled: true, startsOn: 'dueDate' } }, { usuryEA: USURY, today });
+    expect(chosen.policy.late.startsOn).toBe('dueDate');
+    // Already on (by the agency): the project does not get a new start
+    const inherited = validateInterestPolicy({ late: { graceDays: 5 } }, { base: { late: { enabled: true, startsOn: '2026-11-01' } }, usuryEA: USURY, today });
+    expect(inherited.policy.late.startsOn).toBeUndefined();
+  });
+
   it('a 10 % charge on each quota is about 19.5 % E.A.', () => {
     const ea = flatOnQuotaEA(10);
     expect(ea).toBeGreaterThan(19.3);
