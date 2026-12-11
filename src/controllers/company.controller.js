@@ -33,8 +33,6 @@ export const getCompanies = async (req, res, next) => {
         _id: t._id,
         name: t.name,
         status: t.status === 'suspended' ? 'inactive' : 'active',
-        // use plan as a secondary info
-        rfc: `Plan: ${t.plan}`,
         propertyType: 'lotes', // default for superadmin view
       }));
 
