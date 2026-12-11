@@ -21,6 +21,7 @@ const quotaLabel = (quota) => {
  * @param {string} config.cuentaCartera - Default '13050502'
  * @param {string} config.centroCostos - Default '001'
  * @param {string} config.defaultCuentaBanco - Default '11200501'
+ * @param {string} config.cuentaIntereses - Income account of the late interest a payment covered. Default '42100501'
  * @param {Array} config.companyBankAccounts - Company's bank accounts configuration
  * @returns {Buffer} Excel workbook buffer
  */
@@ -30,6 +31,7 @@ export const generateSiigoExcel = (paymentAttempts, config = {}) => {
     cuentaCartera = '13050502',
     centroCostos = '001',
     defaultCuentaBanco = '11200501',
+    cuentaIntereses = '42100501',
     companyBankAccounts = []
   } = config;
 
@@ -114,8 +116,25 @@ export const generateSiigoExcel = (paymentAttempts, config = {}) => {
     // If the payment attempt contains multiple quota payments, split them
     // A cascade entry of 0 only points to the quota the payment was made for; older payments
     // stored entries without an amount, which stand for the whole payment
+    // The late interest the payment covered goes apart, to the interest income account
+    const lateInterest = Number(attempt.lateInterestPaid) || 0;
+    const toQuotas = attempt.amount - lateInterest;
     const withMoney = (attempt.quotas || []).filter((q) => q.amount !== 0);
-    const entries = withMoney.length > 0 ? withMoney : (attempt.quotas || []).slice(0, 1).map((q) => ({ quotaId: q.quotaId, amount: attempt.amount }));
+    const entries = withMoney.length > 0 || toQuotas <= 0
+      ? withMoney
+      : (attempt.quotas || []).slice(0, 1).map((q) => ({ quotaId: q.quotaId, amount: toQuotas }));
+
+    const interestRows = [];
+    if (lateInterest > 0) {
+      const description = `INTERESES DE MORA ${propLabel} ${lot.lotNumber || ''}`.trim();
+      const observaciones = `${description} ${company.name || ''}`.trim().substring(0, 100);
+      const row = (account, debit, credit) => [
+        comprobanteTipo, consecutivoIndex, fechaElaboracion, '', '', account, identificacionTercero,
+        '', '', '', '', '', '', '', '', fechaElaboracion, '', '', '', description, centroCostos,
+        debit, credit, observaciones, '', '', '',
+      ];
+      interestRows.push(row(cuentaIntereses, '', lateInterest), row(cuentaBanco, lateInterest, ''));
+    }
 
     if (entries.length > 0) {
       entries.forEach((qItem) => {
@@ -190,7 +209,7 @@ export const generateSiigoExcel = (paymentAttempts, config = {}) => {
           ''  // Mes de cierre
         ]);
       });
-    } else {
+    } else if (lateInterest === 0) {
       // Fallback if no quotas subdocument
       const description = `CUOTA ${propLabel} ${lot.lotNumber || ''}`.trim();
       const observaciones = `CUOTA ${propLabel} ${lot.lotNumber || ''} ${company.name || ''}`.trim().substring(0, 100);
@@ -257,6 +276,7 @@ export const generateSiigoExcel = (paymentAttempts, config = {}) => {
         ''  // Mes de cierre
       ]);
     }
+    rows.push(...interestRows);
   });
 
   const worksheet = XLSX.utils.aoa_to_sheet(rows);

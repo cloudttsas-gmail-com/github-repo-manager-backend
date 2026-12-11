@@ -295,7 +295,10 @@ export const generateStatementStream = async (data, res) => {
       { key: 'days', title: 'Días de mora', w: 90, align: 'right' },
       { key: 'interest', title: 'Intereses', w: CONTENT - 420, align: 'right' },
     ];
-    const noteH = doc.font('Helvetica').fontSize(7.5).heightOfString(late.note || '', { width: CONTENT });
+    // What the payments already covered is taken off the total
+    const paidLine = late.paid > 0 ? `Intereses causados: ${money(late.accrued)}. Ya pagados: ${money(late.paid)}. ` : '';
+    const lateNote = `${paidLine}${late.note || ''}`;
+    const noteH = doc.font('Helvetica').fontSize(7.5).heightOfString(lateNote, { width: CONTENT });
     const needed = 22 + 20 + (late.rows.length + 1) * rowH + noteH + 12;
     y += 22;
     if (y + Math.min(needed, 22 + 20 + 3 * rowH) > FOOTER_Y - 12) { doc.addPage(); y = PAGE.margin; }
@@ -323,7 +326,7 @@ export const generateStatementStream = async (data, res) => {
     });
     if (y + noteH + 10 > FOOTER_Y - 12) { doc.addPage(); y = PAGE.margin; }
     font('Helvetica', 7.5, C.muted);
-    doc.text(late.note || '', L, y + 8, { width: CONTENT, lineBreak: true });
+    doc.text(lateNote, L, y + 8, { width: CONTENT, lineBreak: true });
     y = doc.y;
   }
 

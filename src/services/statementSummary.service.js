@@ -195,12 +195,14 @@ export const buildStatementSummary = (contract, quotas, { now = new Date(), apiU
 
 /**
  * Adds `lateInterest` to a summary: the arrears interest «a hoy» as the project settles it, apart
- * from the capital balance (planes/2026-12-11-liquidacion-intereses-por-proyecto.md). Never fails the
- * statement: when it cannot be computed it is left out (null).
+ * from the capital balance (planes/2026-12-11-liquidacion-intereses-por-proyecto.md): `total` is what
+ * is owed today, once the interest the payments already covered is taken off (`accrued` − `paid`).
+ * The quotas are read again from the database, paid ones included. Never fails the statement: when it
+ * cannot be computed it is left out (null).
  */
-export const withLateInterest = async (summary, contract, quotas, { now = new Date() } = {}) => {
+export const withLateInterest = async (summary, contract, _quotas, { now = new Date() } = {}) => {
   try {
-    const late = await contractLateInterest(contract, { now, quotas });
+    const late = await contractLateInterest(contract, { now });
     summary.lateInterest = { ...late, rows: late.rows.map((row) => ({ ...row, quotaId: String(row.quotaId), label: quotaLabel(row) })) };
   } catch (error) {
     console.error('[LATE_INTEREST] Could not compute the late interest of contract', String(contract._id), error.message);

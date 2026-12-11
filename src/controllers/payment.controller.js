@@ -19,6 +19,7 @@ import { resolveBankChoice } from '../utils/bankAccounts.js';
 import { claimPaymentRequest } from '../utils/idempotency.js';
 import { recalculatePlanAfterInitialPayment } from '../services/paymentPlan.service.js';
 import { applyPaymentToQuotas, isAppliedToQuotas, revertAppliedPayment } from '../services/paymentApplication.service.js';
+import { splitLateInterest } from '../services/latePayment.service.js';
 import { parsePositiveAmount } from '../utils/math.js';
 import { escapeRegex } from '../utils/regex.js';
 import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
@@ -328,14 +329,28 @@ export const approvePayment = async (req, res, next) => {
           { $set: { receiptNumber: claimed.receiptNumber } },
         );
       } else {
+        // The late interest owed on the payment date is paid first; the quotas get the rest
+        const reported = attempt.quotas.reduce((sum, entry) => sum + entry.amount, 0);
+        const { lateInterest } = await splitLateInterest({
+          contractId: attempt.contractId, tenantId, companyId, amount: reported, date: claimed.fechaPago || new Date(), excludeAttemptId: attempt._id,
+        });
+        claimed.lateInterestPaid = lateInterest;
+        let interestLeft = lateInterest;
         for (const entry of attempt.quotas) {
           const startQuota = await Quota.findOne({ _id: entry.quotaId, tenantId, companyId, contract: attempt.contractId });
           if (!startQuota) {
             throw new AppError('Una de las cuotas de este pago ya no existe. Recházalo y registra el pago de nuevo.', 400);
           }
+          const toInterest = Math.min(interestLeft, entry.amount);
+          interestLeft -= toInterest;
+          if (entry.amount - toInterest <= 0) {
+            // All of it went to interest: the payment still points to the quota it was made for
+            applied.push({ quotaId: startQuota._id, amount: 0 });
+            continue;
+          }
           const result = await applyPaymentToQuotas({
             startQuota,
-            amount: entry.amount,
+            amount: entry.amount - toInterest,
             tenantId,
             companyId,
             applied,
@@ -366,7 +381,7 @@ export const approvePayment = async (req, res, next) => {
       await PaymentAttempt.collection.updateOne(
         { _id: attempt._id },
         {
-          $set: { status: 'PENDIENTE', quotas: original.quotas },
+          $set: { status: 'PENDIENTE', quotas: original.quotas, lateInterestPaid: 0 },
           $unset: { approvedBy: 1, approvedAt: 1, approvalNotes: 1 },
         },
       );
@@ -396,7 +411,7 @@ export const approvePayment = async (req, res, next) => {
       action: 'APPROVE_PAYMENT',
       module: 'PAYMENTS',
       targetId: claimed._id,
-      details: { amount: claimed.amount, quotasCount: applied.length, unappliedAmount: unapplied },
+      details: { amount: claimed.amount, quotasCount: applied.length, unappliedAmount: unapplied, lateInterestPaid: claimed.lateInterestPaid || 0 },
     });
 
     res.json({
@@ -564,8 +579,14 @@ export const registerManualPayment = async (req, res, next) => {
     if (owed <= 0) {
       return next(new AppError('Este contrato no tiene saldo pendiente', 400));
     }
-    if (paidAmount > owed) {
-      return next(new AppError(`El pago supera lo pendiente del contrato ($${owed.toLocaleString('es-CO')}). Registra como máximo ese valor.`, 400));
+    // The late interest owed on the payment date is paid first; the quotas get the rest
+    const finalPaymentDate = parseBusinessDate(paymentDate || fechaPago);
+    const { lateInterest, rest: toQuotas, owed: lateOwed } = await splitLateInterest({
+      contractId: quota.contract, tenantId, companyId, amount: paidAmount, date: finalPaymentDate,
+    });
+    if (paidAmount > owed + lateOwed) {
+      const withInterest = lateOwed > 0 ? `, con $${lateOwed.toLocaleString('es-CO')} de intereses de mora` : '';
+      return next(new AppError(`El pago supera lo pendiente del contrato ($${(owed + lateOwed).toLocaleString('es-CO')}${withInterest}). Registra como máximo ese valor.`, 400));
     }
     const fallbackBank = isCash ? 'Efectivo' : 'Cruce de cuentas';
     const bankChoice = await resolveBankChoice(companyId, { bankAccountId, bank: bank || fallbackBank });
@@ -587,7 +608,6 @@ export const registerManualPayment = async (req, res, next) => {
       console.log('[LOG][REGISTER_MANUAL_PAYMENT] Archivo subido exitosamente:', captureUrl);
     }
 
-    const finalPaymentDate = parseBusinessDate(paymentDate || fechaPago);
     console.log('[LOG][REGISTER_MANUAL_PAYMENT] Fecha determinada para registro de pago:', finalPaymentDate);
     // From here on quotas change: a failure must not free the operation id for a retry
     quotasChanged = true;
@@ -597,20 +617,23 @@ export const registerManualPayment = async (req, res, next) => {
 
     // Admin payments are auto-approved. If there is a payment excess, it cascades sequentially.
     const quotaPendingValue = quota.value - (quota.amountPaid || 0);
-    const { applied: quotasToRecord, notifyQuotaIds: paidQuotasAccumulator, unapplied } = await applyPaymentToQuotas({
-      startQuota: quota,
-      amount: paidAmount,
-      tenantId,
-      companyId,
-      payment: {
-        bank: bankChoice.banco,
-        method: paymentMethod,
-        observations,
-        date: finalPaymentDate,
-        capture: captureUrl,
-        receiptNumber: manualReceiptNumber,
-      },
-    });
+    const { applied: quotasToRecord, notifyQuotaIds: paidQuotasAccumulator, unapplied } = toQuotas > 0
+      ? await applyPaymentToQuotas({
+        startQuota: quota,
+        amount: toQuotas,
+        tenantId,
+        companyId,
+        payment: {
+          bank: bankChoice.banco,
+          method: paymentMethod,
+          observations,
+          date: finalPaymentDate,
+          capture: captureUrl,
+          receiptNumber: manualReceiptNumber,
+        },
+      })
+      // All of it went to interest: the payment still points to the quota it was made for
+      : { applied: [{ quotaId: quota._id, amount: 0 }], notifyQuotaIds: [quota._id], unapplied: 0 };
 
     // Immediately create the PaymentAttempt as approved
     let manualAttempt = null;
@@ -634,6 +657,7 @@ export const registerManualPayment = async (req, res, next) => {
         receiptNumber: manualReceiptNumber,
         appliedToQuotas: true,
         unappliedAmount: unapplied,
+        lateInterestPaid: lateInterest,
         status: 'APROBADO',
         approvedBy: req.user.userId,
         approvedAt: new Date()
@@ -750,7 +774,8 @@ export const exportSiigoExcel = async (req, res, next) => {
       comprobanteTipo = '14', 
       cuentaCartera = '13050502', 
       centroCostos = '001', 
-      defaultCuentaBanco = '11200501' 
+      defaultCuentaBanco = '11200501',
+      cuentaIntereses,
     } = req.query;
 
     const query = {
@@ -795,6 +820,7 @@ export const exportSiigoExcel = async (req, res, next) => {
       cuentaCartera,
       centroCostos,
       defaultCuentaBanco,
+      ...(cuentaIntereses ? { cuentaIntereses } : {}),
       companyBankAccounts: company ? company.bankAccounts : []
     });
 
@@ -855,21 +881,26 @@ export const editPayment = async (req, res, next) => {
     const finalObservations = observations !== undefined ? observations : attempt.observations;
     const finalReceiptNumber = attempt.receiptNumber || (await getNextSequence(companyId, tenantId, 'RECEIPT'));
 
-    // 3. Re-apply the newAmount in cascade starting from primaryQuota
-    const { applied: newQuotasToRecord, unapplied } = await applyPaymentToQuotas({
-      startQuota: primaryQuota,
-      amount: newAmount,
-      tenantId,
-      companyId,
-      payment: {
-        bank: finalBank,
-        method: finalMethod,
-        observations: finalObservations,
-        date: finalDate,
-        capture: attempt.comprobante,
-        receiptNumber: finalReceiptNumber,
-      },
+    // 3. The late interest owed on the payment date is paid first; the rest goes in cascade from primaryQuota
+    const { lateInterest, rest: toQuotas } = await splitLateInterest({
+      contractId: attempt.contractId, tenantId, companyId, amount: newAmount, date: finalDate, excludeAttemptId: attempt._id,
     });
+    const { applied: newQuotasToRecord, unapplied } = toQuotas > 0
+      ? await applyPaymentToQuotas({
+        startQuota: primaryQuota,
+        amount: toQuotas,
+        tenantId,
+        companyId,
+        payment: {
+          bank: finalBank,
+          method: finalMethod,
+          observations: finalObservations,
+          date: finalDate,
+          capture: attempt.comprobante,
+          receiptNumber: finalReceiptNumber,
+        },
+      })
+      : { applied: [{ quotaId: primaryQuota._id, amount: 0 }], unapplied: 0 };
 
     // 4. Update the PaymentAttempt document
     attempt.amount = newAmount;
@@ -882,6 +913,7 @@ export const editPayment = async (req, res, next) => {
     attempt.quotas = newQuotasToRecord;
     attempt.appliedToQuotas = true;
     attempt.unappliedAmount = unapplied;
+    attempt.lateInterestPaid = lateInterest;
     attempt.receiptNumber = finalReceiptNumber;
     attempt.editedBy = userId;
     attempt.editedAt = new Date();

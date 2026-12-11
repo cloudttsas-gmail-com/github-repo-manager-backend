@@ -101,6 +101,11 @@ const paymentAttemptSchema = new mongoose.Schema({
     type: Number,
     default: 0,
   },
+  // Part of the amount that paid the late interest owed on the payment date; `quotas` carry the rest
+  lateInterestPaid: {
+    type: Number,
+    default: 0,
+  },
   rejectedReason: {
     type: String,
   },

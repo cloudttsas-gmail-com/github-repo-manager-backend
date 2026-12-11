@@ -134,6 +134,7 @@ export const getReceiptPDF = async (req, res, next) => {
           receiptNumber: attempt.receiptNumber,
           quotaNumber: quotaNumbers,
           amount: attempt.amount,
+          lateInterestPaid: attempt.lateInterestPaid || 0,
           date: attempt.fechaPago || attempt.createdAt,
           clientName: firstQuota.contract.client.name,
           clientId: firstQuota.contract.client.idNumber,
