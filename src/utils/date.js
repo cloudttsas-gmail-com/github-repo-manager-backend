@@ -1,28 +1,51 @@
+const DAY_MS = 86400 * 1000;
+// Spreadsheet dates are calendar days, stored at noon in Bogotá (17:00 UTC) so the day never shifts
+const calendarDay = (year, monthIndex, day) => new Date(Date.UTC(year, monthIndex, day, 17));
+
 /**
- * Helper to parse dates from Excel serial numbers or standard date strings/objects.
+ * A date from a spreadsheet cell: a date cell, an Excel serial or a text. Every form is taken as its
+ * calendar day and stored the same way (noon in Bogotá), so a date cell, «10/01/2025» and the serial
+ * 45667 give the same instant.
  * @param {any} val - Value to parse
  * @returns {Date|null}
  */
 export const parseExcelDate = (val) => {
-  if (!val) return null;
-  if (val instanceof Date) return val;
+  if (val === null || val === undefined || val === '') return null;
 
-  if (typeof val === 'number') {
-    // Excel date serial number (days since 1900-01-01)
-    return new Date(Math.round((val - 25569) * 86400 * 1000));
+  if (val instanceof Date) {
+    if (isNaN(val.getTime())) return null;
+    // SheetJS (cellDates) gives the day at midnight UTC, or a few seconds or hours off depending on the
+    // clock that read the file (23:59:59.999 the day before, 05:00:16 in Bogotá): the nearest UTC day
+    const day = new Date(Math.round(val.getTime() / DAY_MS) * DAY_MS);
+    return calendarDay(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate());
   }
 
-  // Text dates are day first, as the export writes them (formatDateSmall): «10-04-26» is 10 April 2026.
-  // Stored at noon in Bogotá so the day never shifts
-  const dayFirst = String(val).trim().match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val) || val <= 0) return null;
+    // Excel serial: days since 1899-12-30; a fraction is the time of day
+    const day = new Date(Math.floor(val + 1e-9 - 25569) * DAY_MS);
+    return calendarDay(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate());
+  }
+
+  const text = String(val).trim();
+  // Text dates are day first, as the export writes them (formatDateSmall): «10-04-26» is 10 April 2026
+  const dayFirst = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
   if (dayFirst) {
     const [, day, month, rawYear] = dayFirst.map(Number);
     const year = rawYear < 100 ? 2000 + rawYear : rawYear;
-    const d = new Date(Date.UTC(year, month - 1, day, 17));
+    const d = calendarDay(year, month - 1, day);
     return d.getUTCDate() === day && d.getUTCMonth() === month - 1 ? d : null;
   }
 
-  const d = new Date(val);
+  // ISO day («2025-01-10», optionally with a time): its calendar day
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ].*)?$/);
+  if (iso) {
+    const [, year, month, day] = iso.map(Number);
+    const d = calendarDay(year, month - 1, day);
+    return d.getUTCDate() === day && d.getUTCMonth() === month - 1 ? d : null;
+  }
+
+  const d = new Date(text);
   return isNaN(d.getTime()) ? null : d;
 };
 
