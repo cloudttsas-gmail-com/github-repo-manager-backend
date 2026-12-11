@@ -8,7 +8,7 @@ import { notifyStatusChange, sendWelcome, whatsappNumber } from '../services/ten
 /**
  * Superadmin can create a brand new Tenant (Enterprise) along with its first Tenant Administrator.
  * The admin's WhatsApp (adminPhone) is required and kept on the account: Operix's welcome
- * (plataforma_bienvenida_acceso, by WhatsApp and email) goes there with a one-time link to create the password. When the welcome
+ * (plataforma_bienvenida, by WhatsApp and email) goes there with a one-time link to create the password. When the welcome
  * cannot go out the tenant is still created and `welcome.reason` says why («Reenviar bienvenida»).
  * marketingOptIn: the inmobiliaria accepts Operix's news.
  */

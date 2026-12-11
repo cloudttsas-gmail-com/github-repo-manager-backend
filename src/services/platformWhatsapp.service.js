@@ -161,12 +161,11 @@ export const PLATFORM_TEMPLATES = {
     ],
     sendComponents: (values = {}) => [{ type: 'body', parameters: [{ type: 'text', text: String(values.name || 'equipo Operix') }] }],
   },
-  // Replaces plataforma_bienvenida (Meta does not let an approved template gain a variable while in
-  // review): that one stays in the WABA, unused. Only sent to the admin's own WhatsApp: it shows the login email.
-  plataforma_bienvenida_acceso: platformTemplate({
-    trigger: { to: 'Administrador de la inmobiliaria (su propio WhatsApp)', when: 'Al crear la inmobiliaria desde el superadmin y con «Reenviar bienvenida». Lleva el correo para entrar; el botón lleva a crear la contraseña si la cuenta aún no entra.' },
-    body: 'Hola {{1}}, se creó la cuenta de {{2}} en Operix. Tu usuario para entrar es {{3}}. Con el botón creas tu contraseña o entras a tu cuenta.',
-    fields: [NAME, AGENCY, { key: 'email', label: 'Correo para entrar', sample: 'carlos@inmobiliariahorizonte.com' }],
+  // Meta rejected a version with the login email as marketing (Dec 2026): the email channel carries it.
+  plataforma_bienvenida: platformTemplate({
+    trigger: { to: 'Administrador de la inmobiliaria (su propio WhatsApp)', when: 'Al crear la inmobiliaria desde el superadmin y con «Reenviar bienvenida». El correo para entrar va por el canal de correo; el botón lleva a crear la contraseña si la cuenta aún no entra.' },
+    body: 'Hola {{1}}, {{2}} ya tiene su cuenta en Operix. Entra para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.',
+    fields: [NAME, AGENCY],
     button: { ...ENTER, key: 'link', sample: 'admin/login' },
   }),
   plataforma_suscripcion_por_vencer: platformTemplate({

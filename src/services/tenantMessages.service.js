@@ -24,7 +24,7 @@ export { fillTemplateBody };
 
 /** Template of each message. */
 export const TENANT_TEMPLATES = {
-  welcome: 'plataforma_bienvenida_acceso',
+  welcome: 'plataforma_bienvenida',
   expiring: 'plataforma_suscripcion_por_vencer',
   expired: 'plataforma_suscripcion_vencida',
   suspended: 'plataforma_cuenta_suspendida',
@@ -258,7 +258,7 @@ export const sendTenantMessage = async ({ tenant, kind, values = {}, trigger = '
 };
 
 /**
- * plataforma_bienvenida_acceso, by WhatsApp and email: the login email and a button. With
+ * plataforma_bienvenida, by WhatsApp and email: the login email and a button. With
  * passwordLink the button opens a one-time link to create the password (an account Operix created);
  * otherwise the login. Only to the admin's own WhatsApp and email (channelBlock): it shows the login
  * email. `manual` (Reenviar bienvenida) ignores the automatic switch.

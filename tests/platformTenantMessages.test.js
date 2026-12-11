@@ -119,7 +119,7 @@ describe('Operix messages to the inmobiliarias', () => {
 
   it('defines Operix\'s own templates for the inmobiliarias, following Meta\'s rules', () => {
     expect(Object.keys(PLATFORM_TEMPLATES)).toEqual([
-      'operix_prueba_plataforma', 'plataforma_bienvenida_acceso', 'plataforma_suscripcion_por_vencer', 'plataforma_suscripcion_vencida',
+      'operix_prueba_plataforma', 'plataforma_bienvenida', 'plataforma_suscripcion_por_vencer', 'plataforma_suscripcion_vencida',
       'plataforma_cuenta_suspendida', 'plataforma_cuenta_reactivada', 'plataforma_seguimiento', 'plataforma_novedades',
     ]);
     expect(PLATFORM_TEMPLATES.plataforma_novedades.category).toBe('MARKETING');
@@ -134,15 +134,14 @@ describe('Operix messages to the inmobiliarias', () => {
       expect(components.find((c) => c.type === 'FOOTER').text).toBe('Operix');
     }
     const button = (name) => PLATFORM_TEMPLATES[name].components().find((c) => c.type === 'BUTTONS')?.buttons[0];
-    expect(button('plataforma_bienvenida_acceso')).toMatchObject({ type: 'URL', text: 'Entrar a Operix', url: 'https://app.operix.test/{{1}}' });
+    expect(button('plataforma_bienvenida')).toMatchObject({ type: 'URL', text: 'Entrar a Operix', url: 'https://app.operix.test/{{1}}' });
     expect(button('plataforma_cuenta_reactivada')).toMatchObject({ type: 'URL', text: 'Entrar a Operix', url: 'https://app.operix.test/admin/login' });
     expect(button('plataforma_novedades')).toMatchObject({ type: 'URL', text: 'Ver novedades', url: 'https://app.operix.test/{{1}}' });
     expect(button('plataforma_seguimiento')).toBeUndefined();
-    expect(PLATFORM_TEMPLATES.plataforma_bienvenida).toBeUndefined();
-    expect(TENANT_TEMPLATES.welcome).toBe('plataforma_bienvenida_acceso');
-    expect(PLATFORM_TEMPLATES.plataforma_bienvenida_acceso.category).toBe('UTILITY');
-    expect(fillTemplateBody('plataforma_bienvenida_acceso', { name: 'Laura', agency: 'Lotes del Sur', email: 'laura@lotes.test' }))
-      .toBe('Hola Laura, se creó la cuenta de Lotes del Sur en Operix. Tu usuario para entrar es laura@lotes.test. Con el botón creas tu contraseña o entras a tu cuenta.');
+    expect(TENANT_TEMPLATES.welcome).toBe('plataforma_bienvenida');
+    expect(PLATFORM_TEMPLATES.plataforma_bienvenida.category).toBe('UTILITY');
+    expect(fillTemplateBody('plataforma_bienvenida', { name: 'Laura', agency: 'Lotes del Sur' }))
+      .toBe('Hola Laura, Lotes del Sur ya tiene su cuenta en Operix. Entra para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.');
     expect(fillTemplateBody('plataforma_suscripcion_por_vencer', { name: 'Laura', agency: 'Lotes del Sur', date: '15 de diciembre de 2026' }))
       .toBe('Hola Laura, el plan de Lotes del Sur en Operix vence el 15 de diciembre de 2026. Responde este mensaje para renovarlo y seguir enviando avisos a tus compradores.');
     expect(PLATFORM_TEMPLATES.plataforma_suscripcion_por_vencer.fields.map((f) => f.key)).toEqual(['name', 'agency', 'date']);
@@ -212,13 +211,13 @@ describe('Operix messages to the inmobiliarias', () => {
     const [message] = sent();
     expect(calls.find((c) => c.url.includes('/messages')).url).toContain(`/env-phone-${stamp}/messages`);
     expect(message.to).toBe('573001234567');
-    expect(message.template.name).toBe('plataforma_bienvenida_acceso');
-    expect(bodyParams(message)).toEqual(['Carlos', res.body.data.tenant.name, res.body.data.admin.email]);
+    expect(message.template.name).toBe('plataforma_bienvenida');
+    expect(bodyParams(message)).toEqual(['Carlos', res.body.data.tenant.name]);
     const link = buttonParam(message);
     expect(link).toMatch(/^admin\/create-password\/[A-Za-z0-9_-]{30,}$/);
     const token = link.split('/').pop();
 
-    const recorded = await PlatformMessage.findOne({ tenantId: res.body.data.tenant._id, templateName: 'plataforma_bienvenida_acceso', channel: 'whatsapp' }).lean();
+    const recorded = await PlatformMessage.findOne({ tenantId: res.body.data.tenant._id, templateName: 'plataforma_bienvenida', channel: 'whatsapp' }).lean();
     expect(recorded).toMatchObject({ status: 'sent', trigger: 'automatic', kind: 'welcome', to: '••••••••4567' });
 
     // The same welcome by email, to the admin's own address, with the login email and the same link
@@ -243,12 +242,12 @@ describe('Operix messages to the inmobiliarias', () => {
   });
 
   it('when the welcome cannot go out the inmobiliaria is still created, says why and can be sent again', async () => {
-    templates = templates.filter((t) => t.name !== 'plataforma_bienvenida_acceso');
+    templates = templates.filter((t) => t.name !== 'plataforma_bienvenida');
     emailResult = { success: false, error: 'Resend is down' };
     const res = await createTenant();
     expect(res.statusCode).toBe(201);
     expect(res.body.data.welcome.sent).toBe(false);
-    expect(res.body.data.welcome.channels.whatsapp.reason).toMatch(/plataforma_bienvenida_acceso no existe/);
+    expect(res.body.data.welcome.channels.whatsapp.reason).toMatch(/plataforma_bienvenida no existe/);
     expect(res.body.data.welcome.channels.email.reason).toMatch(/Resend is down/);
     expect(sent()).toHaveLength(0);
     emailResult = { success: true, provider: 'resend' };
@@ -541,7 +540,7 @@ describe('Operix messages to the inmobiliarias', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.data.setting).toMatchObject({ expiringDaysBefore: 7, automatic: { welcome: true } });
     const states = Object.fromEntries(res.body.data.review.templates.map((t) => [t.name, t.state]));
-    expect(states).toMatchObject({ plataforma_bienvenida_acceso: 'approved', plataforma_novedades: 'rejected' });
+    expect(states).toMatchObject({ plataforma_bienvenida: 'approved', plataforma_novedades: 'rejected' });
     expect(Object.keys(states)).toEqual(Object.values(TENANT_TEMPLATES));
     expect(res.body.data.templates.find((t) => t.name === 'plataforma_seguimiento')).toMatchObject({ kind: 'followup', manual: true });
 

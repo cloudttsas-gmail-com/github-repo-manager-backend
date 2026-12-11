@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import UserAccount from '../models/UserAccount.js';
 
 /**
- * One-time link to create the password of a team account (the button of plataforma_bienvenida_acceso),
+ * One-time link to create the password of a team account (the button of plataforma_bienvenida),
  * so the password is never sent by chat. Only the SHA-256 of the token is stored; issuing a new link
  * replaces the previous one, and using it (or its expiry) burns it.
  */

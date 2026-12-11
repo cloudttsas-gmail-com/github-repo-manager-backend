@@ -34,7 +34,7 @@ router.post('/select-tenant', selectTenant);
 router.post('/refresh', refreshTokenHandler);
 router.post('/client-password/request', requestClientPasswordReset);
 router.post('/client-password/reset', resetClientPassword);
-// One-time link of the welcome to an inmobiliaria's admin (plataforma_bienvenida_acceso)
+// One-time link of the welcome to an inmobiliaria's admin (plataforma_bienvenida)
 router.get('/password-setup/:token', checkPasswordSetup);
 router.post('/password-setup', validate(passwordSetupValidation), completePasswordSetup);
 
