@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import Client from '../models/Client.js';
 import CollectionAction from '../models/CollectionAction.js';
-import Contract from '../models/Contract.js';
+import Contract, { CLOSED_CONTRACT_STATUS } from '../models/Contract.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import Quota from '../models/Quota.js';
 import { isAppliedToQuotas } from './paymentApplication.service.js';
@@ -62,14 +62,14 @@ export const normalizeFilters = (input = {}) => {
   return filters;
 };
 
-const CLOSED_CONTRACT = /cancel|anulad|desist/i;
+const CLOSED_CONTRACT = CLOSED_CONTRACT_STATUS;
 
 /**
  * The contract a message talks about: the one with the oldest overdue quota, or else the one whose
  * next quota comes first. Paid contracts don't count: a buyer whose contracts are all paid is left out.
  */
 const mainSummary = (summaries) => {
-  const open = summaries.filter((s) => s.status !== 'pagado');
+  const open = summaries.filter((s) => s.status !== 'pagado' && s.status !== 'terminado');
   const late = open.filter((s) => s.status === 'en_mora').sort((a, b) => b.daysOverdue - a.daysOverdue);
   if (late.length) return late[0];
   const upcoming = open.filter((s) => s.nextQuota).sort((a, b) => new Date(a.nextQuota.dueDate || 8.64e15) - new Date(b.nextQuota.dueDate || 8.64e15));

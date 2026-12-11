@@ -3,8 +3,8 @@ import PricingPlan from '../models/PricingPlan.js';
 import Company from '../models/Company.js';
 import Tenant from '../models/Tenant.js';
 import Lot from '../models/Lot.js';
-import Contract from '../models/Contract.js';
-import Quota from '../models/Quota.js';
+import Contract, { NOT_TERMINATED } from '../models/Contract.js';
+import Quota, { UNPAID_QUOTA_STATUSES } from '../models/Quota.js';
 import { DEFAULT_PRICING_PLANS, projectCharge } from './pricingRules.js';
 
 /**
@@ -55,11 +55,11 @@ const toObjectIds = (ids) => ids.map((id) => new mongoose.Types.ObjectId(String(
 /** Lots of the given sold lot ids whose contracts are all paid off. */
 const paidOffLots = async (soldLotIds) => {
   if (!soldLotIds.length) return new Set();
-  const contracts = await Contract.find({ lot: { $in: soldLotIds } }).select('_id lot').lean();
+  const contracts = await Contract.find({ lot: { $in: soldLotIds }, status: NOT_TERMINATED }).select('_id lot').lean();
   if (!contracts.length) return new Set();
   const quotaStats = await Quota.aggregate([
     { $match: { contract: { $in: contracts.map((c) => c._id) } } },
-    { $group: { _id: '$contract', total: { $sum: 1 }, open: { $sum: { $cond: [{ $ne: ['$status', 'pagado'] }, 1, 0] } } } },
+    { $group: { _id: '$contract', total: { $sum: 1 }, open: { $sum: { $cond: [{ $in: ['$status', UNPAID_QUOTA_STATUSES] }, 1, 0] } } } },
   ]);
   const paidContracts = new Set(quotaStats.filter((s) => s.total > 0 && s.open === 0).map((s) => String(s._id)));
   const byLot = new Map();

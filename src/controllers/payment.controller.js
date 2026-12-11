@@ -19,9 +19,11 @@ import { resolveBankChoice } from '../utils/bankAccounts.js';
 import { claimPaymentRequest } from '../utils/idempotency.js';
 import { recalculatePlanAfterInitialPayment } from '../services/paymentPlan.service.js';
 import { applyPaymentToQuotas, isAppliedToQuotas, revertAppliedPayment } from '../services/paymentApplication.service.js';
+import { evaluateContractLegalFollowUp } from '../services/legalFollowUp.service.js';
 import { parsePositiveAmount } from '../utils/math.js';
 import { escapeRegex } from '../utils/regex.js';
 import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
+import { assertContractOpen, assertQuotaOpen } from '../services/contractTermination.service.js';
 
 const SELLER_ROLES = ['vendedor', 'ejecutivo_comercial', 'agent'];
 
@@ -298,6 +300,9 @@ export const approvePayment = async (req, res, next) => {
     if (!parsePositiveAmount(attempt.amount) || !entriesValid) {
       return next(new AppError('El monto de este pago no es válido. Recházalo y pide al cliente que lo reporte de nuevo.', 400));
     }
+    // A terminated contract takes no payments: its unpaid quotas are cancelled
+    assertContractOpen(await Contract.findOne({ _id: attempt.contractId, tenantId, companyId }).select('status').lean(),
+      'Este contrato está terminado: ya no recibe pagos. Rechaza este pago.');
 
     // Claim the payment atomically before touching any quota
     const claimed = await PaymentAttempt.findOneAndUpdate(
@@ -391,6 +396,9 @@ export const approvePayment = async (req, res, next) => {
     } catch (notificationError) {
       console.error('[LOG][APPROVE_PAYMENT] Error al enviar notificaciones consolidadas:', notificationError);
     }
+
+    // «Alarma: para requerimiento»: the contract may have got current or fallen behind
+    await evaluateContractLegalFollowUp({ contractId: claimed.contractId, tenantId, companyId });
 
     await logAudit(req, {
       action: 'APPROVE_PAYMENT',
@@ -487,6 +495,9 @@ export const rejectPayment = async (req, res, next) => {
       console.error('[LOG][PAYMENTS] Error queuing the rejected payment notice:', noticeError.message);
     }
 
+    // «Alarma: para requerimiento»: the contract may have got current or fallen behind
+    await evaluateContractLegalFollowUp({ contractId: claimed.contractId, tenantId, companyId });
+
     await logAudit(req, {
       action: 'REJECT_PAYMENT',
       module: 'PAYMENTS',
@@ -542,6 +553,7 @@ export const registerManualPayment = async (req, res, next) => {
       console.warn('[LOG][REGISTER_MANUAL_PAYMENT] Error: Cuota no encontrada para el ID y empresa provistos:', { quotaId, companyId });
       return next(new AppError('Cuota no encontrada', 404));
     }
+    await assertQuotaOpen(quota, 'Este contrato está terminado: ya no recibe pagos.');
 
     // Validate everything that can fail before any quota changes, and claim the
     // form's operation id so a double click cannot record the payment twice
@@ -659,6 +671,9 @@ export const registerManualPayment = async (req, res, next) => {
     } catch (error) {
       console.error('[LOG][REGISTER_MANUAL_PAYMENT] Error evaluando hitos de comisión:', error);
     }
+
+    // «Alarma: para requerimiento»: the contract may have got current or fallen behind
+    await evaluateContractLegalFollowUp({ contractId: quota.contract, tenantId, companyId });
 
     await logAudit(req, {
       action: 'REGISTER_MANUAL_PAYMENT',
@@ -823,6 +838,9 @@ export const editPayment = async (req, res, next) => {
     if (attempt.status !== 'APROBADO') {
       return next(new AppError('Solo se pueden editar pagos aprobados. Aprueba o rechaza primero este pago.', 400));
     }
+    // The payments of a terminated contract stay as they were (its quotas are cancelled)
+    assertContractOpen(await Contract.findOne({ _id: attempt.contractId, tenantId, companyId }).select('status').lean(),
+      'Este contrato está terminado: sus pagos se conservan como estaban y no se pueden corregir.');
 
     const oldAmount = attempt.amount;
     const newAmount = amount !== undefined && amount !== null && amount !== '' ? parsePositiveAmount(amount) : oldAmount;
@@ -899,6 +917,9 @@ export const editPayment = async (req, res, next) => {
     } catch (commissionError) {
       console.error('[LOG][EDIT_PAYMENT] Error evaluando hitos de comisión:', commissionError);
     }
+
+    // «Alarma: para requerimiento»: the contract may have got current or fallen behind
+    await evaluateContractLegalFollowUp({ contractId: attempt.contractId, tenantId, companyId });
 
     await logAudit(req, {
       action: 'EDIT_PAYMENT',

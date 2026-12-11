@@ -1,8 +1,8 @@
 import express from 'express';
-import Contract from '../models/Contract.js';
+import Contract, { NOT_TERMINATED } from '../models/Contract.js';
 import User from '../models/User.js';
 import Lot from '../models/Lot.js';
-import Quota from '../models/Quota.js';
+import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import Escalation from '../models/Escalation.js';
 import Message from '../models/Message.js';
@@ -63,7 +63,8 @@ router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DA
         $match: { 
           tenantId: new mongoose.Types.ObjectId(tenantId), 
           companyId: new mongoose.Types.ObjectId(companyId),
-          contractDate: { $gte: startOfMonth, $lte: endOfMonth }
+          contractDate: { $gte: startOfMonth, $lte: endOfMonth },
+          status: NOT_TERMINATED,
         } 
       },
       { $group: { _id: '$sellerId', count: { $sum: 1 } } },
@@ -88,11 +89,13 @@ router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DA
       }
     }
 
-    const totalClientsCount = await Contract.distinct('client', baseMatch).then((clients) => clients.length);
+    // The portfolio counts the contracts in force: a terminated one owes nothing and its lot is free
+    const portfolioMatch = { ...baseMatch, status: NOT_TERMINATED };
+    const totalClientsCount = await Contract.distinct('client', portfolioMatch).then((clients) => clients.length);
 
     // Calculate Portfolio / Project Stats
     const stats = await Contract.aggregate([
-      { $match: baseMatch },
+      { $match: portfolioMatch },
       {
         $lookup: {
           from: 'quotas',
@@ -142,7 +145,7 @@ router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DA
       ? Math.round((result.totalRecaudado / result.valorTotalCartera) * 100) 
       : 0;
 
-    const totalSalesCount = await Contract.countDocuments(baseMatch);
+    const totalSalesCount = await Contract.countDocuments(portfolioMatch);
     const teamMembersCount = await User.countDocuments({ tenantId, status: 'active' });
 
     // Sales this month (scoped to the seller's own contracts for seller roles)
@@ -153,6 +156,7 @@ router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DA
           tenantId: new mongoose.Types.ObjectId(tenantId),
           companyId: new mongoose.Types.ObjectId(companyId),
           contractDate: { $gte: startOfMonth, $lte: endOfMonth },
+          status: NOT_TERMINATED,
           ...(isSellerRole ? { sellerId: new mongoose.Types.ObjectId(userId) } : {}),
         },
       },
@@ -319,7 +323,7 @@ router.get('/recaudo-mensual', companyMiddleware, checkPermission(PERMISSIONS.CA
       const [recaudado, [due]] = await Promise.all([
         collectedBetween(contractIds, start, end),
         Quota.aggregate([
-          { $match: { contract: { $in: contractIds }, dueDate: { $gte: start, $lt: end } } },
+          { $match: { contract: { $in: contractIds }, dueDate: { $gte: start, $lt: end }, status: { $ne: QUOTA_CANCELLED } } },
           { $group: { _id: null, total: { $sum: { $ifNull: ['$value', 0] } } } },
         ]),
       ]);

@@ -1,8 +1,8 @@
 import mongoose from 'mongoose';
 import Company from '../models/Company.js';
 import Client from '../models/Client.js';
-import Contract from '../models/Contract.js';
-import Quota from '../models/Quota.js';
+import Contract, { CLOSED_CONTRACT_STATUS } from '../models/Contract.js';
+import Quota, { QUOTA_CANCELLED, SETTLED_QUOTA_STATUSES } from '../models/Quota.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
 import {
   companyWhatsAppAccount, money, propertyName, quotaNumberText, sendCompanyNotice, shortDate, weekdayDate,
@@ -26,7 +26,7 @@ const WORKER_INTERVAL_MS = 60 * 1000;
 const PLAN_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_PER_ROUND = 200;
 const STALE_MS = 10 * 60 * 1000;
-const CLOSED_CONTRACT = /cancel|anulad|desist/i;
+const CLOSED_CONTRACT = CLOSED_CONTRACT_STATUS;
 
 // Days a quota has been overdue when its reminder goes out. A step missed by more than a week is
 // skipped: turning reminders on never floods old debts (those go by Envíos)
@@ -82,7 +82,7 @@ export const queuePaymentPlanNotice = async ({ company, client, contract, quotas
   if (!company || !client?.phone || !contract?._id || !quotas?.length || !companyWhatsAppAccount(company)) return null;
   const sorted = sortQuotas(quotas);
   const byDate = [...quotas].filter((q) => q.dueDate).sort((a, b) => new Date(a.dueDate) - new Date(b.dueDate));
-  const firstUnpaid = sorted.find((q) => q.status !== 'pagado') || sorted[0];
+  const firstUnpaid = sorted.find((q) => !SETTLED_QUOTA_STATUSES.includes(q.status)) || sorted[0];
   const notice = updateReason ? 'plan_actualizado' : 'plan_pagos';
   const queued = await enqueue({
     tenantId: company.tenantId,
@@ -142,7 +142,7 @@ export const planQuotaReminders = async (company, now = new Date()) => {
   const newest = new Date(now.getTime() + (reminders.daysBefore + 1 + NON_BUSINESS_MARGIN_DAYS) * DAY_MS);
 
   const quotas = await Quota.find({
-    tenantId: company.tenantId, companyId: company._id, status: { $ne: 'pagado' }, dueDate: { $gte: oldest, $lte: newest },
+    tenantId: company.tenantId, companyId: company._id, status: { $nin: SETTLED_QUOTA_STATUSES }, dueDate: { $gte: oldest, $lte: newest },
   }).select('contract number type value amountPaid dueDate status').lean();
   const open = quotas.filter((q) => quotaPendingAmount(q) > 0);
   if (!open.length) return 0;
@@ -228,6 +228,7 @@ const deliver = async (notice, company, policy, now) => {
   let quota = null;
   if (notice.collection) {
     quota = await Quota.findOne({ _id: notice.quotaId, companyId: notice.companyId }).lean();
+    if (quota?.status === QUOTA_CANCELLED) return skip(notice, 'contract_terminated');
     if (!quota || quota.status === 'pagado' || quotaPendingAmount(quota) <= 0) return skip(notice, 'paid');
     // A reminder that waited past the due date (Sunday, holiday), or past the day to pay a quota due
     // on one, is no longer «por vencer»
@@ -254,6 +255,8 @@ const deliver = async (notice, company, policy, now) => {
     ...(quota ? { quotaNumber: quotaNumberText(quota), amount: money(quotaPendingAmount(quota)), date: shortDate(quota.dueDate) } : {}),
   };
   if (['plan_pagos', 'plan_actualizado'].includes(notice.notice) && !contract) return skip(notice, 'no_contract');
+  // A terminated (or cancelled) contract gets no more notices
+  if (contract && CLOSED_CONTRACT.test(contract.status || '')) return skip(notice, 'contract_terminated');
 
   // Due on a Sunday or a holiday: ask to pay by the last business day before, once that template is approved
   let send = notice.notice;

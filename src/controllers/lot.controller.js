@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import Lot from '../models/Lot.js';
 import Client from '../models/Client.js';
-import Contract from '../models/Contract.js';
+import Contract, { NOT_TERMINATED, LEGAL_STAGES } from '../models/Contract.js';
 import Quota from '../models/Quota.js';
 import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
 import { logAudit } from '../utils/auditLogger.js';
@@ -13,6 +13,8 @@ import { buildSalePlan, PLAN_RULES_VERSION, toCalendarDate, toISODate } from '..
 import { getPaymentPlanPolicy } from '../services/paymentPlan.service.js';
 import { interestPolicyOf } from '../services/interestPolicy.service.js';
 import { escapeRegex } from '../utils/regex.js';
+import { lotTerminationHistory, lotsWithTerminations } from '../services/contractTermination.service.js';
+import { lotTransferHistory } from '../services/lotTransfer.service.js';
 
 // What a sale or a reservation may set on a new buyer: contact data only, never consent, verification
 // flags or ownership fields
@@ -134,6 +136,8 @@ export const getLots = async (req, res, next) => {
       maxArea,
       showDeleted,
       expiresWithinDays,
+      terminated,
+      legalStage,
     } = req.query;
     const skip = (page - 1) * limit;
 
@@ -175,6 +179,17 @@ export const getLots = async (req, res, next) => {
     }
     if (sellerId) {
       query.sellerId = sellerId;
+    }
+    // Lots with at least one terminated contract (their history), whatever their status today
+    const terminations = await lotsWithTerminations({ tenantId, companyId });
+    if (terminated === 'true') {
+      query._id = { $in: [...terminations.keys()].map((lotId) => new mongoose.Types.ObjectId(lotId)) };
+    }
+    // «Para requerimiento» and the later legal stages of the sale in force (any: every stage)
+    const legalFilter = legalStage === 'any' ? { $in: LEGAL_STAGES } : (LEGAL_STAGES.includes(legalStage) ? legalStage : null);
+    if (legalFilter) {
+      const lotIds = await Contract.distinct('lot', { tenantId, companyId, status: NOT_TERMINATED, 'legalFollowUp.stage': legalFilter });
+      query.$and = [...(query.$and || []), { _id: { $in: lotIds } }];
     }
     if (minArea || maxArea) {
       query.area = {};
@@ -237,7 +252,7 @@ export const getLots = async (req, res, next) => {
       .map((l) => l._id);
 
     if (soldLotsWithoutSeller.length > 0) {
-      const contracts = await Contract.find({ lot: { $in: soldLotsWithoutSeller } })
+      const contracts = await Contract.find({ lot: { $in: soldLotsWithoutSeller }, status: NOT_TERMINATED })
         .populate({
           path: 'sellerId',
           populate: { path: 'accountId', select: 'fullName' },
@@ -257,6 +272,18 @@ export const getLots = async (req, res, next) => {
         if (lotSellerMap[lotIdStr]) return { ...l, sellerId: lotSellerMap[lotIdStr] };
         return l;
       });
+    }
+
+    // How many terminated contracts each lot has (0 for most)
+    lots = lots.map((l) => ({ ...l, terminatedCount: terminations.get(String(l._id)) || 0 }));
+
+    // The legal stage of each sold lot's contract in force (null for most)
+    const soldIds = lots.filter((l) => l.status === 'vendido').map((l) => l._id);
+    if (soldIds.length) {
+      const staged = await Contract.find({ lot: { $in: soldIds }, tenantId, companyId, status: NOT_TERMINATED, 'legalFollowUp.stage': { $in: LEGAL_STAGES } })
+        .select('lot legalFollowUp.stage').lean();
+      const stageByLot = new Map(staged.map((c) => [String(c.lot), c.legalFollowUp.stage]));
+      lots = lots.map((l) => ({ ...l, legalStage: stageByLot.get(String(l._id)) || null }));
     }
 
     res.status(200).json({
@@ -306,9 +333,14 @@ export const getLot = async (req, res, next) => {
       });
     }
 
+    // Its terminated contracts (desistimientos): the lot's history
+    const terminatedContracts = await lotTerminationHistory({ lotId: lot._id, tenantId, user: req.user });
+    // Contracts that left it by a lot transfer
+    const transferredContracts = await lotTransferHistory({ lotId: lot._id, tenantId, user: req.user });
+
     res.status(200).json({
       success: true,
-      data: lot,
+      data: { ...lot, terminatedContracts, transferredContracts },
     });
   } catch (error) {
     next(error);
@@ -444,7 +476,7 @@ export const deleteLot = async (req, res, next) => {
     const activeContract = await Contract.findOne({ 
       lot: lot._id, 
       tenantId,
-      status: { $ne: 'ANULADO' } 
+      status: { $nin: ['ANULADO', 'TERMINADO'] },
     }).populate('client');
 
     if (activeContract) {
@@ -983,7 +1015,8 @@ export const getLotSaleDetail = async (req, res, next) => {
     const { id } = req.params; // lotId
     const { tenantId, companyId } = req.user; 
 
-    const contract = await Contract.findOne({ lot: id, companyId, tenantId })
+    // The sale in force: a terminated contract stays in the lot's history, not here
+    const contract = await Contract.findOne({ lot: id, companyId, tenantId, status: NOT_TERMINATED })
       .sort({ createdAt: -1 })
       .populate({
         path: 'client',
@@ -1234,7 +1267,7 @@ export const assignLotSeller = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'No se puede vincular asesor a un lote eliminado' });
     }
 
-    const contract = await Contract.findOne({ lot: lot._id, tenantId, companyId });
+    const contract = await Contract.findOne({ lot: lot._id, tenantId, companyId, status: NOT_TERMINATED }).sort({ createdAt: -1 });
     if (!contract) {
       return res.status(400).json({ success: false, message: 'Este lote no tiene un contrato asociado para vincular asesor' });
     }
@@ -1256,25 +1289,13 @@ export const assignLotSeller = async (req, res, next) => {
 
     // Generar comisión si el contrato histórico no tiene una (alimenta comisiones e informes)
     // Says whether the commission stayed with the previous seller, so the panel can warn about it
+    const { syncCommissionSeller, SELLER_COMMISSION_FAILED } = await import('../services/commission.service.js');
     let commissionWarning = null;
     try {
-      const { buildCommissionForContract, evaluateCommissionMilestones } = await import('../services/commission.service.js');
-      const Commission = (await import('../models/Commission.js')).default;
-      const existing = await Commission.findOne({ contractId: contract._id, tenantId, companyId });
-      if (!existing) {
-        await buildCommissionForContract({ contract, tenantId, companyId });
-      } else if (String(existing.sellerId) !== String(seller._id)
-        && existing.installments.every((i) => ['PENDING', 'AVAILABLE'].includes(i.status))) {
-        // Nothing filed yet: the commission follows the contract's new seller
-        existing.sellerId = seller._id;
-        await existing.save();
-      } else if (String(existing.sellerId) !== String(seller._id)) {
-        commissionWarning = 'La comisión de este contrato ya tiene cuotas radicadas, aprobadas o pagadas y sigue a nombre del asesor anterior.';
-      }
-      await evaluateCommissionMilestones({ contractId: contract._id, tenantId, companyId });
+      commissionWarning = await syncCommissionSeller({ contract, sellerId: seller._id, tenantId, companyId });
     } catch (commissionError) {
       console.error('[ASSIGN_SELLER][COMMISSION] Error generando comisión:', commissionError);
-      commissionWarning = 'El asesor quedó en el contrato, pero la comisión no se pudo actualizar. Revísala en Comisiones.';
+      commissionWarning = SELLER_COMMISSION_FAILED;
     }
 
     await logAudit(req, {

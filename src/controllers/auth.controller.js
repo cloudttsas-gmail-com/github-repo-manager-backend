@@ -306,7 +306,8 @@ export const login = async (req, res, next) => {
     const passwordOk = account
       ? await account.comparePassword(password)
       : (await bcrypt.compare(String(password), DUMMY_HASH), false);
-    if (!passwordOk) {
+    // A profile without access (an advisor loaded by the import) never signs in, whatever is typed
+    if (!passwordOk || account.noAccess) {
       return next(new AppError('Usuario o contraseña incorrectos', 401));
     }
 
