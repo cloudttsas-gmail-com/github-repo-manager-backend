@@ -1,0 +1,400 @@
+import mongoose from 'mongoose';
+import Contract, { CONTRACT_TERMINATED, NOT_TERMINATED, TERMINATION_TYPES } from '../models/Contract.js';
+import Quota, { QUOTA_CANCELLED, SETTLED_QUOTA_STATUSES } from '../models/Quota.js';
+import Lot from '../models/Lot.js';
+import Client from '../models/Client.js';
+import PaymentAttempt from '../models/PaymentAttempt.js';
+import ScheduledNotice from '../models/ScheduledNotice.js';
+import AppError from '../utils/AppError.js';
+import { logAudit } from '../utils/auditLogger.js';
+import { parseBusinessDate } from '../utils/dates.js';
+import { escapeRegex } from '../utils/regex.js';
+import { bogotaDay, lotLabel, quotaPaidAmount, quotaPendingAmount } from './statementSummary.service.js';
+import { terminationInputSchema } from '../validators/contract.validators.js';
+
+/**
+ * «Terminar contrato» (desistimiento, incumplimiento or mutuo acuerdo) and the historical load of
+ * terminated contracts. Spec: planes/2026-12-11-importacion-marbella-terminaciones-asesores.md (1).
+ *
+ * Effects of a termination, all in one transaction: the contract becomes TERMINADO with its
+ * `termination` and a `termination` entry in planHistory; its unpaid quotas are cancelled
+ * ('anulada', keeping what was paid on them); payments and receipts are not touched; the lot is
+ * available again (the contract keeps pointing at it, which is the lot's history); the notices
+ * still queued for the contract are skipped; and the audit log records it.
+ */
+
+/** Contract statuses that are a sale: sold in Operix (ACTIVO) or imported as signed. */
+export const TERMINABLE_STATUSES = ['ACTIVO', 'FIRMADO', 'FIRMADO SOLO RL'];
+
+export const TERMINATION_TYPE_LABELS = {
+  desistimiento: 'Desistimiento del comprador',
+  incumplimiento: 'Terminación por incumplimiento',
+  mutuo_acuerdo: 'Mutuo acuerdo',
+};
+
+const SELLER_ROLES = ['vendedor', 'ejecutivo_comercial', 'agent'];
+const toId = (value) => new mongoose.Types.ObjectId(String(value));
+
+export const isTerminable = (status) => TERMINABLE_STATUSES.includes(String(status || 'ACTIVO').trim().toUpperCase());
+
+/** Refuses any change on a terminated contract (payments, plan, legal records). */
+export const assertContractOpen = (contract, message = 'Este contrato está terminado: ya no se puede cambiar.') => {
+  if (contract?.status === CONTRACT_TERMINATED) throw new AppError(message, 400);
+};
+
+/** Throws when the quota's contract was terminated (its quotas are cancelled). */
+export const assertQuotaOpen = async (quota, message) => {
+  if (!quota) return;
+  if (quota.status === QUOTA_CANCELLED) throw new AppError(message, 400);
+  const contract = await Contract.findById(quota.contract).select('status').lean();
+  assertContractOpen(contract, message);
+};
+
+/**
+ * Checks and normalizes the data of a termination. The date cannot be in the future nor before
+ * the contract date; amounts default to 0.
+ */
+export const parseTermination = (input = {}, { contractDate, now = new Date() } = {}) => {
+  const parsed = terminationInputSchema.safeParse(input || {});
+  if (!parsed.success) throw new AppError(parsed.error.issues[0]?.message || 'Datos de la terminación no válidos', 400);
+  const data = parsed.data;
+  const date = parseBusinessDate(data.date instanceof Date ? data.date : String(data.date), null);
+  if (!date) throw new AppError('La fecha de la terminación no es válida', 400);
+  if (bogotaDay(date) > bogotaDay(now)) throw new AppError('La fecha de la terminación no puede ser futura', 400);
+  if (contractDate && bogotaDay(date) < bogotaDay(contractDate)) {
+    throw new AppError('La fecha de la terminación no puede ser anterior a la fecha del contrato', 400);
+  }
+  return {
+    type: data.type,
+    date,
+    reason: data.reason,
+    refundAmount: data.refundAmount ?? 0,
+    retainedAmount: data.retainedAmount ?? 0,
+    ...(data.observations ? { observations: data.observations } : {}),
+  };
+};
+
+const money = (value) => `$${Math.round(Number(value) || 0).toLocaleString('es-CO')}`;
+const displayDate = (date) => {
+  const [y, m, d] = bogotaDay(date).split('-');
+  return `${d}/${m}/${y}`;
+};
+
+const historyEntry = (termination) => ({
+  kind: 'termination',
+  summary: `${TERMINATION_TYPE_LABELS[termination.type]} el ${displayDate(termination.date)}: pagado ${money(termination.paidAmount)}, `
+    + `a devolver ${money(termination.refundAmount)}, retenido ${money(termination.retainedAmount)}`,
+  changes: {
+    type: termination.type,
+    cancelledQuotas: termination.cancelledQuotas,
+    cancelledAmount: termination.cancelledAmount,
+    previousStatus: termination.previousStatus,
+    ...(termination.historical ? { historical: true } : {}),
+  },
+  reason: termination.reason,
+  documentUrl: termination.documentUrl,
+  recordedBy: termination.recordedBy,
+  recordedByName: termination.recordedByName,
+  recordedByRole: termination.recordedByRole,
+  recordedAt: termination.recordedAt,
+});
+
+/** Runs `fn` inside the caller's transaction or in a new one. */
+const inTransaction = async (session, fn) => {
+  if (session) return fn(session);
+  const own = await mongoose.startSession();
+  try {
+    let result;
+    await own.withTransaction(async () => { result = await fn(own); });
+    return result;
+  } finally {
+    await own.endSession();
+  }
+};
+
+/**
+ * «Terminar contrato»: ends a sold or signed contract and frees its lot. See the effects above.
+ * Returns { contract, lot, cancelledQuotas }.
+ */
+export const terminateContract = async ({ contractId, tenantId, companyId, body = {}, file, req }) => {
+  if (!mongoose.isValidObjectId(contractId)) throw new AppError('Contrato no encontrado', 404);
+  const contract = await Contract.findOne({ _id: contractId, tenantId, companyId });
+  if (!contract) throw new AppError('Contrato no encontrado', 404);
+  if (contract.status === CONTRACT_TERMINATED) throw new AppError('Este contrato ya está terminado', 409);
+  if (!isTerminable(contract.status)) {
+    throw new AppError(`Solo se puede terminar un contrato vendido o firmado; este está «${contract.status}»`, 400);
+  }
+  const input = parseTermination(body, { contractDate: contract.contractDate || contract.createdAt });
+
+  // A reported payment would be applied to cancelled quotas: it is reviewed first
+  const pendingReports = await PaymentAttempt.countDocuments({ contractId: contract._id, tenantId, companyId, status: 'PENDIENTE' });
+  if (pendingReports > 0) {
+    throw new AppError('El contrato tiene pagos reportados sin revisar. Apruébalos o recházalos antes de terminarlo.', 409);
+  }
+
+  let documentUrl;
+  if (file) {
+    const { uploadToR2 } = await import('../utils/storage.js');
+    documentUrl = await uploadToR2(file, 'contracts');
+  }
+
+  return inTransaction(null, async (session) => {
+    const quotas = await Quota.find({ contract: contract._id, tenantId, companyId }).session(session);
+    const unpaid = quotas.filter((q) => !SETTLED_QUOTA_STATUSES.includes(q.status));
+    const lot = await Lot.findOne({ _id: contract.lot, tenantId, companyId }).session(session);
+
+    const termination = {
+      ...input,
+      paidAmount: quotas.reduce((sum, q) => sum + quotaPaidAmount(q), 0),
+      cancelledQuotas: unpaid.length,
+      cancelledAmount: unpaid.reduce((sum, q) => sum + quotaPendingAmount(q), 0),
+      previousStatus: contract.status || 'ACTIVO',
+      previousLotStatus: lot?.status,
+      ...(documentUrl ? { documentUrl } : {}),
+      recordedBy: req?.user?.userId,
+      recordedByName: req?.user?.fullName,
+      recordedByRole: req?.user?.role,
+      recordedAt: new Date(),
+    };
+
+    // Claimed on its current status: a second request finds it terminated and changes nothing
+    const updated = await Contract.findOneAndUpdate(
+      { _id: contract._id, tenantId, companyId, status: contract.status },
+      { $set: { status: CONTRACT_TERMINATED, termination }, $push: { planHistory: historyEntry(termination) } },
+      { new: true, session, runValidators: true },
+    );
+    if (!updated) throw new AppError('Este contrato ya está terminado', 409);
+
+    if (unpaid.length > 0) {
+      await Quota.updateMany(
+        { _id: { $in: unpaid.map((q) => q._id) }, tenantId, companyId },
+        { $set: { status: QUOTA_CANCELLED } },
+        { session },
+      );
+    }
+
+    // The lot is free again, unless another contract in force still holds it
+    let freedLot = lot;
+    const otherSale = lot && await Contract.exists({ lot: lot._id, _id: { $ne: contract._id }, status: NOT_TERMINATED }).session(session);
+    if (lot && !lot.isDeleted && !otherSale) {
+      freedLot = await Lot.findOneAndUpdate(
+        { _id: lot._id, tenantId, companyId },
+        {
+          $set: { status: 'disponible' },
+          $unset: { reservedAt: 1, expiresAt: 1, reservationBy: 1, reservationDetails: 1, reservationAmount: 1, sellerId: 1 },
+        },
+        { new: true, session },
+      );
+    }
+
+    await ScheduledNotice.updateMany(
+      { contractId: contract._id, status: 'queued' },
+      { $set: { status: 'skipped', skipReason: 'contract_terminated', sentAt: null } },
+      { session },
+    );
+
+    await logAudit(req, {
+      action: 'TERMINATE_CONTRACT',
+      module: 'CONTRACTS',
+      targetId: contract._id,
+      details: {
+        type: termination.type,
+        date: bogotaDay(termination.date),
+        reason: termination.reason,
+        lotId: String(contract.lot),
+        clientId: String(contract.client),
+        paidAmount: termination.paidAmount,
+        refundAmount: termination.refundAmount,
+        retainedAmount: termination.retainedAmount,
+        cancelledQuotas: termination.cancelledQuotas,
+        cancelledAmount: termination.cancelledAmount,
+        previousStatus: termination.previousStatus,
+        previousLotStatus: termination.previousLotStatus,
+        lotFreed: Boolean(freedLot && freedLot.status === 'disponible'),
+        ...(documentUrl ? { documentUrl } : {}),
+      },
+      session,
+    });
+
+    return { contract: updated, lot: freedLot, cancelledQuotas: unpaid.length };
+  });
+};
+
+const IMPORT_CONTRACT_FIELDS = [
+  'totalValue', 'negotiation', 'appendix', 'initialQuotaPercentage', 'initialQuotasCount', 'installmentsCount',
+  'installmentValue', 'paymentDay', 'bonus', 'bonusValue', 'commercial', 'juridicalRequirement', 'observations',
+  'excelRowId', 'legalStatus', 'recaudadoSiigo2024', 'recaudadoSiigo2025',
+];
+
+/**
+ * Historical load (DESISTIMIENTOS sheet): creates a contract that is already TERMINADO on a lot,
+ * without changing the lot's current status (it may be available or sold to someone else today).
+ * Paid quotas stay 'pagado'; the rest are created cancelled. It creates no payments.
+ *
+ * @param {Object} args
+ * @param {Object} args.contract  Contract data (whitelisted fields, contractDate, startDate, sellerId, status before ending)
+ * @param {Object} args.termination  { type, date, reason, refundAmount, retainedAmount, observations }
+ * @param {Array}  [args.quotas]  [{ type: 'inicial'|'normal', number, value, amountPaid, dueDate, paymentDate }]
+ * @param {Object} [args.session]  Mongo session of the importer's transaction
+ * @param {Object} [args.req]  Request of the importer, for the author and the audit log
+ */
+export const importTerminatedContract = async ({
+  tenantId, companyId, lotId, clientId, contract: data = {}, termination: terminationInput, quotas = [], session, req,
+}) => {
+  const contractDate = data.contractDate ? parseBusinessDate(data.contractDate, null) : null;
+  const input = parseTermination(terminationInput, { contractDate });
+
+  if (!mongoose.isValidObjectId(lotId)) throw new AppError('Lote no encontrado', 404);
+  if (!mongoose.isValidObjectId(clientId)) throw new AppError('Cliente no encontrado', 404);
+
+  return inTransaction(session, async (tx) => {
+    const lot = await Lot.findOne({ _id: lotId, tenantId, companyId }).session(tx);
+    if (!lot) throw new AppError('Lote no encontrado', 404);
+    const client = await Client.findOne({ _id: clientId, tenantId, companyId }).session(tx);
+    if (!client) throw new AppError('Cliente no encontrado', 404);
+
+    const quotaDocs = (quotas || []).map((q) => {
+      const value = Number(q.value) || 0;
+      const amountPaid = Math.max(0, Number(q.amountPaid) || 0);
+      return {
+        tenantId,
+        companyId,
+        type: q.type === 'inicial' ? 'inicial' : 'normal',
+        number: Number(q.number) || 0,
+        value,
+        amountPaid,
+        dueDate: q.dueDate ? parseBusinessDate(q.dueDate, null) : undefined,
+        ...(q.paymentDate ? { paymentDate: parseBusinessDate(q.paymentDate, null) } : {}),
+        status: value > 0 && amountPaid >= value ? 'pagado' : QUOTA_CANCELLED,
+      };
+    });
+
+    const fields = Object.fromEntries(IMPORT_CONTRACT_FIELDS.filter((key) => data[key] !== undefined).map((key) => [key, data[key]]));
+    const termination = {
+      ...input,
+      paidAmount: quotaDocs.reduce((sum, q) => sum + quotaPaidAmount(q), 0),
+      cancelledQuotas: quotaDocs.filter((q) => q.status === QUOTA_CANCELLED).length,
+      cancelledAmount: quotaDocs.filter((q) => q.status === QUOTA_CANCELLED).reduce((sum, q) => sum + Math.max(0, q.value - q.amountPaid), 0),
+      previousStatus: data.status ? String(data.status) : 'FIRMADO',
+      previousLotStatus: lot.status,
+      historical: true,
+      recordedBy: req?.user?.userId,
+      recordedByName: req?.user?.fullName,
+      recordedByRole: req?.user?.role,
+      recordedAt: new Date(),
+    };
+
+    const [created] = await Contract.create([{
+      ...fields,
+      tenantId,
+      companyId,
+      client: client._id,
+      lot: lot._id,
+      ...(contractDate ? { contractDate } : {}),
+      ...(data.startDate ? { startDate: parseBusinessDate(data.startDate, null) } : {}),
+      ...(mongoose.isValidObjectId(data.sellerId) ? { sellerId: data.sellerId } : {}),
+      status: CONTRACT_TERMINATED,
+      termination,
+      planHistory: [historyEntry(termination)],
+    }], { session: tx });
+
+    if (quotaDocs.length > 0) {
+      await Quota.insertMany(quotaDocs.map((q) => ({ ...q, contract: created._id })), { session: tx });
+    }
+
+    if (req) {
+      await logAudit(req, {
+        action: 'IMPORT_TERMINATED_CONTRACT',
+        module: 'CONTRACTS',
+        targetId: created._id,
+        details: { lotId: String(lot._id), clientId: String(client._id), type: termination.type, date: bogotaDay(termination.date) },
+        session: tx,
+      });
+    }
+    return created;
+  });
+};
+
+const terminatedRow = (contract) => ({
+  _id: String(contract._id),
+  clientId: contract.client?._id ? String(contract.client._id) : null,
+  clientName: contract.client?.name || '',
+  clientIdNumber: contract.client?.idNumber || '',
+  lotId: contract.lot?._id ? String(contract.lot._id) : null,
+  lotLabel: contract.lot?._id ? lotLabel(contract.lot) : '',
+  lotStatus: contract.lot?.status || null,
+  contractDate: contract.contractDate || null,
+  totalValue: contract.totalValue || 0,
+  termination: contract.termination || null,
+});
+
+/**
+ * Terminated contracts of the project, latest termination first. Sellers only see their own sales.
+ * Filters: `type`, `from`/`to` (termination date, YYYY-MM-DD), `search` (buyer name or id number), `lotId`.
+ */
+export const listTerminatedContracts = async ({ tenantId, companyId, user = {}, query = {} }) => {
+  const match = { tenantId: toId(tenantId), companyId: toId(companyId), status: CONTRACT_TERMINATED };
+  if (TERMINATION_TYPES.includes(query.type)) match['termination.type'] = query.type;
+  if (SELLER_ROLES.includes(user.role)) match.sellerId = toId(user.userId);
+  if (mongoose.isValidObjectId(query.lotId)) match.lot = toId(query.lotId);
+  const from = query.from ? parseBusinessDate(String(query.from), null) : null;
+  const to = query.to ? parseBusinessDate(String(query.to), null) : null;
+  if (from || to) {
+    match['termination.date'] = {};
+    if (from) match['termination.date'].$gte = new Date(`${bogotaDay(from)}T00:00:00-05:00`);
+    if (to) match['termination.date'].$lte = new Date(`${bogotaDay(to)}T23:59:59.999-05:00`);
+  }
+  if (query.search && String(query.search).trim()) {
+    const pattern = escapeRegex(String(query.search).trim());
+    const clients = await Client.find({
+      tenantId, companyId, $or: [{ name: { $regex: pattern, $options: 'i' } }, { idNumber: { $regex: pattern, $options: 'i' } }],
+    }).distinct('_id');
+    match.client = { $in: clients };
+  }
+
+  const page = Math.max(1, parseInt(query.page, 10) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 20));
+  const [total, contracts] = await Promise.all([
+    Contract.countDocuments(match),
+    Contract.find(match)
+      .sort({ 'termination.date': -1, updatedAt: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .populate('client', 'name idNumber')
+      .populate('lot', 'stage manzana lotNumber nomenclature propertyType status')
+      .lean(),
+  ]);
+  return {
+    data: contracts.map(terminatedRow),
+    pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+  };
+};
+
+/** The terminated contracts of a lot (its history), for the lot record. Sellers only see their own. */
+export const lotTerminationHistory = async ({ lotId, tenantId, user = {} }) => {
+  const match = { lot: lotId, tenantId, status: CONTRACT_TERMINATED };
+  if (SELLER_ROLES.includes(user.role)) match.sellerId = user.userId;
+  const contracts = await Contract.find(match)
+    .sort({ 'termination.date': -1 })
+    .populate('client', 'name idNumber')
+    .select('client lot contractDate totalValue termination sellerId')
+    .lean();
+  return contracts.map((c) => ({
+    _id: String(c._id),
+    clientId: c.client?._id ? String(c.client._id) : null,
+    clientName: c.client?.name || '',
+    clientIdNumber: c.client?.idNumber || '',
+    contractDate: c.contractDate || null,
+    totalValue: c.totalValue || 0,
+    termination: c.termination || null,
+  }));
+};
+
+/** Lot ids of the project with at least one terminated contract, with how many. */
+export const lotsWithTerminations = async ({ tenantId, companyId }) => {
+  const rows = await Contract.aggregate([
+    { $match: { tenantId: toId(tenantId), companyId: toId(companyId), status: CONTRACT_TERMINATED } },
+    { $group: { _id: '$lot', count: { $sum: 1 } } },
+  ]);
+  return new Map(rows.map((r) => [String(r._id), r.count]));
+};

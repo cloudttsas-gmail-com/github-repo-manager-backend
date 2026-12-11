@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import Lot from '../models/Lot.js';
 import Client from '../models/Client.js';
-import Contract from '../models/Contract.js';
+import Contract, { NOT_TERMINATED } from '../models/Contract.js';
 import Quota from '../models/Quota.js';
 import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
 import { logAudit } from '../utils/auditLogger.js';
@@ -13,6 +13,7 @@ import { buildSalePlan, PLAN_RULES_VERSION, toCalendarDate, toISODate } from '..
 import { getPaymentPlanPolicy } from '../services/paymentPlan.service.js';
 import { interestPolicyOf } from '../services/interestPolicy.service.js';
 import { escapeRegex } from '../utils/regex.js';
+import { lotTerminationHistory, lotsWithTerminations } from '../services/contractTermination.service.js';
 
 // What a sale or a reservation may set on a new buyer: contact data only, never consent, verification
 // flags or ownership fields
@@ -134,6 +135,7 @@ export const getLots = async (req, res, next) => {
       maxArea,
       showDeleted,
       expiresWithinDays,
+      terminated,
     } = req.query;
     const skip = (page - 1) * limit;
 
@@ -175,6 +177,11 @@ export const getLots = async (req, res, next) => {
     }
     if (sellerId) {
       query.sellerId = sellerId;
+    }
+    // Lots with at least one terminated contract (their history), whatever their status today
+    const terminations = await lotsWithTerminations({ tenantId, companyId });
+    if (terminated === 'true') {
+      query._id = { $in: [...terminations.keys()].map((lotId) => new mongoose.Types.ObjectId(lotId)) };
     }
     if (minArea || maxArea) {
       query.area = {};
@@ -237,7 +244,7 @@ export const getLots = async (req, res, next) => {
       .map((l) => l._id);
 
     if (soldLotsWithoutSeller.length > 0) {
-      const contracts = await Contract.find({ lot: { $in: soldLotsWithoutSeller } })
+      const contracts = await Contract.find({ lot: { $in: soldLotsWithoutSeller }, status: NOT_TERMINATED })
         .populate({
           path: 'sellerId',
           populate: { path: 'accountId', select: 'fullName' },
@@ -258,6 +265,9 @@ export const getLots = async (req, res, next) => {
         return l;
       });
     }
+
+    // How many terminated contracts each lot has (0 for most)
+    lots = lots.map((l) => ({ ...l, terminatedCount: terminations.get(String(l._id)) || 0 }));
 
     res.status(200).json({
       success: true,
@@ -306,9 +316,12 @@ export const getLot = async (req, res, next) => {
       });
     }
 
+    // Its terminated contracts (desistimientos): the lot's history
+    const terminatedContracts = await lotTerminationHistory({ lotId: lot._id, tenantId, user: req.user });
+
     res.status(200).json({
       success: true,
-      data: lot,
+      data: { ...lot, terminatedContracts },
     });
   } catch (error) {
     next(error);
@@ -444,7 +457,7 @@ export const deleteLot = async (req, res, next) => {
     const activeContract = await Contract.findOne({ 
       lot: lot._id, 
       tenantId,
-      status: { $ne: 'ANULADO' } 
+      status: { $nin: ['ANULADO', 'TERMINADO'] },
     }).populate('client');
 
     if (activeContract) {
@@ -983,7 +996,8 @@ export const getLotSaleDetail = async (req, res, next) => {
     const { id } = req.params; // lotId
     const { tenantId, companyId } = req.user; 
 
-    const contract = await Contract.findOne({ lot: id, companyId, tenantId })
+    // The sale in force: a terminated contract stays in the lot's history, not here
+    const contract = await Contract.findOne({ lot: id, companyId, tenantId, status: NOT_TERMINATED })
       .sort({ createdAt: -1 })
       .populate({
         path: 'client',
@@ -1234,7 +1248,7 @@ export const assignLotSeller = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'No se puede vincular asesor a un lote eliminado' });
     }
 
-    const contract = await Contract.findOne({ lot: lot._id, tenantId, companyId });
+    const contract = await Contract.findOne({ lot: lot._id, tenantId, companyId, status: NOT_TERMINATED }).sort({ createdAt: -1 });
     if (!contract) {
       return res.status(400).json({ success: false, message: 'Este lote no tiene un contrato asociado para vincular asesor' });
     }

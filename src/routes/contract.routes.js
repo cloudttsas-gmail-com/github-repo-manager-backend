@@ -7,12 +7,16 @@ import {
   listMyDeadlineChanges,
   seeMyDeadlineChanges,
   createOtrosi,
+  terminateContract,
+  getTerminatedContracts,
 } from '../controllers/contract.controller.js';
 import { protect, checkPermission, checkAnyPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { uploadDocument } from '../middleware/upload.js';
+import validate from '../middleware/validate.js';
+import { terminateContractValidation } from '../validators/contract.validators.js';
 
 const router = express.Router();
 
@@ -38,6 +42,13 @@ router.post('/deadline-changes/seen',
   seeMyDeadlineChanges,
 );
 
+// Terminated contracts of the project (the lots list also filters lots with a termination)
+router.get('/terminated',
+  companyMiddleware,
+  checkAnyPermission([PERMISSIONS.LOTES_VIEW, PERMISSIONS.CLIENTES_DETAILS]),
+  getTerminatedContracts,
+);
+
 // Legal state and plan changes registered on a contract (approved outside Operix)
 router.put('/:id/legal-status',
   uploadDocument.single('document'),
@@ -60,6 +71,15 @@ router.post('/:id/otrosi',
   companyMiddleware,
   checkPermission(PERMISSIONS.CONTRATOS_LEGAL),
   createOtrosi,
+);
+
+// «Terminar contrato»: ends a sold contract and frees its lot (optional PDF: acta or letter)
+router.post('/:id/terminate',
+  uploadDocument.single('document'),
+  companyMiddleware,
+  checkPermission(PERMISSIONS.CONTRATOS_TERMINATE),
+  validate(terminateContractValidation),
+  terminateContract,
 );
 
 export default router;
