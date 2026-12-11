@@ -86,4 +86,19 @@ describe('Superadmin project picker', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.success).toBe(true);
   });
+
+  // The register route has a rate limit: these reuse the two sign-ups above
+  it('the superadmin creates a project in the inmobiliaria given by tenantId', async () => {
+    const res = await request(app).post('/api/companies').set('Authorization', `Bearer ${ctx.superadmin}`)
+      .send({ name: `Nuevo ${stamp}`, propertyType: 'casas', tenantId: ctx.otherTenantId });
+    expect(res.statusCode).toBe(201);
+    expect(String(res.body.data.company.tenantId)).toBe(String(ctx.otherTenantId));
+    expect(res.body.data.company.propertyType).toBe('casas');
+  });
+
+  it('a project without an inmobiliaria is refused (it would land in the platform tenant)', async () => {
+    const res = await request(app).post('/api/companies').set('Authorization', `Bearer ${ctx.superadmin}`).send({ name: `Sin ${stamp}` });
+    expect(res.statusCode).toBe(400);
+    expect(await Company.countDocuments({ tenantId: ctx.platformTenantId, name: `Sin ${stamp}` })).toBe(0);
+  });
 });

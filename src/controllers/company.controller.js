@@ -108,6 +108,11 @@ export const createCompany = async (req, res, next) => {
     if (!name) {
       return next(new AppError('Company name is required', 400));
     }
+    // The superadmin creates the project in the inmobiliaria it names (tenantMiddleware set it as the
+    // context); without one it would land in the platform's own tenant
+    if (req.user.role === 'superadmin' && !req.body.tenantId) {
+      return next(new AppError('Elige la inmobiliaria del proyecto', 400));
+    }
 
     // Basic slugification
     const baseSlug = name
