@@ -126,6 +126,8 @@ export const generateReceiptStream = async (data, res) => {
     receiptNumber,
     quotaNumber,
     amount,
+    // Part of the amount that paid late interest; the quotas got the rest
+    lateInterestPaid = 0,
     date,
     clientName,
     clientId,
@@ -341,12 +343,21 @@ export const generateReceiptStream = async (data, res) => {
   const projectConceptPrefix = projectName ? `Proyecto ${projectName} - ` : '';
   const noun = { lotes: 'Lote', casas: 'Casa', apartamentos: 'Apartamento', locales: 'Local' }[propertyType] || 'Inmueble';
   const concept = severalQuotas ? `Abono cuotas ${String(quotaNumber).replace('SEPARACIÓN', 'separación')}` : isSeparation ? 'Abono de separación' : `Abono cuota ${quotaNumber}`;
-  doc.text(`${concept} - ${projectConceptPrefix}${noun}: ${lotInfo}`, 40, tableY + 27, { width: 432, height: 16, ellipsis: true });
-  doc.text(
-    `$ ${amount.toLocaleString('es-CO', { minimumFractionDigits: 2 })}`,
-    477, tableY + 27,
-    { width: 95, align: 'right' }
-  );
+  const money = (value) => `$ ${value.toLocaleString('es-CO', { minimumFractionDigits: 2 })}`;
+  if (lateInterestPaid > 0) {
+    // The payment covered the late interest first: two lines in the same row
+    doc.fontSize(8);
+    doc.text('Intereses de mora', 40, tableY + 23, { width: 432, height: 10, ellipsis: true });
+    doc.text(money(lateInterestPaid), 477, tableY + 23, { width: 95, align: 'right' });
+    if (amount - lateInterestPaid > 0) {
+      doc.text(`${concept} - ${projectConceptPrefix}${noun}: ${lotInfo}`, 40, tableY + 34, { width: 432, height: 10, ellipsis: true });
+      doc.text(money(amount - lateInterestPaid), 477, tableY + 34, { width: 95, align: 'right' });
+    }
+    doc.fontSize(8.5);
+  } else {
+    doc.text(`${concept} - ${projectConceptPrefix}${noun}: ${lotInfo}`, 40, tableY + 27, { width: 432, height: 16, ellipsis: true });
+    doc.text(money(amount), 477, tableY + 27, { width: 95, align: 'right' });
+  }
 
   // Total Row
   doc.fontSize(8.5).font('Helvetica-Bold').text('Total COP', 350, tableY + 53, { width: 120, align: 'right' });

@@ -1,4 +1,4 @@
-import Quota from '../models/Quota.js';
+import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import UsuryRate from '../models/UsuryRate.js';
 import { graceEndDay } from '../utils/businessDays.js';
@@ -164,33 +164,45 @@ export const describeLatePolicy = (late) => {
 };
 
 /**
- * Late interest of a contract today: with the policy copied in the contract at the sale, or the
- * project's when it has none (imported contracts). Adds `note` (describeLatePolicy) when it is on.
+ * Late interest of a contract on a day (today by default): with the policy copied in the contract at
+ * the sale, or the project's when it has none (imported contracts). The quotas are taken as they stood
+ * that day: what was paid on it or later is taken back, so a payment dated in the past pays the
+ * interest owed on its date. `accrued` is the interest caused up to that day, `paid` what approved
+ * payments dated up to it already covered, and `total` what is still owed (accrued − paid, never
+ * below 0). `excludeAttemptId` leaves out a payment being edited or approved. Adds `note`
+ * (describeLatePolicy) when it is on.
  */
-export const contractLateInterest = async (contract, { now = new Date(), policy, quotas: given } = {}) => {
+export const contractLateInterest = async (contract, { now = new Date(), policy, excludeAttemptId } = {}) => {
   const idOf = (ref) => ref?._id || ref;
   const late = policy?.late
     || (contract.interestPolicy ? resolveInterestPolicy({}, contract.interestPolicy).late : (await interestPolicyOf(idOf(contract.tenantId), idOf(contract.companyId))).late);
   const today = toDay(now);
-  if (!late.enabled) return computeLateInterest({ late, today });
+  if (!late.enabled) return { ...computeLateInterest({ late, today }), accrued: 0, paid: 0 };
 
-  const quotas = (given || await Quota.find({ contract: contract._id, status: { $ne: 'pagado' } }).lean())
-    .map((q) => (typeof q.toObject === 'function' ? q.toObject() : q))
-    .filter((q) => q.status !== 'pagado');
-  const owing = quotas.filter((q) => (Number(q.value) || 0) > (Number(q.amountPaid) || 0) && q.dueDate && toDay(q.dueDate) < today);
-  const ids = owing.map((q) => q._id);
+  // A quota cancelled with its terminated contract owes nothing; a charge (the lot transfer fee)
+  // is not financed capital and causes no late interest
+  const quotas = await Quota.find({ contract: contract._id, status: { $ne: QUOTA_CANCELLED }, concept: { $in: [null, ''] } }).lean();
+  const ids = quotas.map((q) => q._id);
   const attempts = ids.length
-    ? await PaymentAttempt.find({ 'quotas.quotaId': { $in: ids } }).select('quotas fechaPago status appliedToQuotas quotaValue createdAt').lean()
+    ? await PaymentAttempt.find({ 'quotas.quotaId': { $in: ids }, ...(excludeAttemptId ? { _id: { $ne: excludeAttemptId } } : {}) })
+      .select('quotas fechaPago status appliedToQuotas quotaValue createdAt lateInterestPaid').lean()
     : [];
   const paymentsOf = new Map(ids.map((id) => [String(id), []]));
-  for (const attempt of attempts.filter(isAppliedToQuotas)) {
+  let paid = 0;
+  for (const attempt of attempts) {
+    const day = toDay(attempt.fechaPago || attempt.createdAt);
+    if (attempt.status === 'APROBADO' && day <= today) paid += Number(attempt.lateInterestPaid) || 0;
+    if (!isAppliedToQuotas(attempt)) continue;
     for (const entry of attempt.quotas || []) {
-      paymentsOf.get(String(entry.quotaId))?.push({ date: attempt.fechaPago || attempt.createdAt, amount: entry.amount });
+      paymentsOf.get(String(entry.quotaId))?.push({ date: day, amount: Number(entry.amount) || 0 });
     }
   }
-  const usuryRates = await UsuryRate.find().select('validFrom validTo usuryEA').lean();
-  const result = computeLateInterest({
-    quotas: owing.map((q) => ({ ...q, payments: paymentsOf.get(String(q._id)) })), late, today, usuryRates,
+  const asOfToday = quotas.map((quota) => {
+    const payments = paymentsOf.get(String(quota._id));
+    const fromToday = payments.filter((p) => p.date >= today).reduce((sum, p) => sum + p.amount, 0);
+    return { ...quota, amountPaid: Math.max(0, (Number(quota.amountPaid) || 0) - fromToday), payments: payments.filter((p) => p.date < today) };
   });
-  return { ...result, note: describeLatePolicy(late) };
+  const usuryRates = await UsuryRate.find().select('validFrom validTo usuryEA').lean();
+  const result = computeLateInterest({ quotas: asOfToday, late, today, usuryRates });
+  return { ...result, accrued: result.total, paid, total: Math.max(0, result.total - paid), note: describeLatePolicy(late) };
 };
