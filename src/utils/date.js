@@ -5,7 +5,12 @@
  */
 export const parseExcelDate = (val) => {
   if (!val) return null;
-  if (val instanceof Date) return val;
+  // A date cell (read with cellDates) comes as local midnight of its day: keep that calendar day,
+  // at noon in Bogotá like the text dates, so the server's time zone never moves it
+  if (val instanceof Date) {
+    if (isNaN(val.getTime())) return null;
+    return new Date(Date.UTC(val.getFullYear(), val.getMonth(), val.getDate(), 17));
+  }
 
   if (typeof val === 'number') {
     // Excel date serial number (days since 1900-01-01)
@@ -24,6 +29,22 @@ export const parseExcelDate = (val) => {
 
   const d = new Date(val);
   return isNaN(d.getTime()) ? null : d;
+};
+
+/** Number format of the date cells Operix writes in its spreadsheets (day first). */
+export const EXCEL_DATE_FORMAT = 'dd/mm/yyyy';
+
+/**
+ * The Excel serial number (whole days since 1899-12-30) of the day a date falls on in Bogotá, for a
+ * real date cell: Excel shows it with EXCEL_DATE_FORMAT and the import reads it back as the same day.
+ * null without a valid date.
+ */
+export const excelDateSerial = (date) => {
+  if (!date) return null;
+  const d = new Date(date);
+  if (isNaN(d.getTime())) return null;
+  const [year, month, day] = d.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' }).split('-').map(Number);
+  return Date.UTC(year, month - 1, day) / 86400000 + 25569;
 };
 
 /**
