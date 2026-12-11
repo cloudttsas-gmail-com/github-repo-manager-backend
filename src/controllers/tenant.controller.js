@@ -19,7 +19,6 @@ export const createTenantWithAdmin = async (req, res, next) => {
       fullName, 
       email, 
       password, 
-      plan, 
       nit, 
       documentoIdentidad, 
       tenantAddress, 
@@ -47,7 +46,6 @@ export const createTenantWithAdmin = async (req, res, next) => {
     // 1. Create the Tenant
     const newTenant = await Tenant.create({
       name: tenantName,
-      plan: plan || 'basic',
       status: 'active',
       nit: nit,
       address: tenantAddress,
@@ -126,7 +124,6 @@ export const updateTenant = async (req, res, next) => {
     const { id } = req.params;
     const { 
       name, 
-      plan, 
       subscriptionStart, 
       subscriptionEnd, 
       activeModules, 
@@ -144,7 +141,6 @@ export const updateTenant = async (req, res, next) => {
 
     const statusBefore = tenant.status;
     if (name) tenant.name = name;
-    if (plan) tenant.plan = plan;
     if (subscriptionStart) tenant.subscriptionStart = subscriptionStart;
     if (subscriptionEnd) tenant.subscriptionEnd = subscriptionEnd;
     if (activeModules) tenant.activeModules = activeModules;

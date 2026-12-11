@@ -4,7 +4,7 @@ import Company from '../models/Company.js';
 
 /**
  * Tenant middleware — verifies the tenant from JWT is active.
- * Injects req.tenant = { id, name, plan, status }
+ * Injects req.tenant = { id, name, status }
  * Must be used AFTER protect middleware.
  */
 export const tenantMiddleware = async (req, res, next) => {
@@ -56,7 +56,6 @@ export const tenantMiddleware = async (req, res, next) => {
     // Unify context into req.user
     req.user.tenantId = tenant._id;
     req.user.tenantName = tenant.name;
-    req.user.tenantPlan = tenant.plan;
     req.user.isTenantAdmin = (user.role === 'tenant_admin' || user.role === 'superadmin');
 
     next();

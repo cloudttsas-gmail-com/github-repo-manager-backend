@@ -65,7 +65,7 @@ describe('Operix messages to the inmobiliarias', () => {
 
   /** A tenant with its first tenant_admin, straight in the database. */
   const seedTenant = async ({ adminPhone = '3001112233', tenantPhone, status = 'active', subscriptionEnd, optIn = false, name } = {}) => {
-    const tenant = await Tenant.create({ name: name || `Seed ${stamp} ${createdTenants.length}`, status, phone: tenantPhone, subscriptionEnd, plan: 'premium', platformMessages: { marketingOptIn: optIn } });
+    const tenant = await Tenant.create({ name: name || `Seed ${stamp} ${createdTenants.length}`, status, phone: tenantPhone, subscriptionEnd, platformMessages: { marketingOptIn: optIn } });
     createdTenants.push(tenant._id);
     const account = await UserAccount.create({ email: `seed.${stamp}.${createdTenants.length}@tenant-msgs.test`, passwordHash: password, fullName: 'Laura Gómez', phone: adminPhone || '' });
     await User.create({ accountId: account._id, tenantId: tenant._id, role: 'tenant_admin' });
