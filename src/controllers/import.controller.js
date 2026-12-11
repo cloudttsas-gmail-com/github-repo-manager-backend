@@ -103,6 +103,28 @@ const initialQuotaNumbers = (row) => [...new Set(Object.keys(row || {})
   .filter((n) => n > 0))]
   .sort((a, b) => a - b);
 
+/** Highest regular quota (CUOTA n / CUOTA #n, any n) with a paid amount in the row; 0 without payments. */
+const highestPaidQuota = (row) => Object.keys(row || {}).reduce((max, k) => {
+  const m = normalizeHeader(k).match(/^cuota\s*#?\s*(\d+)$/);
+  if (!m || !(parseNumStringWithLocalization(row[k]) > 0)) return max;
+  return Math.max(max, Number(m[1]));
+}, 0);
+
+/**
+ * Makes NUMERO DE CUOTAS cover every paid quota of the row, so no payment is dropped: without a
+ * count it becomes the highest paid quota. Returns the warning to show ('' when nothing changes).
+ */
+const fitQuotaCount = (row, contractInfo, where) => {
+  const highest = highestPaidQuota(row);
+  const count = contractInfo.installmentsCount || 0;
+  if (!highest || highest <= count) return '';
+  if (!count) {
+    contractInfo.installmentsCount = highest;
+    return `${where}: sin NUMERO DE CUOTAS; se tomaron ${highest} cuotas por los pagos del archivo`;
+  }
+  return `${where}: NUMERO DE CUOTAS es ${count} pero hay pagos hasta la cuota ${highest}; se importan todos los pagos`;
+};
+
 /** Values of ESTADO DEL LOTE. Vendido is a signed sale (as FIRMADO in CONTRATOS). */
 const LOT_STATES = ['disponible', 'apartado', 'vendido'];
 const SIGNED_STATUSES = ['FIRMADO', 'FIRMADO SOLO RL'];
@@ -234,7 +256,9 @@ const quotasOf = (row, { contractId, contractInfo, initialNumbers, base, mark })
   const installmentValue = contractInfo.installmentValue || 0;
   const startDate = contractInfo.startDate || new Date();
   const { paymentDay } = contractInfo;
-  for (let j = 1; j <= installmentsCount; j++) {
+  // Never fewer than the paid quotas in the file (a short or missing NUMERO DE CUOTAS drops no payment)
+  const lastQuota = Math.max(installmentsCount, highestPaidQuota(row));
+  for (let j = 1; j <= lastQuota; j++) {
     const valFromExcel = parseNumStringWithLocalization(getValMulti(row, `CUOTA ${j}`, `CUOTA #${j}`));
     const dueDate = new Date(startDate);
     dueDate.setMonth(dueDate.getMonth() + (j - 1));
@@ -488,11 +512,8 @@ export const importExcel = async (req, res) => {
 
         // Check if there are any initial or normal quotas in this row
         const hasInitialQuotas = initialNumbers.some((j) => parseNumStringWithLocalization(getVal(row, `CUOTA INICIAL ${j}`)) > 0);
-        // New format: CUOTA #1..#36. Old format: CUOTA 1..24. Supported up to 36.
-        const maxQuotas = 36;
-        const hasNormalQuotas = Array.from({ length: maxQuotas }, (_, k) => k + 1).some((j) =>
-          parseNumStringWithLocalization(getValMulti(row, `CUOTA ${j}`, `CUOTA #${j}`)) > 0,
-        );
+        // CUOTA #n (new format) or CUOTA n (old format), any n
+        const hasNormalQuotas = highestPaidQuota(row) > 0;
         const hasAnyPayments = hasInitialQuotas || hasNormalQuotas;
 
         // Skip client/contract creation if:
@@ -514,6 +535,9 @@ export const importExcel = async (req, res) => {
         }
 
         if (skipBuyer) {
+          if (lotStatus === 'vendido' && !realCedula && !hasAnyPayments) {
+            warnings.push(`Fila ${rowNum}: Vendido sin cédula ni pagos; el lote queda vendido, pero no se crean el comprador ni el contrato, ni se guardan el Proceso Juridico ni las observaciones de esta fila`);
+          }
           summary.rowsProcessed++;
           continue;
         }
@@ -565,6 +589,12 @@ export const importExcel = async (req, res) => {
             companyId,
           };
           if (sellerId) summary.contractsWithAdvisor++;
+          if (isFirmado) {
+            const quotaWarning = fitQuotaCount(row, contractInfo, `Fila ${rowNum}`);
+            if (quotaWarning) warnings.push(quotaWarning);
+          } else if (hasAnyPayments) {
+            warnings.push(`Fila ${rowNum}: el contrato no está firmado (${contractStatus}); los pagos de las cuotas de esta fila no se importan`);
+          }
 
           if (!contract) {
             contract = { ...contractInfo, _id: new mongoose.Types.ObjectId() };
@@ -630,6 +660,8 @@ export const importExcel = async (req, res) => {
           continue;
         }
         const contractInfo = contractDataOf(row);
+        const quotaWarning = fitQuotaCount(row, contractInfo, where);
+        if (quotaWarning) warnings.push(quotaWarning);
         const termination = parseTermination({
           type,
           date: parseExcelDate(getValMulti(row, 'FECHA TERMINACION', 'FECHA DE TERMINACION')) || '',

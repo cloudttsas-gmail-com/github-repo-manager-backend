@@ -349,6 +349,56 @@ describe('Full import v2', () => {
     });
   });
 
+  describe('quota count and dates from the matrix', () => {
+    let res;
+    beforeAll(async () => {
+      res = await upload(book([
+        // No NUMERO DE CUOTAS: the payments up to CUOTA #4 set it
+        makeRow(base(61, { 'ESTADO DEL LOTE': 'Vendido', 'NUMERO DE CUOTAS ': '', normal: [[100], [100], [100], [50.5]] })),
+        // NUMERO DE CUOTAS 2 but paid up to CUOTA #5: nothing is dropped
+        makeRow(base(62, { 'ESTADO DEL LOTE': 'Vendido', 'NUMERO DE CUOTAS ': 2, 'VALOR CUOTA': 100, normal: [[100], [100], [100], [100], [70]] })),
+        // Vendido without cédula nor payments: skipped, but said
+        makeRow(base(63, { 'ESTADO DEL LOTE': 'Vendido', CEDULA: '', OBSERVACIONES: 'Proceso pendiente' })),
+        // The same day as a date cell, a text and a serial
+        makeRow(base(64, { 'ESTADO DEL LOTE': 'Vendido', 'FECHA CONTRATO (SELECCIONAR)': new Date(Date.UTC(2025, 0, 10)) })),
+        makeRow(base(65, { 'ESTADO DEL LOTE': 'Vendido', 'FECHA CONTRATO (SELECCIONAR)': '10/01/2025' })),
+        makeRow(base(66, { 'ESTADO DEL LOTE': 'Vendido', 'FECHA CONTRATO (SELECCIONAR)': 45667 })),
+        // Apartado with payments: no quotas (only signed sales get them), and it says so
+        makeRow(base(67, { 'ESTADO DEL LOTE': 'Apartado', normal: [[300]] })),
+      ]));
+    });
+
+    it('without NUMERO DE CUOTAS takes the highest paid quota as the count and warns', async () => {
+      expect(res.statusCode).toBe(200);
+      const contract = await contractOf(61);
+      expect(contract.installmentsCount).toBe(4);
+      const quotas = await Quota.find({ contract: contract._id, type: 'normal' }).sort({ number: 1 });
+      expect(quotas.map((x) => x.amountPaid)).toEqual([100, 100, 100, 50.5]);
+      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/^Fila \d+: sin NUMERO DE CUOTAS; se tomaron 4 cuotas por los pagos del archivo/)]));
+    });
+
+    it('with a smaller NUMERO DE CUOTAS still imports every paid quota and warns', async () => {
+      const contract = await contractOf(62);
+      const quotas = await Quota.find({ contract: contract._id, type: 'normal' }).sort({ number: 1 });
+      expect(quotas.map((x) => x.amountPaid)).toEqual([100, 100, 100, 100, 70]);
+      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/NUMERO DE CUOTAS es 2 pero hay pagos hasta la cuota 5/)]));
+    });
+
+    it('a Vendido row without cédula nor payments is skipped with a warning', async () => {
+      expect(await contractOf(63)).toBeNull();
+      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/Vendido sin cédula ni pagos.*Proceso Juridico/)]));
+    });
+
+    it('payments on a sale that is not signed are not imported, and it says so', async () => {
+      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/no está firmado \(APARTADO\); los pagos .* no se importan/)]));
+    });
+
+    it('a date cell, a DD/MM/YYYY text and a serial store the same day', async () => {
+      const dates = await Promise.all([64, 65, 66].map(async (n) => (await contractOf(n)).contractDate.toISOString()));
+      expect(dates).toEqual(['2025-01-10T17:00:00.000Z', '2025-01-10T17:00:00.000Z', '2025-01-10T17:00:00.000Z']);
+    });
+  });
+
   describe('Validar sin importar (dryRun)', () => {
     it('answers the same summary, errors and warnings and writes nothing', async () => {
       const counts = async () => Promise.all([Lot, Client, Contract, Quota, PaymentAttempt].map((M) => M.countDocuments({ companyId: org.companyId })))
