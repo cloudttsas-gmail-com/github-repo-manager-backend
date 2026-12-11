@@ -176,7 +176,10 @@ export const updateCompany = async (req, res, next) => {
       return next(new AppError('Solo puedes configurar los proyectos que tienes asignados', 403));
     }
 
-    const company = await Company.findOne({ _id: companyId, tenantId });
+    // The superadmin configures the project chosen in the top bar, whatever tenant it belongs to
+    const company = role === 'superadmin'
+      ? await Company.findById(companyId)
+      : await Company.findOne({ _id: companyId, tenantId });
 
     if (!company) {
       return next(new AppError('Company not found', 404));
