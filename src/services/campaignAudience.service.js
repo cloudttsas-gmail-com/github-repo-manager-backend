@@ -9,6 +9,7 @@ import { buildStatementSummary, bogotaDay } from './statementSummary.service.js'
 import { withPromiseStates } from './collectionActions.service.js';
 import { weeklyWhatsAppContacts } from './contactPolicy.service.js';
 import { ARREARS_RANGES } from './arrears.service.js';
+import { whatsappNumber } from '../utils/phone.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const toId = (value) => new mongoose.Types.ObjectId(String(value));
@@ -34,13 +35,11 @@ export const EXCLUSION_REASONS = {
   weekly_limit: 'Ya llegó al límite de mensajes de la semana',
 };
 
-/** A Colombian mobile (3XX XXX XXXX) as +57…, or null: sends go to WhatsApp, never to landlines. */
-export const mobilePhone = (phone) => {
-  const digits = String(phone || '').replace(/\D/g, '');
-  if (/^573\d{9}$/.test(digits)) return `+${digits}`;
-  if (/^3\d{9}$/.test(digits)) return `+57${digits}`;
-  return null;
-};
+/**
+ * A buyer's WhatsApp as E.164, or null: a Colombian mobile (3XX XXX XXXX, with or without 57) or
+ * another country's number saved with its code (+…). Sends go to WhatsApp, never to landlines.
+ */
+export const mobilePhone = (phone) => whatsappNumber(phone, { bareInternational: false });
 
 /** The filters a send accepts, cleaned up: anything unknown is dropped. */
 export const normalizeFilters = (input = {}) => {

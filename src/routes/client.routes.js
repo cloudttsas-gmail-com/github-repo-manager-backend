@@ -16,6 +16,9 @@ import { buildStatementSummary, startOfBogotaDay } from '../services/statementSu
 import { overdueCutoff } from '../utils/businessDays.js';
 import { sendClientStatement, shareClientStatementLink, getClientStatementDeliveries } from '../controllers/statement.controller.js';
 import { escapeRegex } from '../utils/regex.js';
+import { phoneE164, samePhone } from '../utils/phone.js';
+
+const CLIENT_PHONE_ERROR = 'Escribe el celular del comprador con su indicativo (en Colombia, 10 dígitos).';
 import { contractsWithoutPlan } from '../services/pending.service.js';
 import { ARREARS_RANGES, LEGACY_ARREARS_RANGES } from '../services/arrears.service.js';
 
@@ -429,11 +432,14 @@ router.get('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_DETAI
 router.post('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_CREATE), async (req, res) => {
   try {
     const { tenantId, companyId, userId } = req.user;
-    const { name, idNumber, phone, email, address, behavior, password } = req.body;
+    const { name, idNumber, email, address, behavior, password } = req.body;
 
     if (!name || !idNumber) {
       return res.status(400).json({ success: false, message: 'Nombre y Cédula son obligatorios' });
     }
+    // Stored in E.164 (+573001234567); a Colombian number without its code gets +57
+    const phone = phoneE164(req.body.phone);
+    if (phone === null) return res.status(400).json({ success: false, message: CLIENT_PHONE_ERROR });
 
     // Check if client already exists in this company
     const existing = await Client.findOne({ idNumber, tenantId, companyId });
@@ -482,9 +488,17 @@ router.put('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_EDIT)
   try {
     const { tenantId, companyId } = req.user;
     const { id } = req.params;
-    const { name, idNumber, phone, email, address, behavior } = req.body;
+    const { name, idNumber, email, address, behavior } = req.body;
 
-    const previous = await Client.findOne({ _id: id, tenantId, companyId }).select('email');
+    const previous = await Client.findOne({ _id: id, tenantId, companyId }).select('email phone');
+    // A new phone goes in E.164; one that did not change (an old free-text value) is kept as it is
+    let phone = req.body.phone;
+    if (phone !== undefined && !(previous && samePhone(phone, previous.phone))) {
+      phone = phoneE164(phone);
+      if (phone === null) return res.status(400).json({ success: false, message: CLIENT_PHONE_ERROR });
+    } else if (previous && phone !== undefined) {
+      phone = previous.phone;
+    }
     const client = await Client.findOneAndUpdate(
       { _id: id, tenantId, companyId },
       { name, idNumber, phone, email, address, behavior },

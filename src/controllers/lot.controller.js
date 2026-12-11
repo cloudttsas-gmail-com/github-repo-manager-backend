@@ -13,11 +13,14 @@ import { buildSalePlan, PLAN_RULES_VERSION, toCalendarDate, toISODate } from '..
 import { getPaymentPlanPolicy } from '../services/paymentPlan.service.js';
 import { interestPolicyOf } from '../services/interestPolicy.service.js';
 import { escapeRegex } from '../utils/regex.js';
+import { phoneE164 } from '../utils/phone.js';
 
 // What a sale or a reservation may set on a new buyer: contact data only, never consent, verification
 // flags or ownership fields
 const BUYER_FIELDS = ['name', 'idNumber', 'phone', 'email', 'address', 'behavior'];
-const buyerFields = (data = {}) => Object.fromEntries(BUYER_FIELDS.filter((key) => data[key] !== undefined).map((key) => [key, data[key]]));
+// The phone goes in E.164 (+573001234567) when it can be read; otherwise as it was typed
+const buyerFields = (data = {}) => Object.fromEntries(BUYER_FIELDS.filter((key) => data[key] !== undefined)
+  .map((key) => [key, key === 'phone' ? (phoneE164(data.phone) ?? data.phone) : data[key]]));
 
 /** A buyer as the panel may see it: the data-validation token only travels in the message to the buyer */
 const withoutValidationToken = (client) => {

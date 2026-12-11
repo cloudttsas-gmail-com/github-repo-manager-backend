@@ -4,6 +4,7 @@ import User from '../models/User.js';
 import Company from '../models/Company.js';
 import AppError from '../utils/AppError.js';
 import { notifyStatusChange, sendWelcome, whatsappNumber } from '../services/tenantMessages.service.js';
+import { WHATSAPP_PHONE_ERROR } from '../utils/phone.js';
 
 /**
  * Superadmin can create a brand new Tenant (Enterprise) along with its first Tenant Administrator.
@@ -35,7 +36,7 @@ export const createTenantWithAdmin = async (req, res, next) => {
     }
     const adminWhatsApp = whatsappNumber(adminPhone);
     if (!adminWhatsApp) {
-      return next(new AppError('Escribe el WhatsApp del administrador: un celular colombiano de 10 dígitos o un número con su indicativo (+).', 400));
+      return next(new AppError(`WhatsApp del administrador: ${WHATSAPP_PHONE_ERROR}`, 400));
     }
 
     // Check if email already registered globally

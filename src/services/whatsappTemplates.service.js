@@ -8,6 +8,7 @@ import Lot from '../models/Lot.js';
 import Quota from '../models/Quota.js';
 import Contract from '../models/Contract.js';
 import { resolvePaymentPlanPolicy, toCalendarDate, dayInMonth, compareCalendar } from './paymentPlanRules.js';
+import { phoneE164 } from '../utils/phone.js';
 
 /**
  * WhatsApp notices of each company to its buyers.
@@ -48,13 +49,11 @@ const footer = (agency) => ({ type: 'FOOTER', text: String(agency || 'Operix').s
 const documentHeader = (handle) => ({ type: 'HEADER', format: 'DOCUMENT', example: { header_handle: [handle] } });
 const urlButton = (text, base, exampleSuffix) => ({ type: 'URL', text, url: `${base}{{1}}`, example: [`${base}${exampleSuffix}`] });
 
-/** +57… for the call button; Colombian mobiles (10 digits) and landlines (60X + 7 digits) get the country code. */
-export const internationalPhone = (phone) => {
-  const digits = String(phone || '').replace(/\D/g, '');
-  if (/^57\d{10}$/.test(digits)) return `+${digits}`;
-  if (/^3\d{9}$/.test(digits) || /^60\d{8}$/.test(digits)) return `+57${digits}`;
-  return null;
-};
+/**
+ * The number for the call button, in E.164: Colombian mobiles (10 digits) and landlines (60X + 7
+ * digits) get +57; another country's number needs its code (+…).
+ */
+export const internationalPhone = (phone) => phoneE164(phone) || null;
 
 const EXAMPLE = {
   client: 'Laura Gómez',

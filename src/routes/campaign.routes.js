@@ -10,7 +10,8 @@ import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { estimateCostUsd, WHATSAPP_RATES_CHECKED_AT, WHATSAPP_RATES_USD } from '../config/whatsappRates.js';
 import { logAudit } from '../utils/auditLogger.js';
-import { buildAudience, EXCLUSION_REASONS, mobilePhone, normalizeFilters } from '../services/campaignAudience.service.js';
+import { buildAudience, EXCLUSION_REASONS, normalizeFilters } from '../services/campaignAudience.service.js';
+import { whatsappNumber, WHATSAPP_PHONE_ERROR } from '../utils/phone.js';
 import AuditLog from '../models/AuditLog.js';
 import { claimPaymentRequest } from '../utils/idempotency.js';
 import { campaignTemplates, lastPayments, recipientValues, renderBody, sendComponents } from '../services/campaignTemplates.service.js';
@@ -364,8 +365,9 @@ router.post('/:id/cancel', canSend, async (req, res, next) => {
 router.post('/test', canSend, async (req, res, next) => {
   try {
     if (process.env.ENABLE_NOTIFICATIONS !== 'true') return notificationsOff(res);
-    const phone = mobilePhone(req.body?.phone);
-    if (!phone) return badRequest(res, 'Escribe un celular colombiano de 10 dígitos.');
+    // A phone of the team: a Colombian mobile or another country's number with its code
+    const phone = whatsappNumber(req.body?.phone);
+    if (!phone) return badRequest(res, WHATSAPP_PHONE_ERROR);
     // The test carries a real buyer's data: limited and recorded in the audit
     const recent = await AuditLog.countDocuments({ userId: req.user.userId, action: 'TEST_CAMPAIGN', createdAt: { $gte: new Date(Date.now() - TEST_WINDOW_MS) } });
     if (recent >= TEST_LIMIT) return res.status(429).json({ success: false, message: 'Ya enviaste muchas pruebas en la última hora. Intenta más tarde.' });

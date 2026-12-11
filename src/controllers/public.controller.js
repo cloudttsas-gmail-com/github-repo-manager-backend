@@ -15,6 +15,7 @@ import { loadStatement, toStatementPdfData, lotLabel } from '../services/stateme
 import { parseBusinessDate } from '../utils/dates.js';
 import { resolveBankChoice } from '../utils/bankAccounts.js';
 import { parsePositiveAmount } from '../utils/math.js';
+import { phoneE164, samePhone } from '../utils/phone.js';
 
 /**
  * Generate a dynamic PDF receipt for a paid quota (Public endpoint)
@@ -392,7 +393,7 @@ export const reportPayment = async (req, res, next) => {
     const contactClient = await Client.findById(contract.client).select('phone email');
     const cleanPhone = String(phone || '').trim();
     const cleanEmail = String(email || '').trim();
-    if (cleanPhone && cleanPhone !== String(contactClient?.phone || '')) reportedContact.push(`celular ${cleanPhone}`);
+    if (cleanPhone && !samePhone(cleanPhone, contactClient?.phone)) reportedContact.push(`celular ${cleanPhone}`);
     if (cleanEmail && cleanEmail.toLowerCase() !== String(contactClient?.email || '').toLowerCase()) reportedContact.push(`correo ${cleanEmail}`);
     const contactNote = reportedContact.length ? `Datos de contacto indicados en el pago: ${reportedContact.join(', ')}.` : '';
     const paymentObservations = [String(observations || '').trim(), contactNote].filter(Boolean).join('\n');
@@ -682,8 +683,10 @@ export const confirmClientValidation = async (req, res, next) => {
       client.email = email;
       emailChanged = true;
     }
-    if (phone && phone !== client.phone) {
-      client.phone = phone;
+    if (phone && !samePhone(phone, client.phone)) {
+      const confirmed = phoneE164(phone);
+      if (confirmed === null) return next(new AppError('Escribe tu celular con su indicativo (en Colombia, 10 dígitos).', 400));
+      client.phone = confirmed;
       phoneChanged = true;
     }
 

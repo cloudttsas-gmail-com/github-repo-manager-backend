@@ -417,11 +417,11 @@ describe('Initial quota deadline (API)', () => {
         expect(html).toContain('href="https://app.test/admin/clients/c/contracts/k"');
       });
 
-      it('team members keep a mobile (10 digits, starting with 3) for the WhatsApp notices', async () => {
+      it('team members keep a WhatsApp mobile, in E.164 with its country code, for the notices', async () => {
         const created = await request(app).post(`/api/admin-users/create?companyId=${a.companyId}`).set(auth(a.token))
           .send({ password, companyIds: [a.companyId], fullName: 'Member phone', email: email('phone'), role: 'jefe_cartera', phone: '+57 300 123 4567' });
         expect(created.statusCode).toBe(201);
-        expect(created.body.data.user.phone).toBe('3001234567');
+        expect(created.body.data.user.phone).toBe('+573001234567');
         const bad = await request(app).post(`/api/admin-users/create?companyId=${a.companyId}`).set(auth(a.token))
           .send({ password, companyIds: [a.companyId], fullName: 'Member bad', email: email('phone-bad'), role: 'jefe_cartera', phone: '12345' });
         expect(bad.statusCode).toBe(400);
@@ -430,10 +430,10 @@ describe('Initial quota deadline (API)', () => {
         const edited = await request(app).put(`/api/admin-users/update/${created.body.data.user.id}?companyId=${a.companyId}`).set(auth(a.token))
           .send({ phone: '310 555 0000' });
         expect(edited.statusCode).toBe(200);
-        expect(edited.body.data.user.phone).toBe('3105550000');
+        expect(edited.body.data.user.phone).toBe('+573105550000');
         // The team list brings it back, so «Editar» shows it and saving another change keeps it
         const list = await request(app).get(`/api/admin-users/all?companyId=${a.companyId}&limit=100`).set(auth(a.token));
-        expect(list.body.data.users.find((u) => u.id === created.body.data.user.id).phone).toBe('3105550000');
+        expect(list.body.data.users.find((u) => u.id === created.body.data.user.id).phone).toBe('+573105550000');
 
         const profile = await request(app).put(`/api/admin-users/profile?companyId=${a.companyId}`).set(auth(gerente.token))
           .send({ fullName: 'Member gerente', phone: '' });

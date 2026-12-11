@@ -7,6 +7,7 @@ import PlatformChatMessage from '../models/PlatformChatMessage.js';
 import PlatformMessagingSetting from '../models/PlatformMessagingSetting.js';
 import { PLATFORM_TEMPLATES, STALE_CLAIM_MS, fillTemplateBody, maskPhone, sendPlatformTemplate } from './platformWhatsapp.service.js';
 import { bogotaDay } from './statementSummary.service.js';
+import { whatsappNumber } from '../utils/phone.js';
 import { issuePasswordSetupToken, passwordSetupPath } from '../utils/passwordSetup.js';
 
 /**
@@ -68,17 +69,8 @@ export const validateMessagingSetting = (input = {}) => {
   return update;
 };
 
-/**
- * A WhatsApp number (+ and digits) from what was typed: Colombian mobiles get +57; other countries
- * need their code (11 to 15 digits, with or without +). Colombian landlines (57 + 60x) are not WhatsApp.
- */
-export const whatsappNumber = (phone) => {
-  const digits = String(phone || '').replace(/\D/g, '');
-  if (/^573\d{9}$/.test(digits)) return `+${digits}`;
-  if (/^3\d{9}$/.test(digits)) return `+57${digits}`;
-  if (!digits.startsWith('57') && digits.length >= 11 && digits.length <= 15) return `+${digits}`;
-  return null;
-};
+// A WhatsApp number (+ and digits) from what was typed: utils/phone.js, kept here for its callers
+export { whatsappNumber };
 
 const firstName = (fullName) => String(fullName || '').trim().split(/\s+/)[0] || '';
 
