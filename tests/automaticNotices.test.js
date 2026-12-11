@@ -19,6 +19,7 @@ import Message from '../src/models/Message.js';
 import AuditLog from '../src/models/AuditLog.js';
 import { whatsappService } from '../src/services/whatsapp.service.js';
 import { isWithinContactHours, resolveContactPolicy } from '../src/services/contactPolicy.service.js';
+import { isBusinessDay } from '../src/utils/businessDays.js';
 import {
   planQuotaReminders, processScheduledNotices, queuePaymentPlanNotice, queueRejectedPaymentNotice, resolveReminders, validateReminders,
 } from '../src/services/automaticNotices.service.js';
@@ -31,10 +32,14 @@ const password = 'Password123!';
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 
-// A weekday morning a few weeks ahead, inside the legal hours (never a Sunday or a holiday)
+// A morning a few weeks ahead, inside the legal hours, whose neighbour days (the quotas below fall
+// due from 1 day before to 3 days after) are business days: a holiday there moves a due date and
+// the reminders with it, so the cases would depend on the day the suite runs
+const bogotaYmd = (date) => new Date(date.getTime() - 5 * HOUR).toISOString().slice(0, 10);
+const calmAround = (at) => [-1, 0, 1, 2, 3].every((d) => isBusinessDay(bogotaYmd(new Date(at.getTime() + d * DAY))));
 const firstOpenMorning = (from) => {
   let at = new Date(from);
-  while (!isWithinContactHours(at, resolveContactPolicy()) || new Date(at.getTime() - 5 * HOUR).getUTCHours() !== 10) at = new Date(at.getTime() + HOUR);
+  while (!isWithinContactHours(at, resolveContactPolicy()) || new Date(at.getTime() - 5 * HOUR).getUTCHours() !== 10 || !calmAround(at)) at = new Date(at.getTime() + HOUR);
   return at;
 };
 const NOW = firstOpenMorning(Date.now() + 21 * DAY);
