@@ -308,6 +308,97 @@ describe('Contract clauses per project', () => {
       expect((await payRefund(open.contract._id, { amount: 1000 })).statusCode).toBe(400);
     });
 
+    it('corrects a refund payment (date, amount, method, note, support) with a reason; never more than owed', async () => {
+      await setClauses(MARBELLA);
+      const { contract } = await soldContract();
+      await terminate(contract._id);
+      const first = await payRefund(contract._id, { amount: 500000, note: 'Primer abono' });
+      const second = await payRefund(contract._id, { amount: 400000 });
+      const paymentId = first.body.data.payment._id;
+      const edit = (body, token = a.token, id = paymentId) => request(app)
+        .patch(`/api/contracts/${contract._id}/refund-payments/${id}?companyId=${a.companyId}`)
+        .set(auth(token)).send(body);
+
+      expect((await edit({ amount: 600000, reason: 'Valor mal escrito' }, vendedor.token)).statusCode).toBe(403);
+      expect((await edit({ amount: 600000 })).statusCode).toBe(400); // no reason
+      expect((await edit({ amount: 0, reason: 'x' })).statusCode).toBe(400);
+      // 1.200.000 + 400.000 > 1.500.000 owed
+      expect((await edit({ amount: 1200000, reason: 'x' })).statusCode).toBe(400);
+      expect((await edit({ date: isoDay(daysFromNow(2)), reason: 'x' })).statusCode).toBe(400);
+      expect((await edit({ method: 'bitcoin', reason: 'x' })).statusCode).toBe(400);
+      expect((await edit({ reason: 'Nada cambia', amount: 500000 })).statusCode).toBe(400);
+      expect((await edit({ amount: 1, reason: 'x' }, a.token, '64b000000000000000000000')).statusCode).toBe(404);
+
+      const ok = await request(app).patch(`/api/contracts/${contract._id}/refund-payments/${paymentId}?companyId=${a.companyId}`)
+        .set(auth(jefe.token))
+        .field('amount', '1100000').field('method', 'consignacion').field('note', 'Corregido').field('reason', 'El valor real fue 1.100.000')
+        .attach('document', Buffer.from('\x89PNG test'), { filename: 'soporte.png', contentType: 'image/png' });
+      expect(ok.statusCode).toBe(200);
+      expect(ok.body.data.refund).toMatchObject({ paidAmount: 1500000, balance: 0, status: 'devuelto' });
+      expect(ok.body.data.payment).toMatchObject({ amount: 1100000, method: 'consignacion', note: 'Corregido', documentUrl: 'https://files.test/contracts/test.pdf' });
+      let saved = await reload(contract._id);
+      expect(saved.termination.refund.settledAt).toBeTruthy();
+      const corrected = saved.termination.refund.payments.find((x) => String(x._id) === paymentId);
+      expect(corrected.corrections).toHaveLength(1);
+      expect(corrected.corrections[0]).toMatchObject({ reason: 'El valor real fue 1.100.000', before: { amount: 500000, method: 'transferencia', note: 'Primer abono' } });
+      const audit = await AuditLog.findOne({ tenantId: a.tenantId, action: 'UPDATE_REFUND_PAYMENT', targetId: contract._id }).lean();
+      expect(audit.details).toMatchObject({ reason: 'El valor real fue 1.100.000', before: { amount: 500000 }, after: { amount: 1100000 }, paidAfter: 1500000 });
+
+      // Back down: no longer settled; the support can be removed
+      const down = await edit({ amount: 300000, removeDocument: 'true', reason: 'Se devolvió menos' });
+      expect(down.statusCode).toBe(200);
+      expect(down.body.data.refund).toMatchObject({ paidAmount: 700000, balance: 800000, status: 'parcial' });
+      expect(down.body.data.payment.documentUrl).toBeUndefined();
+      saved = await reload(contract._id);
+      expect(saved.termination.refund.settledAt).toBeUndefined();
+      expect(saved.planHistory.filter((h) => h.kind === 'refund_payment')).toHaveLength(4);
+      expect(second.statusCode).toBe(201);
+
+      // Images are accepted when recording too; other files are not
+      const img = await request(app).post(`/api/contracts/${contract._id}/refund-payments?companyId=${a.companyId}`)
+        .set(auth(a.token))
+        .field('date', isoDay(new Date())).field('amount', '1000').field('method', 'efectivo')
+        .attach('document', Buffer.from('jpg'), { filename: 'foto.jpg', contentType: 'image/jpeg' });
+      expect(img.statusCode).toBe(201);
+      const txt = await request(app).post(`/api/contracts/${contract._id}/refund-payments?companyId=${a.companyId}`)
+        .set(auth(a.token))
+        .field('date', isoDay(new Date())).field('amount', '1000').field('method', 'efectivo')
+        .attach('document', Buffer.from('hola'), { filename: 'nota.txt', contentType: 'text/plain' });
+      expect(txt.statusCode).toBe(400);
+    });
+
+    it('voids a refund payment with a reason: kept in the history as «Anulado», out of the paid total', async () => {
+      await setClauses(MARBELLA);
+      const { contract } = await soldContract();
+      await terminate(contract._id);
+      const first = await payRefund(contract._id, { amount: 1000000 });
+      await payRefund(contract._id, { amount: 500000 });
+      const paymentId = first.body.data.payment._id;
+      const voidIt = (body, token = a.token) => request(app)
+        .post(`/api/contracts/${contract._id}/refund-payments/${paymentId}/void?companyId=${a.companyId}`)
+        .set(auth(token)).send(body);
+
+      expect((await voidIt({ reason: 'Duplicado' }, vendedor.token)).statusCode).toBe(403);
+      expect((await voidIt({})).statusCode).toBe(400);
+      const res = await voidIt({ reason: 'El cheque fue devuelto por el banco' }, contador.token);
+      expect(res.statusCode).toBe(200);
+      expect(res.body.data.refund).toMatchObject({ paidAmount: 500000, balance: 1000000, status: 'parcial' });
+      expect(res.body.data.payment).toMatchObject({ voidReason: 'El cheque fue devuelto por el banco' });
+      expect(res.body.data.payment.voidedAt).toBeTruthy();
+      expect((await voidIt({ reason: 'Otra vez' })).statusCode).toBe(400);
+
+      const saved = await reload(contract._id);
+      expect(saved.termination.refund.payments).toHaveLength(2);
+      expect(saved.termination.refund.settledAt).toBeUndefined();
+      // A voided payment cannot be edited; the balance it freed can be paid again
+      const edit = await request(app).patch(`/api/contracts/${contract._id}/refund-payments/${paymentId}?companyId=${a.companyId}`)
+        .set(auth(a.token)).send({ amount: 10, reason: 'x' });
+      expect(edit.statusCode).toBe(400);
+      expect((await payRefund(contract._id, { amount: 1000000 })).body.data.refund).toMatchObject({ paidAmount: 1500000, status: 'devuelto' });
+      const audit = await AuditLog.findOne({ tenantId: a.tenantId, action: 'VOID_REFUND_PAYMENT', targetId: contract._id }).lean();
+      expect(audit.details).toMatchObject({ reason: 'El cheque fue devuelto por el banco', before: { amount: 1000000 }, paidAfter: 500000 });
+    });
+
     it('lists refunds by state (pendiente, parcial, devuelto, vencido); sellers only see theirs', async () => {
       await setClauses(MARBELLA);
       await Contract.updateMany({ ...scope(), status: 'TERMINADO' }, { $unset: { 'termination.refund': 1 } });
