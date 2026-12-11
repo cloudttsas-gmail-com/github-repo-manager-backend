@@ -14,6 +14,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { visibleEmail } from '../utils/portalAccount.js';
 import { notifyDeadlineAuthorizer, noticeChannels } from './deadlineNotice.service.js';
 import { parseBusinessDate } from '../utils/dates.js';
+import { assertContractOpen } from './contractTermination.service.js';
 import {
   PLAN_RULES_VERSION,
   resolvePaymentPlanPolicy,
@@ -78,6 +79,7 @@ const pushHistory = (contract, entry) => {
 const loadContract = async ({ contractId, tenantId, companyId }) => {
   const contract = await Contract.findOne({ _id: contractId, tenantId, companyId });
   if (!contract) throw new AppError('Contrato no encontrado', 404);
+  assertContractOpen(contract, 'Este contrato está terminado: su plan y su estado legal ya no se pueden cambiar.');
   return contract;
 };
 
@@ -144,7 +146,7 @@ const realignOrdinariesFromInitialEnd = async ({ contract, quotas, initialEnd })
 export const recalculatePlanAfterInitialPayment = async ({ contractId, tenantId, companyId, req }) => {
   try {
     const contract = await Contract.findOne({ _id: contractId, tenantId, companyId });
-    if (!contract || contract.planRules !== PLAN_RULES_VERSION) return null;
+    if (!contract || contract.planRules !== PLAN_RULES_VERSION || contract.status === 'TERMINADO') return null;
     const quotas = await loadQuotas({ contract, tenantId, companyId });
     const paymentDay = contractPaymentDay(contract, quotas);
     if (!paymentDay) return null;
