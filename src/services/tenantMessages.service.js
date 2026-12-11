@@ -8,19 +8,23 @@ import PlatformMessagingSetting from '../models/PlatformMessagingSetting.js';
 import { PLATFORM_TEMPLATES, STALE_CLAIM_MS, fillTemplateBody, maskPhone, sendPlatformTemplate } from './platformWhatsapp.service.js';
 import { bogotaDay } from './statementSummary.service.js';
 import { issuePasswordSetupToken, passwordSetupPath } from '../utils/passwordSetup.js';
+import { newsUnsubscribeUrl } from '../utils/newsUnsubscribe.js';
+import { emailAddress, maskEmail, sendPlatformEmail } from './platformEmail.service.js';
 
 /**
  * Messages from Operix to the inmobiliarias (Administración › Plataforma › Mensajes a inmobiliarias;
  * planes/2026-12-10-plantillas-operix-inmobiliarias.md, part 1). They go to the admin of the
- * inmobiliaria, always with Operix's sender number (sendPlatformTemplate), never with a project's.
- * Every attempt stays in PlatformMessage with its reason; nothing here throws to the caller's flow.
+ * inmobiliaria on two independent channels: WhatsApp, always with Operix's sender number
+ * (sendPlatformTemplate), never with a project's; and email, with the server's sender
+ * (sendPlatformEmail). A channel failing never stops the other. Every attempt stays in
+ * PlatformMessage with its channel and reason; nothing here throws to the caller's flow.
  */
 
 export { fillTemplateBody };
 
 /** Template of each message. */
 export const TENANT_TEMPLATES = {
-  welcome: 'plataforma_bienvenida',
+  welcome: 'plataforma_bienvenida_acceso',
   expiring: 'plataforma_suscripcion_por_vencer',
   expired: 'plataforma_suscripcion_vencida',
   suspended: 'plataforma_cuenta_suspendida',
@@ -30,6 +34,8 @@ export const TENANT_TEMPLATES = {
 };
 export const AUTOMATIC_KINDS = ['welcome', 'expiring', 'expired', 'suspended', 'reactivated'];
 export const MANUAL_KINDS = ['followup', 'news'];
+export const CHANNELS = ['whatsapp', 'email'];
+export const CHANNEL_LABELS = { whatsapp: 'WhatsApp', email: 'Correo' };
 export const kindOfTemplate = (templateName) => Object.keys(TENANT_TEMPLATES).find((kind) => TENANT_TEMPLATES[kind] === templateName) || null;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -59,6 +65,18 @@ export const validateMessagingSetting = (input = {}) => {
       update[`automatic.${kind}`] = value;
     }
   }
+  if (input.channels !== undefined) {
+    if (!input.channels || typeof input.channels !== 'object') throw new Error('Indica los canales de cada mensaje.');
+    for (const [kind, channels] of Object.entries(input.channels)) {
+      if (!TENANT_TEMPLATES[kind]) throw new Error(`No hay un mensaje «${kind}».`);
+      if (!channels || typeof channels !== 'object') throw new Error('Indica los canales de cada mensaje.');
+      for (const [channel, value] of Object.entries(channels)) {
+        if (!CHANNELS.includes(channel)) throw new Error(`No hay un canal «${channel}».`);
+        if (typeof value !== 'boolean') throw new Error('Cada canal se activa o se apaga (sí o no).');
+        update[`channels.${kind}.${channel}`] = value;
+      }
+    }
+  }
   if (input.expiringDaysBefore !== undefined) {
     const days = Number(input.expiringDaysBefore);
     if (!Number.isInteger(days) || days < 1 || days > 60) throw new Error('El aviso de «por vencer» sale entre 1 y 60 días antes.');
@@ -81,7 +99,7 @@ export const whatsappNumber = (phone) => {
 
 const firstName = (fullName) => String(fullName || '').trim().split(/\s+/)[0] || '';
 
-/** The first tenant_admin of each tenant, with its account (phone, name, last login). */
+/** The first tenant_admin of each tenant, with its account (phone, email, name, last login). */
 const firstAdmins = async (tenantIds) => {
   const memberships = await User.find({ tenantId: { $in: tenantIds }, role: 'tenant_admin' }).sort({ createdAt: 1 }).select('tenantId accountId').lean();
   const firstByTenant = new Map();
@@ -91,21 +109,31 @@ const firstAdmins = async (tenantIds) => {
   return new Map([...firstByTenant.entries()].map(([tenantId, m]) => [tenantId, accountById.get(String(m.accountId)) || null]));
 };
 
+const emailRecipientOf = (tenant, account) => {
+  const adminEmail = emailAddress(account?.email);
+  if (adminEmail) return { to: adminEmail, source: 'admin' };
+  const tenantEmail = emailAddress(tenant.email);
+  if (tenantEmail) return { to: tenantEmail, source: 'tenant' };
+  return { to: null, reason: 'Sin correo: el administrador no tiene correo en su cuenta y la inmobiliaria no tiene correo.' };
+};
+
 const recipientOf = (tenant, account) => {
   const name = firstName(account?.fullName) || tenant.name;
+  const email = emailRecipientOf(tenant, account);
   const adminPhone = whatsappNumber(account?.phone);
-  if (adminPhone) return { to: adminPhone, name, source: 'admin', account };
+  if (adminPhone) return { to: adminPhone, name, source: 'admin', account, email };
   const tenantPhone = whatsappNumber(tenant.phone);
-  if (tenantPhone) return { to: tenantPhone, name, source: 'tenant', account };
+  if (tenantPhone) return { to: tenantPhone, name, source: 'tenant', account, email };
   return {
-    to: null, name, account,
+    to: null, name, account, email,
     reason: 'Sin número de WhatsApp: el administrador no tiene celular en su cuenta y el teléfono de la inmobiliaria no es un celular.',
   };
 };
 
 /**
- * Who gets Operix's messages: the WhatsApp of the first tenant_admin's account or, without one, the
- * inmobiliaria's phone. { to: null, reason } when neither is a valid WhatsApp number.
+ * Who gets Operix's messages. WhatsApp: the phone of the first tenant_admin's account or, without
+ * one, the inmobiliaria's phone ({ to: null, reason } when neither is valid). `email`: that
+ * account's email or, without one, the inmobiliaria's email.
  */
 export const tenantRecipient = async (tenant) => {
   const admins = await firstAdmins([tenant._id]);
@@ -122,61 +150,138 @@ const notificationsOn = () => process.env.ENABLE_NOTIFICATIONS === 'true';
 
 const actorMeta = (actor) => (actor ? { sentBy: { accountId: actor.accountId, name: actor.fullName } } : {});
 
-/** A message that never reached sendPlatformTemplate, kept with its reason. */
-const recordSkip = async ({ tenant, kind, trigger, actor, reason, to }) => {
+/** The channels a message goes on: the ones asked for, else the settings (both when unset). */
+export const channelsOf = (setting, kind, asked) => {
+  const fromSetting = setting?.channels?.[kind] || {};
+  return Object.fromEntries(CHANNELS.map((channel) => [channel, asked ? Boolean(asked[channel]) : fromSetting[channel] !== false]));
+};
+
+/** A message that never reached a sender, kept with its channel and reason. */
+const recordSkip = async ({ tenant, kind, trigger, actor, reason, to, channel }) => {
   await PlatformMessage.create({
-    to: to ? maskPhone(to) : undefined, templateName: TENANT_TEMPLATES[kind], status: 'skipped', reason, context: kind,
+    channel, to: to ? (channel === 'email' ? maskEmail(to) : maskPhone(to)) : undefined,
+    templateName: TENANT_TEMPLATES[kind], status: 'skipped', reason, context: kind,
     tenantId: tenant._id, kind, trigger, ...actorMeta(actor),
   }).catch((error) => console.error('[TENANT MESSAGES] skip not recorded:', error.message));
   return { sent: false, reason };
 };
 
-/**
- * Sends one message to the admin of an inmobiliaria. `values` are the template's own values (topic,
- * news, link, plan, date); the name and the inmobiliaria are filled here. Returns { sent, reason }.
- */
-export const sendTenantMessage = async ({ tenant, kind, values = {}, trigger = 'automatic', actor, dedupeKey, recipient: given }) => {
-  try {
-    const templateName = TENANT_TEMPLATES[kind];
-    if (!notificationsOn()) return recordSkip({ tenant, kind, trigger, actor, reason: 'Los envíos de WhatsApp están apagados en este ambiente (ENABLE_NOTIFICATIONS).' });
-    const recipient = given || await tenantRecipient(tenant);
-    if (!recipient.to) return recordSkip({ tenant, kind, trigger, actor, reason: recipient.reason });
-    if (kind === 'news' && !tenant.platformMessages?.marketingOptIn) {
-      return recordSkip({ tenant, kind, trigger, actor, to: recipient.to, reason: 'La inmobiliaria no acepta recibir novedades de Operix.' });
-    }
-    const result = await sendPlatformTemplate({
-      to: recipient.to, templateName, values: { ...values, name: recipient.name, agency: tenant.name },
-      context: kind, dedupeKey, meta: { tenantId: tenant._id, kind, trigger, ...actorMeta(actor) },
+/** A claim of this key that still counts (sent, failed for good, or «sending» for less than STALE_CLAIM_MS). */
+const alreadyClaimed = (dedupeKey) => PlatformMessage.exists({
+  dedupeKey, $or: [{ status: { $ne: 'sending' } }, { createdAt: { $gte: new Date(Date.now() - STALE_CLAIM_MS) } }],
+});
+
+/** Why a channel cannot take this message (no address, no news opt-in, the welcome only to the admin's own). */
+const channelBlock = (kind, tenant, recipient, channel) => {
+  const target = channel === 'email' ? recipient.email : recipient;
+  if (!target?.to) return { reason: target?.reason || 'Sin destinatario.' };
+  if (kind === 'news' && !tenant.platformMessages?.marketingOptIn) return { reason: 'La inmobiliaria no acepta recibir novedades de Operix.', to: target.to };
+  // The welcome shows the login email: only to the admin's own WhatsApp or email, never the inmobiliaria's
+  if (kind === 'welcome' && target.source !== 'admin') {
+    return {
+      reason: channel === 'email'
+        ? 'La bienvenida lleva el correo para entrar: solo se envía al correo del administrador, y la inmobiliaria no tiene administrador con correo.'
+        : 'La bienvenida lleva el correo para entrar: solo se envía al WhatsApp del administrador, y el administrador no tiene celular en su cuenta (no se envía al teléfono de la inmobiliaria).',
+      to: target.to,
+    };
+  }
+  return null;
+};
+
+/** Whether a channel can take the message, for the preview: { canSend, to (masked), reason }. */
+export const channelPreview = (kind, tenant, recipient, channel) => {
+  const block = channelBlock(kind, tenant, recipient, channel);
+  const to = channel === 'email' ? recipient.email?.to : recipient.to;
+  const masked = to ? (channel === 'email' ? maskEmail(to) : maskPhone(to)) : null;
+  return block ? { canSend: false, to: masked, reason: block.reason } : { canSend: true, to: masked };
+};
+
+const sendOnChannel = async ({ channel, tenant, kind, values, trigger, actor, dedupeKey, recipient }) => {
+  const templateName = TENANT_TEMPLATES[kind];
+  if (!notificationsOn()) {
+    return recordSkip({ tenant, kind, trigger, actor, channel, reason: 'Los envíos están apagados en este ambiente (ENABLE_NOTIFICATIONS).' });
+  }
+  const key = dedupeKey ? `${dedupeKey}:${channel}` : undefined;
+  if (key && await alreadyClaimed(key)) return { sent: false, duplicate: true, reason: 'Ya se envió.' };
+  const block = channelBlock(kind, tenant, recipient, channel);
+  if (block) return recordSkip({ tenant, kind, trigger, actor, channel, to: block.to, reason: block.reason });
+  const meta = { tenantId: tenant._id, kind, trigger, ...actorMeta(actor) };
+  const allValues = { ...values, name: recipient.name, agency: tenant.name };
+  if (channel === 'email') {
+    const to = recipient.email.to;
+    const result = await sendPlatformEmail({
+      to, templateName, values: allValues, context: kind, dedupeKey: key, meta,
+      unsubscribeUrl: kind === 'news' ? newsUnsubscribeUrl(tenant._id) : undefined,
     });
     if (result.duplicate) return { sent: false, duplicate: true, reason: result.error };
-    return result.success ? { sent: true, to: maskPhone(recipient.to) } : { sent: false, reason: result.error, to: maskPhone(recipient.to) };
+    return result.success ? { sent: true, to: maskEmail(to) } : { sent: false, reason: result.error, to: maskEmail(to) };
+  }
+  const result = await sendPlatformTemplate({ to: recipient.to, templateName, values: allValues, context: kind, dedupeKey: key, meta });
+  if (result.duplicate) return { sent: false, duplicate: true, reason: result.error };
+  return result.success ? { sent: true, to: maskPhone(recipient.to) } : { sent: false, reason: result.error, to: maskPhone(recipient.to) };
+};
+
+/** One line with why each channel did not go out (the panel and the create screen show it). */
+const failureLine = (channels) => Object.entries(channels)
+  .filter(([, r]) => !r.sent && !r.duplicate && r.reason)
+  .map(([channel, r]) => `${CHANNEL_LABELS[channel]}: ${r.reason}`)
+  .join(' · ');
+
+/**
+ * Sends one message to the admin of an inmobiliaria on its channels. `values` are the template's own
+ * values (topic, news, link, date, email); the name and the inmobiliaria are filled here. Each channel
+ * goes on its own (a WhatsApp failure never stops the email, and the reverse); with `dedupeKey` each
+ * one is claimed as `<dedupeKey>:<channel>`. Returns { sent (any channel), reason, channels: { whatsapp, email } }.
+ */
+export const sendTenantMessage = async ({ tenant, kind, values = {}, trigger = 'automatic', actor, dedupeKey, recipient: given, channels: asked, setting: givenSetting }) => {
+  try {
+    const setting = givenSetting || (asked ? null : await loadMessagingSetting());
+    const channels = asked ? channelsOf(null, kind, asked) : channelsOf(setting, kind);
+    const recipient = given || await tenantRecipient(tenant);
+    const results = {};
+    for (const channel of CHANNELS.filter((c) => channels[c])) {
+      try {
+        results[channel] = await sendOnChannel({ channel, tenant, kind, values, trigger, actor, dedupeKey, recipient });
+      } catch (error) {
+        console.error(`[TENANT MESSAGES] ${kind} by ${channel} failed:`, error.message);
+        results[channel] = { sent: false, reason: error.message };
+      }
+    }
+    if (!Object.keys(results).length) return { sent: false, reason: 'Ese mensaje no tiene canales activos (WhatsApp ni correo).', channels: {} };
+    const sent = Object.values(results).some((r) => r.sent);
+    const duplicate = Object.values(results).every((r) => r.duplicate);
+    return { sent, duplicate: duplicate || undefined, reason: failureLine(results) || undefined, channels: results };
   } catch (error) {
     console.error(`[TENANT MESSAGES] ${kind} failed:`, error.message);
-    return { sent: false, reason: error.message };
+    return { sent: false, reason: error.message, channels: {} };
   }
 };
 
 /**
- * plataforma_bienvenida. With passwordLink the button opens a one-time link to create the password
- * (an account Operix created); otherwise it opens the login. `manual` (Reenviar bienvenida) ignores
- * the automatic switch.
+ * plataforma_bienvenida_acceso, by WhatsApp and email: the login email and a button. With
+ * passwordLink the button opens a one-time link to create the password (an account Operix created);
+ * otherwise the login. Only to the admin's own WhatsApp and email (channelBlock): it shows the login
+ * email. `manual` (Reenviar bienvenida) ignores the automatic switch.
  */
 export const sendWelcome = async (tenant, { account, passwordLink = false, manual = false, actor } = {}) => {
   try {
-    if (!manual) {
-      const setting = await loadMessagingSetting();
-      if (!setting.automatic?.welcome) return { sent: false, reason: 'La bienvenida automática está apagada en Mensajes a inmobiliarias.' };
-    }
+    const setting = await loadMessagingSetting();
+    if (!manual && !setting.automatic?.welcome) return { sent: false, reason: 'La bienvenida automática está apagada en Mensajes a inmobiliarias.', channels: {} };
     const recipient = await tenantRecipient(tenant);
+    const channels = channelsOf(setting, 'welcome');
+    const ownChannel = (channels.whatsapp && recipient.source === 'admin') || (channels.email && recipient.email?.source === 'admin');
     let link = 'admin/login';
-    // The password link only goes to the admin's own WhatsApp, never to the inmobiliaria's phone
-    if (passwordLink && account?._id && recipient.source === 'admin' && notificationsOn()) {
+    // One link for both channels (a new one replaces the previous): only when it goes to the admin's own
+    if (passwordLink && account?._id && ownChannel && notificationsOn()) {
       link = passwordSetupPath(await issuePasswordSetupToken(account._id));
     }
-    return await sendTenantMessage({ tenant, kind: 'welcome', values: { link }, trigger: manual ? 'manual' : 'automatic', actor, recipient });
+    const loginEmail = recipient.account?.email || account?.email;
+    return await sendTenantMessage({
+      tenant, kind: 'welcome', values: { link, email: loginEmail }, trigger: manual ? 'manual' : 'automatic', actor, recipient, setting,
+    });
   } catch (error) {
     console.error('[TENANT MESSAGES] welcome failed:', error.message);
-    return { sent: false, reason: error.message };
+    return { sent: false, reason: error.message, channels: {} };
   }
 };
 
@@ -188,11 +293,11 @@ export const notifyStatusChange = async (tenant, from, to, actor) => {
   if (!kind) return null;
   try {
     const setting = await loadMessagingSetting();
-    if (!setting.automatic?.[kind]) return { sent: false, reason: 'Ese mensaje automático está apagado en Mensajes a inmobiliarias.' };
-    return await sendTenantMessage({ tenant, kind, trigger: 'automatic', actor });
+    if (!setting.automatic?.[kind]) return { sent: false, reason: 'Ese mensaje automático está apagado en Mensajes a inmobiliarias.', channels: {} };
+    return await sendTenantMessage({ tenant, kind, trigger: 'automatic', actor, setting });
   } catch (error) {
     console.error(`[TENANT MESSAGES] ${kind} failed:`, error.message);
-    return { sent: false, reason: error.message };
+    return { sent: false, reason: error.message, channels: {} };
   }
 };
 
@@ -240,14 +345,13 @@ export const runSubscriptionNotices = async (now = new Date(), { force = false }
     if (daysLeft >= 0 && daysLeft <= daysBefore && setting.automatic?.expiring) kind = 'expiring';
     if (daysLeft <= -1 && daysLeft >= -EXPIRED_WINDOW_DAYS && setting.automatic?.expired) kind = 'expired';
     if (!kind) continue;
+    // Once per channel: <tenant>:<template>:<end day>:<channel> (sendTenantMessage adds the channel)
     const dedupeKey = `${tenant._id}:${TENANT_TEMPLATES[kind]}:${utcDay(tenant.subscriptionEnd)}`;
-    // Already claimed, unless the claim was left «sending» for hours (sendPlatformTemplate frees it)
-    const staleBefore = new Date(Date.now() - STALE_CLAIM_MS);
-    if (await PlatformMessage.exists({ dedupeKey, $or: [{ status: { $ne: 'sending' } }, { createdAt: { $gte: staleBefore } }] })) continue;
     const result = await sendTenantMessage({
-      tenant, kind, trigger: 'automatic', dedupeKey, recipient: recipients.get(String(tenant._id)),
+      tenant, kind, trigger: 'automatic', dedupeKey, recipient: recipients.get(String(tenant._id)), setting,
       values: { date: longDate(tenant.subscriptionEnd) },
     });
+    if (result.duplicate) continue;
     if (result.sent) results[kind] += 1;
     else results.skipped += 1;
   }
@@ -308,5 +412,6 @@ export const tenantTemplateList = (setting) => Object.entries(TENANT_TEMPLATES).
     automatic: AUTOMATIC_KINDS.includes(kind),
     manual: MANUAL_KINDS.includes(kind),
     enabled: AUTOMATIC_KINDS.includes(kind) ? Boolean(setting?.automatic?.[kind]) : undefined,
+    channels: channelsOf(setting, kind),
   };
 });

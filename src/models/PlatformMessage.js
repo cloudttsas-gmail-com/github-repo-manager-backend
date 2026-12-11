@@ -8,6 +8,9 @@ import mongoose from 'mongoose';
  * person sent them, sentBy. dedupeKey makes an automatic message go out once (see sendPlatformTemplate).
  */
 const platformMessageSchema = new mongoose.Schema({
+  // WhatsApp (Operix's number) or email (Operix's sender); each channel is claimed and recorded on its own
+  channel: { type: String, enum: ['whatsapp', 'email'], default: 'whatsapp' },
+  // Masked: the phone, or the email
   to: String,
   templateName: String,
   numberId: { type: mongoose.Schema.Types.ObjectId, ref: 'PlatformWhatsappNumber' },

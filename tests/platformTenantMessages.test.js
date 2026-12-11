@@ -1,6 +1,18 @@
 import { jest } from '@jest/globals';
 import request from 'supertest';
-import app from '../src/app.js';
+
+// The email sender (Resend) is mocked: every email is kept in `emails`, nothing leaves the machine
+const emails = [];
+let emailResult = { success: true, provider: 'resend' };
+jest.unstable_mockModule('../src/utils/notifications.js', () => ({
+  sendEmail: jest.fn(async (to, subject, html) => { emails.push({ to, subject, html }); return emailResult; }),
+  sendWhatsApp: jest.fn(async () => ({ success: true, provider: 'disabled' })),
+}));
+const { default: app } = await import('../src/app.js');
+const { PLATFORM_TEMPLATES, refreshServerWhatsApp } = await import('../src/services/platformWhatsapp.service.js');
+const {
+  TENANT_TEMPLATES, AUTOMATIC_KINDS, tenantRecipient, runSubscriptionNotices, applyMarketingOptOut, fillTemplateBody, longDate,
+} = await import('../src/services/tenantMessages.service.js');
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import Tenant from '../src/models/Tenant.js';
@@ -10,17 +22,13 @@ import PlatformSetting from '../src/models/PlatformSetting.js';
 import PlatformMessage from '../src/models/PlatformMessage.js';
 import PlatformMessagingSetting from '../src/models/PlatformMessagingSetting.js';
 import { generateAccessToken } from '../src/utils/jwt.js';
-import { PLATFORM_TEMPLATES, refreshServerWhatsApp } from '../src/services/platformWhatsapp.service.js';
-import {
-  TENANT_TEMPLATES, AUTOMATIC_KINDS, tenantRecipient, runSubscriptionNotices, applyMarketingOptOut, fillTemplateBody, longDate,
-} from '../src/services/tenantMessages.service.js';
 
 // Mensajes de Operix a las inmobiliarias (planes/2026-12-10-plantillas-operix-inmobiliarias.md, part 1), with Meta mocked
 describe('Operix messages to the inmobiliarias', () => {
   const stamp = Date.now();
   const password = 'Password123';
   const superEmail = `super.${stamp}@tenant-msgs.test`;
-  const ENV_KEYS = ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_WABA_ID', 'ENABLE_NOTIFICATIONS', 'FRONTEND_URL'];
+  const ENV_KEYS = ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_WABA_ID', 'ENABLE_NOTIFICATIONS', 'FRONTEND_URL', 'API_URL'];
   const saved = {};
   const WABA = `env-waba-${stamp}`;
   const createdTenants = [];
@@ -76,7 +84,7 @@ describe('Operix messages to the inmobiliarias', () => {
     ENV_KEYS.forEach((k) => { saved[k] = process.env[k]; });
     Object.assign(process.env, {
       WHATSAPP_ACCESS_TOKEN: `env-token-${stamp}`, WHATSAPP_PHONE_NUMBER_ID: `env-phone-${stamp}`, WHATSAPP_WABA_ID: WABA,
-      ENABLE_NOTIFICATIONS: 'true', FRONTEND_URL: 'https://app.operix.test',
+      ENABLE_NOTIFICATIONS: 'true', FRONTEND_URL: 'https://app.operix.test', API_URL: 'https://api.operix.test',
     });
     const res = await request(app).post('/api/auth/register').send({
       name: 'Super', fullName: 'Super Admin', email: superEmail, password, confirmPassword: password, tenantName: `Operix ${stamp}`, companyName: `Operix ${stamp}`,
@@ -91,7 +99,8 @@ describe('Operix messages to the inmobiliarias', () => {
     jest.spyOn(global, 'fetch').mockImplementation(metaFetch);
   });
 
-  beforeEach(() => { calls = []; failMessages = false; failMode = null; approveAll(); });
+  beforeEach(() => { calls = []; failMessages = false; failMode = null; approveAll(); emails.length = 0; emailResult = { success: true, provider: 'resend' }; });
+  const mailTo = (address) => emails.filter((e) => e.to === address);
 
   afterAll(async () => {
     jest.restoreAllMocks();
@@ -110,7 +119,7 @@ describe('Operix messages to the inmobiliarias', () => {
 
   it('defines Operix\'s own templates for the inmobiliarias, following Meta\'s rules', () => {
     expect(Object.keys(PLATFORM_TEMPLATES)).toEqual([
-      'operix_prueba_plataforma', 'plataforma_bienvenida', 'plataforma_suscripcion_por_vencer', 'plataforma_suscripcion_vencida',
+      'operix_prueba_plataforma', 'plataforma_bienvenida_acceso', 'plataforma_suscripcion_por_vencer', 'plataforma_suscripcion_vencida',
       'plataforma_cuenta_suspendida', 'plataforma_cuenta_reactivada', 'plataforma_seguimiento', 'plataforma_novedades',
     ]);
     expect(PLATFORM_TEMPLATES.plataforma_novedades.category).toBe('MARKETING');
@@ -125,10 +134,15 @@ describe('Operix messages to the inmobiliarias', () => {
       expect(components.find((c) => c.type === 'FOOTER').text).toBe('Operix');
     }
     const button = (name) => PLATFORM_TEMPLATES[name].components().find((c) => c.type === 'BUTTONS')?.buttons[0];
-    expect(button('plataforma_bienvenida')).toMatchObject({ type: 'URL', text: 'Entrar a Operix', url: 'https://app.operix.test/{{1}}' });
+    expect(button('plataforma_bienvenida_acceso')).toMatchObject({ type: 'URL', text: 'Entrar a Operix', url: 'https://app.operix.test/{{1}}' });
     expect(button('plataforma_cuenta_reactivada')).toMatchObject({ type: 'URL', text: 'Entrar a Operix', url: 'https://app.operix.test/admin/login' });
     expect(button('plataforma_novedades')).toMatchObject({ type: 'URL', text: 'Ver novedades', url: 'https://app.operix.test/{{1}}' });
     expect(button('plataforma_seguimiento')).toBeUndefined();
+    expect(PLATFORM_TEMPLATES.plataforma_bienvenida).toBeUndefined();
+    expect(TENANT_TEMPLATES.welcome).toBe('plataforma_bienvenida_acceso');
+    expect(PLATFORM_TEMPLATES.plataforma_bienvenida_acceso.category).toBe('UTILITY');
+    expect(fillTemplateBody('plataforma_bienvenida_acceso', { name: 'Laura', agency: 'Lotes del Sur', email: 'laura@lotes.test' }))
+      .toBe('Hola Laura, Lotes del Sur ya tiene su cuenta en Operix. Entra con tu correo laura@lotes.test para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.');
     expect(fillTemplateBody('plataforma_suscripcion_por_vencer', { name: 'Laura', agency: 'Lotes del Sur', date: '15 de diciembre de 2026' }))
       .toBe('Hola Laura, el plan de Lotes del Sur en Operix vence el 15 de diciembre de 2026. Responde este mensaje para renovarlo y seguir enviando avisos a tus compradores.');
     expect(PLATFORM_TEMPLATES.plataforma_suscripcion_por_vencer.fields.map((f) => f.key)).toEqual(['name', 'agency', 'date']);
@@ -154,10 +168,13 @@ describe('Operix messages to the inmobiliarias', () => {
   it('every automatic message starts off until the superadmin turns it on', async () => {
     const overview = await as('superadmin', request(app).get('/api/platform/messages'));
     expect(overview.body.data.setting.automatic).toEqual(Object.fromEntries(AUTOMATIC_KINDS.map((kind) => [kind, false])));
+    // Both channels on for every message (the on/off switch above still decides the automatic ones)
+    expect(overview.body.data.setting.channels).toEqual(Object.fromEntries(Object.keys(TENANT_TEMPLATES).map((kind) => [kind, { whatsapp: true, email: true }])));
     const res = await createTenant();
     expect(res.statusCode).toBe(201);
     expect(res.body.data.welcome).toMatchObject({ sent: false, reason: expect.stringMatching(/apagada/) });
     expect(sent()).toHaveLength(0);
+    expect(emails).toHaveLength(0);
     const on = await as('superadmin', request(app).put('/api/platform/messages/settings')).send({ automatic: Object.fromEntries(AUTOMATIC_KINDS.map((kind) => [kind, true])) });
     expect(on.statusCode).toBe(200);
   });
@@ -195,14 +212,22 @@ describe('Operix messages to the inmobiliarias', () => {
     const [message] = sent();
     expect(calls.find((c) => c.url.includes('/messages')).url).toContain(`/env-phone-${stamp}/messages`);
     expect(message.to).toBe('573001234567');
-    expect(message.template.name).toBe('plataforma_bienvenida');
-    expect(bodyParams(message)).toEqual(['Carlos', res.body.data.tenant.name]);
+    expect(message.template.name).toBe('plataforma_bienvenida_acceso');
+    expect(bodyParams(message)).toEqual(['Carlos', res.body.data.tenant.name, res.body.data.admin.email]);
     const link = buttonParam(message);
     expect(link).toMatch(/^admin\/create-password\/[A-Za-z0-9_-]{30,}$/);
     const token = link.split('/').pop();
 
-    const recorded = await PlatformMessage.findOne({ tenantId: res.body.data.tenant._id, templateName: 'plataforma_bienvenida' }).lean();
+    const recorded = await PlatformMessage.findOne({ tenantId: res.body.data.tenant._id, templateName: 'plataforma_bienvenida_acceso', channel: 'whatsapp' }).lean();
     expect(recorded).toMatchObject({ status: 'sent', trigger: 'automatic', kind: 'welcome', to: '••••••••4567' });
+
+    // The same welcome by email, to the admin's own address, with the login email and the same link
+    expect(res.body.data.welcome.channels).toMatchObject({ whatsapp: { sent: true }, email: { sent: true } });
+    const [mail] = mailTo(res.body.data.admin.email);
+    expect(mail.subject).toMatch(/Operix/);
+    expect(mail.html).toContain(res.body.data.admin.email);
+    expect(mail.html).toContain(`https://app.operix.test/${link}`);
+    expect(await PlatformMessage.findOne({ tenantId: res.body.data.tenant._id, channel: 'email' }).lean()).toMatchObject({ status: 'sent', kind: 'welcome' });
 
     // The link opens once
     const check = await request(app).get(`/api/auth/password-setup/${token}`);
@@ -218,18 +243,21 @@ describe('Operix messages to the inmobiliarias', () => {
   });
 
   it('when the welcome cannot go out the inmobiliaria is still created, says why and can be sent again', async () => {
-    templates = templates.filter((t) => t.name !== 'plataforma_bienvenida');
+    templates = templates.filter((t) => t.name !== 'plataforma_bienvenida_acceso');
+    emailResult = { success: false, error: 'Resend is down' };
     const res = await createTenant();
     expect(res.statusCode).toBe(201);
     expect(res.body.data.welcome.sent).toBe(false);
-    expect(res.body.data.welcome.reason).toMatch(/plataforma_bienvenida no existe/);
+    expect(res.body.data.welcome.channels.whatsapp.reason).toMatch(/plataforma_bienvenida_acceso no existe/);
+    expect(res.body.data.welcome.channels.email.reason).toMatch(/Resend is down/);
     expect(sent()).toHaveLength(0);
+    emailResult = { success: true, provider: 'resend' };
     expect(await Tenant.exists({ _id: res.body.data.tenant._id })).toBeTruthy();
 
     approveAll();
     const again = await as('superadmin', request(app).post(`/api/platform/messages/tenants/${res.body.data.tenant._id}/welcome`));
     expect(again.statusCode).toBe(200);
-    expect(again.body.data).toMatchObject({ sent: true });
+    expect(again.body.data).toMatchObject({ sent: true, channels: { whatsapp: { sent: true }, email: { sent: true } } });
     expect(buttonParam(sent()[0])).toMatch(/^admin\/create-password\//);
     expect(await AuditLog.findOne({ action: 'PLATFORM_MESSAGES_WELCOME', targetId: String(res.body.data.tenant._id) })).toBeTruthy();
     expect((await as('tenant_admin', request(app).post(`/api/platform/messages/tenants/${res.body.data.tenant._id}/welcome`))).statusCode).toBe(403);
@@ -260,12 +288,28 @@ describe('Operix messages to the inmobiliarias', () => {
     expect(await PlatformMessage.exists({ tenantId: res.body.data.tenant._id })).toBeNull();
   });
 
-  it('the password link only goes to the admin\'s own WhatsApp; the inmobiliaria\'s phone gets the login', async () => {
+  it('the welcome only goes to the admin\'s own WhatsApp and email: never the login email to the inmobiliaria\'s phone', async () => {
     const tenant = await seedTenant({ adminPhone: '', tenantPhone: '3209997766' });
     const res = await as('superadmin', request(app).post(`/api/platform/messages/tenants/${tenant._id}/welcome`));
-    expect(res.body.data).toMatchObject({ sent: true });
-    expect(sent()[0].to).toBe('573209997766');
-    expect(buttonParam(sent()[0])).toBe('admin/login');
+    expect(sent()).toHaveLength(0);
+    expect(res.body.data.channels.whatsapp).toMatchObject({ sent: false, reason: expect.stringMatching(/WhatsApp del administrador/) });
+    // The admin's own email still gets it, with the link to create the password
+    expect(res.body.data.channels.email).toMatchObject({ sent: true });
+    const admin = await User.findOne({ tenantId: tenant._id }).populate('accountId').lean();
+    expect(mailTo(admin.accountId.email)[0].html).toMatch(/admin\/create-password\//);
+
+    // Without an admin, neither the inmobiliaria's phone nor its email get the welcome
+    emails.length = 0;
+    const orphan = await Tenant.create({ name: `Sin admin ${stamp}`, status: 'active', phone: '3209997700', email: `sinadmin.${stamp}@tenant-msgs.test` });
+    createdTenants.push(orphan._id);
+    const none = await as('superadmin', request(app).post(`/api/platform/messages/tenants/${orphan._id}/welcome`));
+    expect(none.body.data.sent).toBe(false);
+    expect(none.body.data.channels.email.reason).toMatch(/correo del administrador/);
+    expect(emails).toHaveLength(0);
+    // Other messages do fall back to the inmobiliaria's phone and email
+    await as('superadmin', request(app).put(`/api/tenants/${orphan._id}`)).send({ status: 'suspended' });
+    expect(sent().map((m) => m.to)).toEqual(['573209997700']);
+    expect(mailTo(`sinadmin.${stamp}@tenant-msgs.test`)).toHaveLength(1);
 
     calls = [];
     const own = await seedTenant({ adminPhone: '3209997755' });
@@ -352,7 +396,8 @@ describe('Operix messages to the inmobiliarias', () => {
     const [first] = sent().filter((m) => m.to === '573101117701');
     expect(first.template.name).toBe('plataforma_suscripcion_por_vencer');
     expect(bodyParams(first)).toEqual(['Laura', tenant.name, '20 de diciembre de 2026']);
-    expect(await PlatformMessage.exists({ dedupeKey: `${tenant._id}:plataforma_suscripcion_por_vencer:2026-12-20` })).toBeTruthy();
+    expect(await PlatformMessage.exists({ dedupeKey: `${tenant._id}:plataforma_suscripcion_por_vencer:2026-12-20:whatsapp` })).toBeTruthy();
+    expect(await PlatformMessage.exists({ dedupeKey: `${tenant._id}:plataforma_suscripcion_por_vencer:2026-12-20:email` })).toBeTruthy();
     // The day after, «vencida»
     calls = [];
     await runSubscriptionNotices(new Date('2026-12-21T09:30:00-05:00'), { force: true });
@@ -368,7 +413,7 @@ describe('Operix messages to the inmobiliarias', () => {
       const tenant = await seedTenant({ adminPhone: phone, subscriptionEnd: end });
       failMode = mode;
       await runSubscriptionNotices(now, { force: true });
-      const failed = await PlatformMessage.findOne({ tenantId: tenant._id }).lean();
+      const failed = await PlatformMessage.findOne({ tenantId: tenant._id, channel: 'whatsapp' }).lean();
       expect(failed).toMatchObject({ status: 'failed' });
       expect(failed.dedupeKey).toBeUndefined();
       failMode = null;
@@ -380,7 +425,7 @@ describe('Operix messages to the inmobiliarias', () => {
     const refused = await seedTenant({ adminPhone: '3101118804', subscriptionEnd: end });
     failMessages = true;
     await runSubscriptionNotices(now, { force: true });
-    expect((await PlatformMessage.findOne({ tenantId: refused._id }).lean()).dedupeKey).toBeTruthy();
+    expect((await PlatformMessage.findOne({ tenantId: refused._id, channel: 'whatsapp' }).lean()).dedupeKey).toBeTruthy();
     failMessages = false;
     calls = [];
     await runSubscriptionNotices(now, { force: true });
@@ -393,9 +438,9 @@ describe('Operix messages to the inmobiliarias', () => {
     const day = end.toISOString().slice(0, 10);
     const stale = await seedTenant({ adminPhone: '3101119901', subscriptionEnd: end });
     const fresh = await seedTenant({ adminPhone: '3101119902', subscriptionEnd: end });
-    await PlatformMessage.create({ status: 'sending', templateName: 'plataforma_suscripcion_por_vencer', tenantId: stale._id, dedupeKey: `${stale._id}:plataforma_suscripcion_por_vencer:${day}` });
-    await PlatformMessage.collection.updateOne({ tenantId: stale._id }, { $set: { createdAt: new Date(Date.now() - 7 * 60 * 60 * 1000) } });
-    await PlatformMessage.create({ status: 'sending', templateName: 'plataforma_suscripcion_por_vencer', tenantId: fresh._id, dedupeKey: `${fresh._id}:plataforma_suscripcion_por_vencer:${day}` });
+    await PlatformMessage.create({ status: 'sending', templateName: 'plataforma_suscripcion_por_vencer', tenantId: stale._id, channel: 'whatsapp', dedupeKey: `${stale._id}:plataforma_suscripcion_por_vencer:${day}:whatsapp` });
+    await PlatformMessage.collection.updateOne({ tenantId: stale._id, status: 'sending' }, { $set: { createdAt: new Date(Date.now() - 7 * 60 * 60 * 1000) } });
+    await PlatformMessage.create({ status: 'sending', templateName: 'plataforma_suscripcion_por_vencer', tenantId: fresh._id, channel: 'whatsapp', dedupeKey: `${fresh._id}:plataforma_suscripcion_por_vencer:${day}:whatsapp` });
     await runSubscriptionNotices(now, { force: true });
     expect(sent().filter((m) => m.to === '573101119901')).toHaveLength(1);
     expect(sent().filter((m) => m.to === '573101119902')).toHaveLength(0);
@@ -424,12 +469,12 @@ describe('Operix messages to the inmobiliarias', () => {
   it('previews and sends a follow-up to the chosen inmobiliarias, with the reason for the ones that cannot get it', async () => {
     const a = await seedTenant({ adminPhone: '3101112201' });
     const b = await seedTenant({ adminPhone: '', tenantPhone: '' });
-    const payload = { templateName: 'plataforma_seguimiento', tenantIds: [String(a._id), String(b._id)], values: { topic: 'la conexión de tu WhatsApp' } };
+    const payload = { templateName: 'plataforma_seguimiento', tenantIds: [String(a._id), String(b._id)], values: { topic: 'la conexión de tu WhatsApp' }, channels: { whatsapp: true, email: false } };
 
     const preview = await as('superadmin', request(app).post('/api/platform/messages/preview')).send(payload);
     expect(preview.statusCode).toBe(200);
     const rows = Object.fromEntries(preview.body.data.rows.map((r) => [r.tenantId, r]));
-    expect(rows[String(a._id)]).toMatchObject({ canSend: true, to: '••••••••2201', text: 'Hola Laura, te escribimos de Operix sobre la conexión de tu WhatsApp. ¿Tienes un momento?' });
+    expect(rows[String(a._id)]).toMatchObject({ canSend: true, to: '••••••••2201', channels: { whatsapp: { canSend: true }, email: { canSend: false } }, text: 'Hola Laura, te escribimos de Operix sobre la conexión de tu WhatsApp. ¿Tienes un momento?' });
     expect(rows[String(b._id)].canSend).toBe(false);
     expect(sent()).toHaveLength(0);
 
@@ -443,9 +488,10 @@ describe('Operix messages to the inmobiliarias', () => {
     expect(sent()).toHaveLength(1);
     const audit = await AuditLog.findOne({ action: 'PLATFORM_MESSAGES_SEND' }).sort({ createdAt: -1 }).lean();
     expect(audit.details).toMatchObject({ templateName: 'plataforma_seguimiento', sent: 1, skipped: 1 });
+    expect(emails).toHaveLength(0);
     const manual = await PlatformMessage.findOne({ tenantId: a._id, templateName: 'plataforma_seguimiento' }).lean();
     expect(manual).toMatchObject({ trigger: 'manual', status: 'sent', sentBy: { name: 'Super Admin' } });
-    const skipped = await PlatformMessage.findOne({ tenantId: b._id }).lean();
+    const skipped = await PlatformMessage.findOne({ tenantId: b._id, channel: 'whatsapp' }).lean();
     expect(skipped).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/celular/) });
 
     expect((await as('tenant_admin', request(app).post('/api/platform/messages/send')).send({ ...payload, confirm: true })).statusCode).toBe(403);
@@ -495,7 +541,7 @@ describe('Operix messages to the inmobiliarias', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.data.setting).toMatchObject({ expiringDaysBefore: 7, automatic: { welcome: true } });
     const states = Object.fromEntries(res.body.data.review.templates.map((t) => [t.name, t.state]));
-    expect(states).toMatchObject({ plataforma_bienvenida: 'approved', plataforma_novedades: 'rejected' });
+    expect(states).toMatchObject({ plataforma_bienvenida_acceso: 'approved', plataforma_novedades: 'rejected' });
     expect(Object.keys(states)).toEqual(Object.values(TENANT_TEMPLATES));
     expect(res.body.data.templates.find((t) => t.name === 'plataforma_seguimiento')).toMatchObject({ kind: 'followup', manual: true });
 
@@ -511,11 +557,94 @@ describe('Operix messages to the inmobiliarias', () => {
     expect((await as('company_admin', request(app).get('/api/platform/messages'))).statusCode).toBe(403);
   });
 
+  // ------------------------------------------------------------------ email channel
+
+  it('each channel is set per message and goes on its own, once per channel', async () => {
+    const now = new Date('2026-12-10T15:00:00-05:00');
+    const end = new Date(now.getTime() + 4 * 24 * 60 * 60 * 1000);
+    expect((await as('superadmin', request(app).put('/api/platform/messages/settings')).send({ channels: { expiring: { whatsapp: 'no' } } })).statusCode).toBe(400);
+    expect((await as('superadmin', request(app).put('/api/platform/messages/settings')).send({ channels: { otro: { email: true } } })).statusCode).toBe(400);
+    const off = await as('superadmin', request(app).put('/api/platform/messages/settings')).send({ channels: { expiring: { whatsapp: false } } });
+    expect(off.body.data.setting.channels.expiring).toEqual({ whatsapp: false, email: true });
+    try {
+      const tenant = await seedTenant({ adminPhone: '3101115501', subscriptionEnd: end });
+      const admin = await User.findOne({ tenantId: tenant._id }).populate('accountId').lean();
+      await runSubscriptionNotices(now, { force: true });
+      expect(sent().filter((m) => m.to === '573101115501')).toHaveLength(0);
+      const [mail] = mailTo(admin.accountId.email);
+      expect(mail.subject).toMatch(/vence/i);
+      expect(mail.html).toContain(tenant.name);
+    } finally {
+      await as('superadmin', request(app).put('/api/platform/messages/settings')).send({ channels: { expiring: { whatsapp: true } } });
+    }
+
+    // An email that fails is tried again next round; the WhatsApp already sent is not repeated
+    const both = await seedTenant({ adminPhone: '3101115502', subscriptionEnd: end });
+    const bothAdmin = await User.findOne({ tenantId: both._id }).populate('accountId').lean();
+    emailResult = { success: false, error: 'Resend is down' };
+    calls = [];
+    await runSubscriptionNotices(now, { force: true });
+    expect(sent().filter((m) => m.to === '573101115502')).toHaveLength(1);
+    expect(await PlatformMessage.findOne({ tenantId: both._id, channel: 'email' }).lean()).toMatchObject({ status: 'failed' });
+    emailResult = { success: true, provider: 'resend' };
+    calls = [];
+    emails.length = 0;
+    await runSubscriptionNotices(now, { force: true });
+    expect(sent().filter((m) => m.to === '573101115502')).toHaveLength(0);
+    expect(mailTo(bothAdmin.accountId.email)).toHaveLength(1);
+    await runSubscriptionNotices(now, { force: true });
+    expect(mailTo(bothAdmin.accountId.email)).toHaveLength(1);
+  });
+
+  it('manual sends go on the channels the superadmin picks, and the history says which', async () => {
+    const tenant = await seedTenant({ adminPhone: '3101116601' });
+    const admin = await User.findOne({ tenantId: tenant._id }).populate('accountId').lean();
+    const payload = { templateName: 'plataforma_seguimiento', tenantIds: [String(tenant._id)], values: { topic: 'tu facturación' }, confirm: true };
+    expect((await as('superadmin', request(app).post('/api/platform/messages/send')).send({ ...payload, channels: { whatsapp: false, email: false } })).statusCode).toBe(400);
+
+    const preview = await as('superadmin', request(app).post('/api/platform/messages/preview')).send({ ...payload, channels: { whatsapp: false, email: true } });
+    expect(preview.body.data.rows[0].channels.email).toMatchObject({ canSend: true, to: expect.stringMatching(/^s.*@tenant-msgs\.test$/) });
+    expect(preview.body.data.rows[0].channels.email.to).not.toBe(admin.accountId.email);
+
+    const res = await as('superadmin', request(app).post('/api/platform/messages/send')).send({ ...payload, channels: { whatsapp: false, email: true } });
+    expect(res.statusCode).toBe(200);
+    expect(sent()).toHaveLength(0);
+    const [mail] = mailTo(admin.accountId.email);
+    expect(mail.html).toContain('Hola Laura, te escribimos de Operix sobre tu facturación.');
+    expect(res.body.data.results[0].channels).toMatchObject({ email: { sent: true } });
+
+    const history = await as('superadmin', request(app).get(`/api/platform/messages/history?tenantId=${tenant._id}&channel=email`));
+    expect(history.body.data).toHaveLength(1);
+    expect(history.body.data[0]).toMatchObject({ channel: 'email', status: 'sent', kind: 'followup', trigger: 'manual' });
+  });
+
+  it('news by email only with the opt-in, with a link to stop them', async () => {
+    const yes = await seedTenant({ adminPhone: '3101117701', optIn: true });
+    const no = await seedTenant({ adminPhone: '3101117702', optIn: false });
+    const [yesAdmin, noAdmin] = await Promise.all([yes, no].map((t) => User.findOne({ tenantId: t._id }).populate('accountId').lean()));
+    await as('superadmin', request(app).post('/api/platform/messages/send')).send({
+      templateName: 'plataforma_novedades', tenantIds: [String(yes._id), String(no._id)], values: { news: 'ya hay estados de cuenta por correo' }, confirm: true, channels: { whatsapp: false, email: true },
+    });
+    expect(mailTo(noAdmin.accountId.email)).toHaveLength(0);
+    const [mail] = mailTo(yesAdmin.accountId.email);
+    expect(mail.html).toContain('ya hay estados de cuenta por correo');
+    const unsubscribe = mail.html.match(/https:\/\/[^"]+\/api\/platform\/messages\/unsubscribe\/[^"]+/)[0];
+    const path = unsubscribe.replace(/^https:\/\/[^/]+/, '');
+    expect((await request(app).get(path.replace(/.$/, path.endsWith('a') ? 'b' : 'a'))).statusCode).toBe(400);
+    const done = await request(app).get(path);
+    expect(done.statusCode).toBe(200);
+    expect(done.text).toMatch(/novedades/);
+    const after = await Tenant.findById(yes._id);
+    expect(after.platformMessages).toMatchObject({ marketingOptIn: false, marketingOptOutSource: 'email' });
+  });
+
   it('records what Meta says about a message it accepted but could not deliver', async () => {
     failMessages = true;
     const tenant = await seedTenant({ adminPhone: '3101114401' });
     await as('superadmin', request(app).put(`/api/tenants/${tenant._id}`)).send({ status: 'suspended' });
-    const recorded = await PlatformMessage.findOne({ tenantId: tenant._id }).lean();
+    const recorded = await PlatformMessage.findOne({ tenantId: tenant._id, channel: 'whatsapp' }).lean();
     expect(recorded).toMatchObject({ status: 'failed', reason: expect.stringMatching(/allowed list/) });
+    // The email went out anyway: each channel on its own
+    expect(await PlatformMessage.findOne({ tenantId: tenant._id, channel: 'email' }).lean()).toMatchObject({ status: 'sent' });
   });
 });

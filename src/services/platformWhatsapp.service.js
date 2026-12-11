@@ -121,7 +121,7 @@ const platformTemplate = ({ category = 'UTILITY', trigger, body, fields, button 
   trigger,
   body,
   fields,
-  button: button ? { text: button.text, key: button.key, path: button.path } : undefined,
+  button: button ? { text: button.text, key: button.key, path: button.path, sample: button.sample } : undefined,
   components: () => [
     { type: 'BODY', text: body, example: { body_text: [fields.map((f) => f.sample)] } },
     { type: 'FOOTER', text: 'Operix' },
@@ -161,10 +161,12 @@ export const PLATFORM_TEMPLATES = {
     ],
     sendComponents: (values = {}) => [{ type: 'body', parameters: [{ type: 'text', text: String(values.name || 'equipo Operix') }] }],
   },
-  plataforma_bienvenida: platformTemplate({
-    trigger: { to: 'Administrador de la inmobiliaria', when: 'Al crear la inmobiliaria desde el superadmin y con «Reenviar bienvenida». El botón lleva a crear la contraseña si la cuenta aún no entra.' },
-    body: 'Hola {{1}}, {{2}} ya tiene su cuenta en Operix. Entra para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.',
-    fields: [NAME, AGENCY],
+  // Replaces plataforma_bienvenida (Meta does not let an approved template gain a variable while in
+  // review): that one stays in the WABA, unused. Only sent to the admin's own WhatsApp: it shows the login email.
+  plataforma_bienvenida_acceso: platformTemplate({
+    trigger: { to: 'Administrador de la inmobiliaria (su propio WhatsApp)', when: 'Al crear la inmobiliaria desde el superadmin y con «Reenviar bienvenida». Lleva el correo para entrar; el botón lleva a crear la contraseña si la cuenta aún no entra.' },
+    body: 'Hola {{1}}, {{2}} ya tiene su cuenta en Operix. Entra con tu correo {{3}} para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.',
+    fields: [NAME, AGENCY, { key: 'email', label: 'Correo para entrar', sample: 'carlos@inmobiliariahorizonte.com' }],
     button: { ...ENTER, key: 'link', sample: 'admin/login' },
   }),
   plataforma_suscripcion_por_vencer: platformTemplate({
@@ -200,6 +202,14 @@ export const PLATFORM_TEMPLATES = {
     fields: [NAME, { key: 'news', label: 'Novedad', sample: 'ya puedes enviar estados de cuenta por WhatsApp', manual: true, max: 500 }],
     button: { text: 'Ver novedades', key: 'link', sample: 'ayuda' },
   }),
+};
+
+/** The full URL of a template's button with its values (the email shows it as a link), or null. */
+export const templateButton = (templateName, values = {}) => {
+  const button = PLATFORM_TEMPLATES[templateName]?.button;
+  if (!button) return null;
+  const suffix = button.key ? paramText(values[button.key], button.sample) : button.path;
+  return { text: button.text, url: `${appUrl()}/${suffix}` };
 };
 
 /** The body of an Operix template with its values, as the admin reads it (preview). */
@@ -293,7 +303,7 @@ export const isRetryableSendError = (error) => {
 };
 
 /** Frees a dedupeKey whose claim was left «sending» longer than STALE_CLAIM_MS. True when it did. */
-const freeStaleClaim = async (dedupeKey) => {
+export const freeStaleClaim = async (dedupeKey) => {
   const result = await PlatformMessage.updateOne(
     { dedupeKey, status: 'sending', createdAt: { $lt: new Date(Date.now() - STALE_CLAIM_MS) } },
     { $set: { status: 'failed', reason: 'El envío quedó a medias; se intentó de nuevo.' }, $unset: { dedupeKey: 1 } },
@@ -304,7 +314,7 @@ const freeStaleClaim = async (dedupeKey) => {
 export const sendPlatformTemplate = async ({ to, templateName, values = {}, components, account: given, context, meta = {}, dedupeKey } = {}) => {
   const account = given || await getServerWhatsAppAccount();
   const base = {
-    to: maskPhone(to), templateName, numberId: account?.numberId || undefined, phoneNumberId: account?.phoneNumberId,
+    channel: 'whatsapp', to: maskPhone(to), templateName, numberId: account?.numberId || undefined, phoneNumberId: account?.phoneNumberId,
     wabaId: account?.wabaId, source: account?.source, context, ...meta,
   };
   let claim = null;
