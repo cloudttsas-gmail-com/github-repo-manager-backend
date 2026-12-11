@@ -142,7 +142,7 @@ describe('Operix messages to the inmobiliarias', () => {
     expect(TENANT_TEMPLATES.welcome).toBe('plataforma_bienvenida_acceso');
     expect(PLATFORM_TEMPLATES.plataforma_bienvenida_acceso.category).toBe('UTILITY');
     expect(fillTemplateBody('plataforma_bienvenida_acceso', { name: 'Laura', agency: 'Lotes del Sur', email: 'laura@lotes.test' }))
-      .toBe('Hola Laura, Lotes del Sur ya tiene su cuenta en Operix. Entra con tu correo laura@lotes.test para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.');
+      .toBe('Hola Laura, se creó la cuenta de Lotes del Sur en Operix. Tu usuario para entrar es laura@lotes.test. Con el botón creas tu contraseña o entras a tu cuenta.');
     expect(fillTemplateBody('plataforma_suscripcion_por_vencer', { name: 'Laura', agency: 'Lotes del Sur', date: '15 de diciembre de 2026' }))
       .toBe('Hola Laura, el plan de Lotes del Sur en Operix vence el 15 de diciembre de 2026. Responde este mensaje para renovarlo y seguir enviando avisos a tus compradores.');
     expect(PLATFORM_TEMPLATES.plataforma_suscripcion_por_vencer.fields.map((f) => f.key)).toEqual(['name', 'agency', 'date']);

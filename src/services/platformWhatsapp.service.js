@@ -165,7 +165,7 @@ export const PLATFORM_TEMPLATES = {
   // review): that one stays in the WABA, unused. Only sent to the admin's own WhatsApp: it shows the login email.
   plataforma_bienvenida_acceso: platformTemplate({
     trigger: { to: 'Administrador de la inmobiliaria (su propio WhatsApp)', when: 'Al crear la inmobiliaria desde el superadmin y con «Reenviar bienvenida». Lleva el correo para entrar; el botón lleva a crear la contraseña si la cuenta aún no entra.' },
-    body: 'Hola {{1}}, {{2}} ya tiene su cuenta en Operix. Entra con tu correo {{3}} para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.',
+    body: 'Hola {{1}}, se creó la cuenta de {{2}} en Operix. Tu usuario para entrar es {{3}}. Con el botón creas tu contraseña o entras a tu cuenta.',
     fields: [NAME, AGENCY, { key: 'email', label: 'Correo para entrar', sample: 'carlos@inmobiliariahorizonte.com' }],
     button: { ...ENTER, key: 'link', sample: 'admin/login' },
   }),
