@@ -66,6 +66,50 @@ const pazYSalvoSchema = new mongoose.Schema({
   updatedAt: Date,
 }, { _id: false });
 
+/**
+ * «Alarma: para requerimiento»: the legal follow-up of a contract that fell behind. The daily round
+ * (legalFollowUp.service.js) sets para_requerimiento when it meets the project rule; the later stages
+ * are moved by the team and end with «Terminar contrato».
+ */
+export const LEGAL_STAGES = ['para_requerimiento', 'requerimiento_enviado', 'plazo_vencido', 'terminacion_pendiente'];
+
+const legalHistorySchema = new mongoose.Schema({
+  // null: the stage was cleared (the contract got current, or someone cleared it)
+  stage: { type: String, enum: [...LEGAL_STAGES, null], default: null },
+  from: { type: String, enum: [...LEGAL_STAGES, null], default: null },
+  at: { type: Date, default: Date.now },
+  auto: { type: Boolean, default: false },
+  by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  byName: String,
+  byRole: String,
+  note: { type: String, trim: true },
+  documentUrl: String,
+  overdueQuotas: Number,
+  recordedAt: { type: Date, default: Date.now },
+}, { _id: true });
+
+// Who was told when the contract went to para_requerimiento, by which channel, and when they saw it in Operix
+const legalAlertSchema = new mongoose.Schema({
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  name: String,
+  role: String,
+  whatsapp: { type: String, enum: ['sent', 'failed', 'missing', 'disabled'] },
+  error: String,
+  seenAt: Date,
+}, { _id: false });
+
+const legalFollowUpSchema = new mongoose.Schema({
+  stage: { type: String, enum: [...LEGAL_STAGES, null], default: null },
+  since: Date,
+  triggeredBy: { type: String, enum: ['auto', 'manual', null], default: null },
+  overdueQuotasAtTrigger: Number,
+  // Cleared by hand while still behind: the round does not set it again until the contract gets current
+  holdUntilCurrent: { type: Boolean, default: undefined },
+  alertedAt: Date,
+  alerts: { type: [legalAlertSchema], default: undefined },
+  history: { type: [legalHistorySchema], default: undefined },
+}, { _id: false });
+
 const contractSchema = new mongoose.Schema({
   tenantId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -134,6 +178,7 @@ const contractSchema = new mongoose.Schema({
   contractDocumentUrl: String,
   pazYSalvo: { type: pazYSalvoSchema, default: undefined },
   planHistory: { type: [planHistorySchema], default: undefined },
+  legalFollowUp: { type: legalFollowUpSchema, default: undefined },
 }, { timestamps: true });
 
 contractSchema.index({ tenantId: 1, companyId: 1 });
@@ -141,5 +186,7 @@ contractSchema.index({ client: 1 });
 contractSchema.index({ lot: 1 });
 contractSchema.index({ sellerId: 1 });
 contractSchema.index({ status: 1 });
+contractSchema.index({ companyId: 1, 'legalFollowUp.stage': 1 });
+contractSchema.index({ 'legalFollowUp.alerts.userId': 1 });
 
 export default mongoose.model('Contract', contractSchema);

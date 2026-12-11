@@ -125,6 +125,20 @@ const companySchema = new mongoose.Schema({
     enabled: { type: Boolean, default: false },
     daysBefore: Number,
   },
+  // «Alarma: para requerimiento» (legalFollowUp.service.js): missing fields use the defaults there
+  legalRequirementRule: {
+    enabled: Boolean,
+    overdueQuotas: Number,
+    // Optional: also fires when the oldest overdue quota is this many days late (whichever comes first)
+    overdueDays: Number,
+  },
+  // Who is told: roles, and per role 'all' or the ids of specific people (User) of that role
+  legalRequirementRecipients: {
+    roles: { type: [String], default: undefined },
+    perRole: { type: mongoose.Schema.Types.Mixed, default: undefined },
+  },
+  // Bogotá day of the last daily round of the alarm (claimed once per day and project)
+  legalRequirementRunDay: String,
 }, {
   timestamps: true,
 });
