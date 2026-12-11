@@ -12,7 +12,7 @@ import { uploadToR2 } from '../utils/storage.js';
 import { receiptParties } from '../utils/agency.js';
 import { generateReceiptStream } from '../utils/receipt.js';
 import { generateStatementStream } from '../utils/statement.js';
-import { loadStatement, toStatementPdfData, buildStatementSummary, lotLabel, quotaPendingAmount } from '../services/statementSummary.service.js';
+import { loadStatement, toStatementPdfData, buildStatementSummary, lotLabel, quotaPendingAmount, withLateInterest } from '../services/statementSummary.service.js';
 import { recordDelivery } from './statement.controller.js';
 import { parseBusinessDate } from '../utils/dates.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
@@ -198,18 +198,19 @@ export const getPortalSummary = async (req, res, next) => {
       { $group: { _id: '$contractId', count: { $sum: 1 }, amount: { $sum: '$amount' } } },
     ]);
 
-    const contractsData = contracts.map(c => {
+    const contractsData = await Promise.all(contracts.map(async (c) => {
       const lotNumber = c.lot?.lotNumber;
       const stageName = c.lot?.stage;
       const manzana = c.lot?.manzana;
       const lotInfo = lotNumber 
         ? `${formatStageName(stageName) || 'Etapa -'} - Mz: ${manzana || '-'} - Lote: ${lotNumber}`
         : 'N/A';
-      const { quotas: _quotas, ...statement } = buildStatementSummary(
+      const own = contractQuotas.filter((q) => String(q.contract) === String(c._id));
+      const { quotas: _quotas, ...statement } = await withLateInterest(buildStatementSummary(
         c,
-        contractQuotas.filter((q) => String(q.contract) === String(c._id)),
+        own,
         { apiUrl: process.env.API_URL || `${req.protocol}://${req.get('host')}` },
-      );
+      ), c, own);
       return {
         id: c._id,
         lotInfo,
@@ -218,7 +219,7 @@ export const getPortalSummary = async (req, res, next) => {
         statement,
         inReview: (({ count = 0, amount = 0 } = {}) => ({ count, amount }))(inReview.find((row) => String(row._id) === String(c._id))),
       };
-    });
+    }));
 
     res.json({
       success: true,
@@ -573,7 +574,7 @@ export const getPortalContractDetail = async (req, res, next) => {
     const quotas = await Quota.find({ contract: contract._id, tenantId }).sort({ type: 1, number: 1 });
 
     const apiUrl = process.env.API_URL || `${req.protocol}://${req.get('host')}`;
-    const summary = buildStatementSummary(contract, quotas, { apiUrl });
+    const summary = await withLateInterest(buildStatementSummary(contract, quotas, { apiUrl }), contract, quotas);
     const totalPagado = summary.totalPaid;
     const PORTAL_STATUS = { pagada: 'PAGADA', mora: 'VENCIDA', abonada: 'PENDIENTE', pendiente: 'PENDIENTE' };
 
@@ -624,6 +625,8 @@ export const getPortalContractDetail = async (req, res, next) => {
       // Same next quota and statement as Inicio, the PDF and the messages
       proximaCuota: summary.nextQuota,
       estadoCuenta: { status: summary.status, statementUrl: summary.statementUrl, excelUrl: summary.excelUrl },
+      // Arrears interest «a hoy», apart from the balance (null when it could not be computed)
+      lateInterest: summary.lateInterest,
       estadoLegal: contract.legalStatus || null,
     };
 

@@ -14,7 +14,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { isWithinContactHours, nextContactWindow, resolveContactPolicy } from '../services/contactPolicy.service.js';
 import { sendStatementWorkbook } from '../utils/statementExcel.js';
 import { statementEmail } from '../utils/statementMessages.js';
-import { loadStatement, buildStatementSummary, statementTitle, getCompanyOverdueStats } from '../services/statementSummary.service.js';
+import { loadStatement, buildStatementSummary, statementTitle, getCompanyOverdueStats, withLateInterest } from '../services/statementSummary.service.js';
 
 const SELLER_ROLES = ['vendedor', 'ejecutivo_comercial', 'agent'];
 const SEND_WINDOW_MS = 10 * 60 * 1000;
@@ -328,11 +328,10 @@ export const getPublicStatement = async (req, res, next) => {
     const contracts = await Contract.find({ client: client._id, companyId: company._id, tenantId: company.tenantId }).populate('lot');
     const quotas = await Quota.find({ contract: { $in: contracts.map((c) => c._id) }, companyId: company._id });
 
-    const summaries = contracts.map((contract) => buildStatementSummary(
-      contract,
-      quotas.filter((q) => String(q.contract) === String(contract._id)),
-      { apiUrl, projectName: company.name },
-    ));
+    const summaries = await Promise.all(contracts.map((contract) => {
+      const own = quotas.filter((q) => String(q.contract) === String(contract._id));
+      return withLateInterest(buildStatementSummary(contract, own, { apiUrl, projectName: company.name }), contract, own);
+    }));
 
     await Promise.all(contracts.map((contract, i) => recordDelivery({
       loaded: { contract, client, summary: summaries[i] },

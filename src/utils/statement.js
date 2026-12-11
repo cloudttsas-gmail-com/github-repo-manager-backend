@@ -183,12 +183,13 @@ export const generateStatementStream = async (data, res) => {
   y += balanceH + 12;
 
   // ---------------------------------------------------------------- status
+  const late = summary.lateInterest?.enabled && summary.lateInterest.rows?.length ? summary.lateInterest : null;
   const overdue = summary.overdueCount > 0;
   const paidOff = summary.status === 'pagado';
   const status = overdue
     ? {
       color: C.red, bg: C.redBg,
-      text: `${summary.overdueCount === 1 ? 'Tienes 1 cuota vencida' : `Tienes ${summary.overdueCount} cuotas vencidas`} por ${money(summary.overdueAmount)}, con ${summary.daysOverdue} ${summary.daysOverdue === 1 ? 'día' : 'días'} de atraso.`,
+      text: `${summary.overdueCount === 1 ? 'Tienes 1 cuota vencida' : `Tienes ${summary.overdueCount} cuotas vencidas`} por ${money(summary.overdueAmount)}, con ${summary.daysOverdue} ${summary.daysOverdue === 1 ? 'día' : 'días'} de atraso.${late?.total > 0 ? ` Intereses de mora a hoy: ${money(late.total)}.` : ''}`,
     }
     : paidOff
       ? { color: C.green, bg: C.greenBg, text: 'Tu inmueble está pagado por completo.' }
@@ -283,6 +284,47 @@ export const generateStatementStream = async (data, res) => {
   if (!summary.quotas?.length) {
     font('Helvetica', 9, C.muted);
     text('Todavía no hay un plan de pagos para este inmueble.', L, y + 6, { width: CONTENT });
+  }
+
+  // ---------------------------------------------------------------- late interest «a hoy»
+  if (late) {
+    const lateCols = [
+      { key: 'label', title: 'Cuota', w: 130, align: 'left' },
+      { key: 'due', title: 'Vence', w: 90, align: 'left' },
+      { key: 'pending', title: 'Saldo vencido', w: 110, align: 'right' },
+      { key: 'days', title: 'Días de mora', w: 90, align: 'right' },
+      { key: 'interest', title: 'Intereses', w: CONTENT - 420, align: 'right' },
+    ];
+    const noteH = doc.font('Helvetica').fontSize(7.5).heightOfString(late.note || '', { width: CONTENT });
+    const needed = 22 + 20 + (late.rows.length + 1) * rowH + noteH + 12;
+    y += 22;
+    if (y + Math.min(needed, 22 + 20 + 3 * rowH) > FOOTER_Y - 12) { doc.addPage(); y = PAGE.margin; }
+    font('Helvetica-Bold', 11, C.ink);
+    text(`Intereses de mora a hoy (${date(`${late.asOf}T12:00:00-05:00`)})`, L, y, { width: 340 });
+    font('Helvetica-Bold', 11, C.red);
+    text(money(late.total), R - 160, y, { width: 160, align: 'right' });
+    y += 22;
+    font('Helvetica-Bold', 7, C.muted);
+    let hx = L;
+    lateCols.forEach((col) => { text(col.title.toUpperCase(), hx, y, { width: col.w - 8, align: col.align, characterSpacing: 0.5 }); hx += col.w; });
+    rule(y + 13, C.ink, 0.8);
+    y += 20;
+    late.rows.forEach((row) => {
+      if (y + rowH > FOOTER_Y - 12) { doc.addPage(); y = PAGE.margin; }
+      const values = { label: row.label, due: date(row.dueDate), pending: money(row.pending), days: String(row.days), interest: money(row.interest) };
+      let x = L;
+      lateCols.forEach((col) => {
+        font(col.key === 'interest' ? 'Helvetica-Bold' : 'Helvetica', 8, col.key === 'label' ? C.ink : C.text);
+        text(values[col.key], x, y + 6, { width: col.w - 8, align: col.align });
+        x += col.w;
+      });
+      rule(y + rowH, C.line, 0.4);
+      y += rowH;
+    });
+    if (y + noteH + 10 > FOOTER_Y - 12) { doc.addPage(); y = PAGE.margin; }
+    font('Helvetica', 7.5, C.muted);
+    doc.text(late.note || '', L, y + 8, { width: CONTENT, lineBreak: true });
+    y = doc.y;
   }
 
   // ---------------------------------------------------------------- footer on every page

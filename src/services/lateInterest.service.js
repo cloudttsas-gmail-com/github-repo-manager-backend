@@ -167,13 +167,16 @@ export const describeLatePolicy = (late) => {
  * Late interest of a contract today: with the policy copied in the contract at the sale, or the
  * project's when it has none (imported contracts). Adds `note` (describeLatePolicy) when it is on.
  */
-export const contractLateInterest = async (contract, { now = new Date(), policy } = {}) => {
+export const contractLateInterest = async (contract, { now = new Date(), policy, quotas: given } = {}) => {
+  const idOf = (ref) => ref?._id || ref;
   const late = policy?.late
-    || (contract.interestPolicy ? resolveInterestPolicy({}, contract.interestPolicy).late : (await interestPolicyOf(contract.tenantId, contract.companyId)).late);
+    || (contract.interestPolicy ? resolveInterestPolicy({}, contract.interestPolicy).late : (await interestPolicyOf(idOf(contract.tenantId), idOf(contract.companyId))).late);
   const today = toDay(now);
   if (!late.enabled) return computeLateInterest({ late, today });
 
-  const quotas = await Quota.find({ contract: contract._id, status: { $ne: 'pagado' } }).lean();
+  const quotas = (given || await Quota.find({ contract: contract._id, status: { $ne: 'pagado' } }).lean())
+    .map((q) => (typeof q.toObject === 'function' ? q.toObject() : q))
+    .filter((q) => q.status !== 'pagado');
   const owing = quotas.filter((q) => (Number(q.value) || 0) > (Number(q.amountPaid) || 0) && q.dueDate && toDay(q.dueDate) < today);
   const ids = owing.map((q) => q._id);
   const attempts = ids.length

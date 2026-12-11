@@ -12,7 +12,7 @@ import Quota from '../models/Quota.js';
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
-import { buildStatementSummary, startOfBogotaDay } from '../services/statementSummary.service.js';
+import { buildStatementSummary, startOfBogotaDay, withLateInterest } from '../services/statementSummary.service.js';
 import { overdueCutoff } from '../utils/businessDays.js';
 import { sendClientStatement, shareClientStatementLink, getClientStatementDeliveries } from '../controllers/statement.controller.js';
 import { escapeRegex } from '../utils/regex.js';
@@ -379,7 +379,7 @@ router.get('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_DETAI
       
       // Same numbers as the PDF, the portal and the messages
       // The summary's quotas carry the real state (mora by due date, abonada) and label (Separación)
-      const statement = buildStatementSummary(contract, allQuotas, { apiUrl });
+      const statement = await withLateInterest(buildStatementSummary(contract, allQuotas, { apiUrl }), contract, allQuotas);
       const { initial, normal } = statement.breakdown;
 
       return {

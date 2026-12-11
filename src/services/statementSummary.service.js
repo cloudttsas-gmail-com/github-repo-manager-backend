@@ -6,6 +6,7 @@ import { issuerOf } from '../utils/agency.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
 import { overdueCutoff, daysLate } from '../utils/businessDays.js';
+import { contractLateInterest } from './lateInterest.service.js';
 
 /**
  * One account statement for every channel (panel, portal, public page, PDF,
@@ -193,6 +194,22 @@ export const buildStatementSummary = (contract, quotas, { now = new Date(), apiU
 };
 
 /**
+ * Adds `lateInterest` to a summary: the arrears interest «a hoy» as the project settles it, apart
+ * from the capital balance (planes/2026-12-11-liquidacion-intereses-por-proyecto.md). Never fails the
+ * statement: when it cannot be computed it is left out (null).
+ */
+export const withLateInterest = async (summary, contract, quotas, { now = new Date() } = {}) => {
+  try {
+    const late = await contractLateInterest(contract, { now, quotas });
+    summary.lateInterest = { ...late, rows: late.rows.map((row) => ({ ...row, quotaId: String(row.quotaId), label: quotaLabel(row) })) };
+  } catch (error) {
+    console.error('[LATE_INTEREST] Could not compute the late interest of contract', String(contract._id), error.message);
+    summary.lateInterest = null;
+  }
+  return summary;
+};
+
+/**
  * Loads a contract with its quotas and builds the summary. `filter` must carry
  * the scope of the caller (tenantId and companyId, or the portal client); a
  * contract outside it is not found.
@@ -211,7 +228,7 @@ export const loadStatement = async (filter, { now, apiUrl } = {}) => {
     client: contract.client,
     company,
     quotas,
-    summary: buildStatementSummary(contract, quotas, { now, apiUrl, projectName: company?.name }),
+    summary: await withLateInterest(buildStatementSummary(contract, quotas, { now, apiUrl, projectName: company?.name }), contract, quotas, { now }),
   };
 };
 
