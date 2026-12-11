@@ -14,6 +14,7 @@ import { getPaymentPlanPolicy } from '../services/paymentPlan.service.js';
 import { interestPolicyOf } from '../services/interestPolicy.service.js';
 import { escapeRegex } from '../utils/regex.js';
 import { lotTerminationHistory, lotsWithTerminations } from '../services/contractTermination.service.js';
+import { lotTransferHistory } from '../services/lotTransfer.service.js';
 
 // What a sale or a reservation may set on a new buyer: contact data only, never consent, verification
 // flags or ownership fields
@@ -334,10 +335,12 @@ export const getLot = async (req, res, next) => {
 
     // Its terminated contracts (desistimientos): the lot's history
     const terminatedContracts = await lotTerminationHistory({ lotId: lot._id, tenantId, user: req.user });
+    // Contracts that left it by a lot transfer
+    const transferredContracts = await lotTransferHistory({ lotId: lot._id, tenantId, user: req.user });
 
     res.status(200).json({
       success: true,
-      data: { ...lot, terminatedContracts },
+      data: { ...lot, terminatedContracts, transferredContracts },
     });
   } catch (error) {
     next(error);

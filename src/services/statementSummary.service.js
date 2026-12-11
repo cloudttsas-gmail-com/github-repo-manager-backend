@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import Contract, { CONTRACT_TERMINATED } from '../models/Contract.js';
-import Quota, { QUOTA_CANCELLED, SETTLED_QUOTA_STATUSES } from '../models/Quota.js';
+import Quota, { QUOTA_CANCELLED, QUOTA_CONCEPT_LABELS, SETTLED_QUOTA_STATUSES } from '../models/Quota.js';
 import Company from '../models/Company.js';
 import { issuerOf } from '../utils/agency.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
@@ -63,6 +63,7 @@ export const QUOTA_STATE_LABELS = {
 };
 
 export const quotaLabel = (q) => {
+  if (q.concept && QUOTA_CONCEPT_LABELS[q.concept]) return QUOTA_CONCEPT_LABELS[q.concept];
   if (q.type === 'inicial') return Number(q.number) === 0 ? 'Separación' : `Cuota inicial ${q.number}`;
   return `Cuota ${q.number}`;
 };
@@ -201,6 +202,7 @@ export const buildStatementSummary = (contract, quotas, { now = new Date(), apiU
         paymentDate: q.paymentDate || null,
         state,
         stateLabel: QUOTA_STATE_LABELS[state],
+        ...(q.concept ? { concept: q.concept } : {}),
       };
     }),
     statementUrl: publicLinkUrl('statement', contractId, apiUrl),
