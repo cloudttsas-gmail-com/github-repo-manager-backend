@@ -1,8 +1,18 @@
 import mongoose from 'mongoose';
 
+/** Status of a contract ended by desistimiento, breach or mutual agreement (its lot is free again). */
+export const CONTRACT_TERMINATED = 'TERMINADO';
+/** Filter for the contracts still in force: everything but the terminated ones. */
+export const NOT_TERMINATED = { $ne: CONTRACT_TERMINATED };
+/** Statuses that close a contract for collection (older imports wrote them by hand). */
+export const CLOSED_CONTRACT_STATUS = /cancel|anulad|desist|termin/i;
+export const isContractClosed = (contract) => CLOSED_CONTRACT_STATUS.test(contract?.status || '');
+/** Kinds of termination: the buyer withdraws, the buyer breached the contract, or both parties agree. */
+export const TERMINATION_TYPES = ['desistimiento', 'incumplimiento', 'mutuo_acuerdo'];
+
 // Plan changes and legal states registered on the contract (approvals happen outside Operix)
 const planHistorySchema = new mongoose.Schema({
-  kind: { type: String, enum: ['extension', 'otrosi', 'recalculation', 'legal_status', 'deadline_change'], required: true },
+  kind: { type: String, enum: ['extension', 'otrosi', 'recalculation', 'legal_status', 'deadline_change', 'termination'], required: true },
   summary: String,
   changes: mongoose.Schema.Types.Mixed,
   reason: String,
@@ -22,6 +32,30 @@ const planHistorySchema = new mongoose.Schema({
   extraDays: Number,
   authorizerSeenAt: Date,
 }, { _id: true });
+
+// «Terminar contrato»: the amounts are data only (no money moves in Operix)
+const terminationSchema = new mongoose.Schema({
+  type: { type: String, enum: TERMINATION_TYPES, required: true },
+  date: { type: Date, required: true },
+  reason: { type: String, required: true, trim: true },
+  // What the buyer had paid when it ended (from the quotas), what is returned and what is kept
+  paidAmount: { type: Number, default: 0 },
+  refundAmount: { type: Number, min: 0, default: 0 },
+  retainedAmount: { type: Number, min: 0, default: 0 },
+  observations: { type: String, trim: true },
+  documentUrl: String,
+  // Unpaid quotas cancelled (status 'anulada') and what they still owed
+  cancelledQuotas: { type: Number, default: 0 },
+  cancelledAmount: { type: Number, default: 0 },
+  previousStatus: String,
+  previousLotStatus: String,
+  // Loaded from a historical file (DESISTIMIENTOS): the lot was not touched
+  historical: { type: Boolean, default: undefined },
+  recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  recordedByName: String,
+  recordedByRole: String,
+  recordedAt: { type: Date, default: Date.now },
+}, { _id: false });
 
 const contractSchema = new mongoose.Schema({
   tenantId: {
@@ -71,7 +105,8 @@ const contractSchema = new mongoose.Schema({
   juridicalRequirement: String,
   observations: String,
   excelRowId: Number,
-  status: { type: String, default: 'ACTIVO' }, // Possible values: FIRMADO, PENDIENTE, DISPONIBLE, etc.
+  status: { type: String, default: 'ACTIVO' }, // ACTIVO (sold in Operix), FIRMADO (imported), TERMINADO, etc.
+  termination: { type: terminationSchema, default: undefined },
   // Payment plan rules: 'v2' for contracts sold under the project policy; older contracts have none
   // and are never recalculated automatically
   planRules: { type: String },

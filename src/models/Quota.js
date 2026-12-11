@@ -1,5 +1,12 @@
 import mongoose from 'mongoose';
 
+/** A quota cancelled when its contract was terminated: it owes nothing and is never overdue. */
+export const QUOTA_CANCELLED = 'anulada';
+/** Statuses of a quota that still owes money. */
+export const UNPAID_QUOTA_STATUSES = ['pendiente', 'mora'];
+/** Statuses that owe nothing: paid, or cancelled with its contract. */
+export const SETTLED_QUOTA_STATUSES = ['pagado', QUOTA_CANCELLED];
+
 const quotaSchema = new mongoose.Schema({
   tenantId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -28,7 +35,7 @@ const quotaSchema = new mongoose.Schema({
   dueDate: Date,
   status: { 
     type: String, 
-    enum: ['pendiente', 'pagado', 'mora'], 
+    enum: ['pendiente', 'pagado', 'mora', QUOTA_CANCELLED], 
     default: 'pendiente',
   },
   paymentCapture: String,
