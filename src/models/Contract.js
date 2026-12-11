@@ -49,6 +49,24 @@ const refundPaymentSchema = new mongoose.Schema({
   recordedByName: String,
   recordedByRole: String,
   recordedAt: { type: Date, default: Date.now },
+  // Corrections (each with its reason and the values before) and the void: a voided payment stays in
+  // the history and no longer counts in the paid amount
+  corrections: {
+    type: [new mongoose.Schema({
+      at: { type: Date, default: Date.now },
+      by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      byName: String,
+      byRole: String,
+      reason: { type: String, trim: true },
+      before: { date: Date, amount: Number, method: String, note: String, documentUrl: String },
+    }, { _id: false })],
+    default: undefined,
+  },
+  voidedAt: Date,
+  voidedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  voidedByName: String,
+  voidedByRole: String,
+  voidReason: { type: String, trim: true },
 }, { _id: true });
 
 // Who was told that a refund deadline is near or passed, and when they saw it in Operix

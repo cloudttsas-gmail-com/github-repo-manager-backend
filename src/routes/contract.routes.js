@@ -15,12 +15,12 @@ import { protect, checkPermission, checkAnyPermission } from '../middleware/auth
 import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { companyMiddleware } from '../middleware/company.js';
-import { uploadDocument } from '../middleware/upload.js';
+import { uploadDocument, uploadSupportFile } from '../middleware/upload.js';
 import validate from '../middleware/validate.js';
 import { terminateContractValidation } from '../validators/contract.validators.js';
 import { updateLegalFollowUp } from '../controllers/legalRequirement.controller.js';
 import {
-  getContractClauses, getRefunds, seeRefundAlerts, createRefundPayment, transferLot,
+  getContractClauses, getRefunds, seeRefundAlerts, createRefundPayment, editRefundPayment, voidRefundPayment, transferLot,
 } from '../controllers/contractClauses.controller.js';
 
 const router = express.Router();
@@ -121,12 +121,27 @@ router.get('/:id/clauses',
   getContractClauses,
 );
 
-// A payment of the refund to the buyer or the heirs (optional PDF: the support)
+// A payment of the refund to the buyer or the heirs (optional support: PDF, JPG or PNG)
 router.post('/:id/refund-payments',
-  uploadDocument.single('document'),
+  uploadSupportFile.single('document'),
   companyMiddleware,
   checkAnyPermission([PERMISSIONS.CONTRATOS_TERMINATE, PERMISSIONS.CONTRATOS_LEGAL]),
   createRefundPayment,
+);
+
+// Correct a refund payment (mandatory reason; replace the support or remove it with removeDocument=true)
+router.patch('/:id/refund-payments/:paymentId',
+  uploadSupportFile.single('document'),
+  companyMiddleware,
+  checkAnyPermission([PERMISSIONS.CONTRATOS_TERMINATE, PERMISSIONS.CONTRATOS_LEGAL]),
+  editRefundPayment,
+);
+
+// Void a refund payment (mandatory reason): it stays in the history as «Anulado»
+router.post('/:id/refund-payments/:paymentId/void',
+  companyMiddleware,
+  checkAnyPermission([PERMISSIONS.CONTRATOS_TERMINATE, PERMISSIONS.CONTRATOS_LEGAL]),
+  voidRefundPayment,
 );
 
 // «Trasladar a otro lote»: same permission as terminating (administrators and Gerente)

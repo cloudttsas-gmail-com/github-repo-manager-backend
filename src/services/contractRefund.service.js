@@ -175,6 +175,177 @@ export const recordRefundPayment = async ({ contractId, tenantId, companyId, bod
   return { contract: updated, payment, refund: refundView(updated.termination.refund, now) };
 };
 
+// ---------------------------------------------------------------- corrections
+
+const money = (value) => `$${Math.round(value || 0).toLocaleString('es-CO')}`;
+const dayLabel = (date) => bogotaDay(date).split('-').reverse().join('/');
+/** What the paid amount is made of: every payment that was not voided. */
+export const activePaidAmount = (payments = []) => payments.filter((p) => !p.voidedAt).reduce((sum, p) => sum + (p.amount || 0), 0);
+const snapshot = (p) => ({
+  date: bogotaDay(p.date), amount: p.amount, method: p.method, ...(p.note ? { note: p.note } : {}), ...(p.documentUrl ? { documentUrl: p.documentUrl } : {}),
+});
+const actor = (req) => ({ id: req?.user?.userId, name: req?.user?.fullName, role: req?.user?.role });
+const without = (object, key) => Object.fromEntries(Object.entries(object).filter(([k]) => k !== key));
+
+const requireReason = (value) => {
+  const reason = String(value || '').trim();
+  if (!reason) throw new AppError('Escribe el motivo', 400);
+  if (reason.length > 1000) throw new AppError('El motivo no puede pasar de 1000 caracteres', 400);
+  return reason;
+};
+
+const loadPayment = async ({ contractId, paymentId, tenantId, companyId }) => {
+  if (!mongoose.isValidObjectId(contractId)) throw new AppError('Contrato no encontrado', 404);
+  const contract = await Contract.findOne({ _id: contractId, tenantId, companyId });
+  if (!contract) throw new AppError('Contrato no encontrado', 404);
+  const refund = contract.termination?.refund;
+  const payments = (refund?.payments || []).map((p) => plain(p));
+  const index = mongoose.isValidObjectId(paymentId) ? payments.findIndex((p) => String(p._id) === String(paymentId)) : -1;
+  if (index < 0) throw new AppError('Devolución no encontrada', 404);
+  if (payments[index].voidedAt) throw new AppError('Esta devolución está anulada: ya no se puede cambiar', 400);
+  return { contract, refund, payments, index, current: payments[index] };
+};
+
+/**
+ * Saves the payments after a correction or a void and recomputes the paid amount and settledAt (the
+ * state follows from them). Conditional on what was read, so a payment recorded or changed by someone
+ * else at the same time is never overwritten.
+ */
+const savePayments = async ({ contract, refund, payments, current, tenantId, companyId, history, now }) => {
+  const paidBefore = refund.paidAmount || 0;
+  const paidAfter = activePaidAmount(payments);
+  const settled = (refund.amount || 0) - paidAfter < 0.5;
+  const update = {
+    $set: { 'termination.refund.payments': payments, 'termination.refund.paidAmount': paidAfter },
+    $push: { planHistory: history },
+  };
+  if (settled) {
+    if (!refund.settledAt) update.$set['termination.refund.settledAt'] = now;
+  } else {
+    update.$unset = { 'termination.refund.settledAt': 1 };
+  }
+  const updated = await Contract.findOneAndUpdate(
+    {
+      _id: contract._id, tenantId, companyId,
+      'termination.refund.paidAmount': paidBefore,
+      'termination.refund.payments': {
+        $size: payments.length,
+        $elemMatch: { _id: current._id, amount: current.amount, voidedAt: { $exists: false } },
+      },
+    },
+    update,
+    { new: true },
+  );
+  if (!updated) throw new AppError('Alguien más cambió las devoluciones de este contrato. Recarga y vuelve a intentarlo.', 409);
+  return { updated, paidAfter, settled };
+};
+
+/**
+ * Corrects a refund payment: date, amount, method, note and the support (replaced with a new file or
+ * removed with removeDocument). Needs a reason; the values before stay in the payment's corrections.
+ * The paid total can never pass the refund amount.
+ */
+export const updateRefundPayment = async ({ contractId, paymentId, tenantId, companyId, body = {}, file, req, now = new Date() }) => {
+  const { contract, refund, payments, index, current } = await loadPayment({ contractId, paymentId, tenantId, companyId });
+  const reason = requireReason(body.reason);
+  let next = { ...current };
+
+  if (body.amount !== undefined && body.amount !== '') {
+    const amount = Number(body.amount);
+    if (!Number.isFinite(amount) || amount <= 0) throw new AppError('El valor devuelto debe ser mayor a 0', 400);
+    const others = activePaidAmount(payments.filter((_, i) => i !== index));
+    if (others + amount - (refund.amount || 0) >= 0.5) {
+      throw new AppError(`El total devuelto pasaría del valor a devolver (${money(refund.amount)}); en esta devolución puedes poner hasta ${money((refund.amount || 0) - others)}`, 400);
+    }
+    next.amount = amount;
+  }
+  if (body.method !== undefined && body.method !== '') {
+    const method = String(body.method).trim();
+    if (!REFUND_METHODS.includes(method)) throw new AppError('Elige cómo se hizo la devolución', 400);
+    next.method = method;
+  }
+  if (body.note !== undefined) {
+    const note = String(body.note || '').trim();
+    if (note.length > 1000) throw new AppError('La nota no puede pasar de 1000 caracteres', 400);
+    next = note ? { ...next, note } : without(next, 'note');
+  }
+  if (body.date !== undefined && body.date !== '') {
+    const date = parseBusinessDate(String(body.date), null);
+    if (!date) throw new AppError('La fecha de la devolución no es válida', 400);
+    if (bogotaDay(date) > bogotaDay(now)) throw new AppError('La fecha de la devolución no puede ser futura', 400);
+    if (contract.termination?.date && bogotaDay(date) < bogotaDay(contract.termination.date)) {
+      throw new AppError('La fecha de la devolución no puede ser anterior a la terminación', 400);
+    }
+    next.date = date;
+  }
+  const removeDocument = body.removeDocument === true || body.removeDocument === 'true';
+  if (removeDocument && !file) next = without(next, 'documentUrl');
+
+  const before = snapshot(current);
+  if (!file && JSON.stringify(snapshot(next)) === JSON.stringify(before)) throw new AppError('No hay cambios para guardar', 400);
+  if (file) {
+    const { uploadToR2 } = await import('../utils/storage.js');
+    next.documentUrl = await uploadToR2(file, 'contracts');
+  }
+
+  const who = actor(req);
+  next.corrections = [...(current.corrections || []), {
+    at: now, by: who.id, byName: who.name, byRole: who.role, reason,
+    before: { date: current.date, amount: current.amount, method: current.method, note: current.note, documentUrl: current.documentUrl },
+  }];
+  payments[index] = next;
+  const after = snapshot(next);
+  const amountText = before.amount !== after.amount ? `${money(before.amount)} → ${money(after.amount)}` : money(after.amount);
+  const { updated, paidAfter, settled } = await savePayments({
+    contract, refund, payments, current, tenantId, companyId, now,
+    history: {
+      kind: 'refund_payment',
+      summary: `Devolución corregida: ${amountText} (${REFUND_METHOD_LABELS[next.method].toLowerCase()}) el ${dayLabel(next.date)}`,
+      reason,
+      ...(next.documentUrl ? { documentUrl: next.documentUrl } : {}),
+      recordedBy: who.id, recordedByName: who.name, recordedByRole: who.role, recordedAt: now,
+    },
+  });
+
+  await logAudit(req, {
+    action: 'UPDATE_REFUND_PAYMENT',
+    module: 'CONTRACTS',
+    targetId: contract._id,
+    details: { paymentId: String(current._id), reason, before, after, paidBefore: refund.paidAmount || 0, paidAfter, refundAmount: refund.amount, settled },
+  });
+  const payment = plain(updated.termination.refund.payments.find((p) => String(p._id) === String(current._id)));
+  return { contract: updated, payment, refund: refundView(updated.termination.refund, now) };
+};
+
+/**
+ * Voids a refund payment (soft): it stays in the history marked «Anulado» with who, when and why,
+ * and no longer counts in the paid amount, so its value is owed again.
+ */
+export const voidRefundPayment = async ({ contractId, paymentId, tenantId, companyId, body = {}, req, now = new Date() }) => {
+  const { contract, refund, payments, index, current } = await loadPayment({ contractId, paymentId, tenantId, companyId });
+  const reason = requireReason(body.reason);
+  const who = actor(req);
+  payments[index] = { ...current, voidedAt: now, voidedBy: who.id, voidedByName: who.name, voidedByRole: who.role, voidReason: reason };
+  const { updated, paidAfter, settled } = await savePayments({
+    contract, refund, payments, current, tenantId, companyId, now,
+    history: {
+      kind: 'refund_payment',
+      summary: `Devolución anulada: ${money(current.amount)} (${(REFUND_METHOD_LABELS[current.method] || current.method).toLowerCase()}) del ${dayLabel(current.date)}`,
+      reason,
+      recordedBy: who.id, recordedByName: who.name, recordedByRole: who.role, recordedAt: now,
+    },
+  });
+
+  await logAudit(req, {
+    action: 'VOID_REFUND_PAYMENT',
+    module: 'CONTRACTS',
+    targetId: contract._id,
+    details: { paymentId: String(current._id), reason, before: snapshot(current), paidBefore: refund.paidAmount || 0, paidAfter, refundAmount: refund.amount, settled },
+  });
+  const payment = plain(updated.termination.refund.payments.find((p) => String(p._id) === String(current._id)));
+  return { contract: updated, payment, refund: refundView(updated.termination.refund, now) };
+};
+
 // ---------------------------------------------------------------- reading
 
 /**

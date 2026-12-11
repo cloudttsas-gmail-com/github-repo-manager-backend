@@ -7,7 +7,9 @@ import { logAudit } from '../utils/auditLogger.js';
 import {
   CLAUSE_DEFAULTS, clauseBase, resolveContractClauses, storedClauses, terminationProposal, transferFeeProposal, validateContractClauses,
 } from '../services/contractClauses.service.js';
-import { communicationDate, listRefunds, markRefundAlertsSeen, recordRefundPayment, refundView, addMonths } from '../services/contractRefund.service.js';
+import {
+  communicationDate, listRefunds, markRefundAlertsSeen, recordRefundPayment, updateRefundPayment, voidRefundPayment as voidPayment, refundView, addMonths,
+} from '../services/contractRefund.service.js';
 import { transferContractLot } from '../services/lotTransfer.service.js';
 import { quotaPaidAmount } from '../services/statementSummary.service.js';
 
@@ -103,6 +105,28 @@ export const createRefundPayment = async (req, res, next) => {
       message: refund.status === 'devuelto' ? 'Devolución registrada: ya se devolvió todo' : 'Devolución registrada',
       data: { refund, payment },
     });
+  } catch (error) { next(error); }
+};
+
+/** PATCH /api/contracts/:id/refund-payments/:paymentId (multipart: date, amount, method, note, reason, document, removeDocument) */
+export const editRefundPayment = async (req, res, next) => {
+  try {
+    const { tenantId, companyId } = req.user;
+    const { refund, payment } = await updateRefundPayment({
+      contractId: req.params.id, paymentId: req.params.paymentId, tenantId, companyId, body: req.body || {}, file: req.file, req,
+    });
+    res.json({ success: true, message: 'Devolución corregida', data: { refund, payment } });
+  } catch (error) { next(error); }
+};
+
+/** POST /api/contracts/:id/refund-payments/:paymentId/void { reason } */
+export const voidRefundPayment = async (req, res, next) => {
+  try {
+    const { tenantId, companyId } = req.user;
+    const { refund, payment } = await voidPayment({
+      contractId: req.params.id, paymentId: req.params.paymentId, tenantId, companyId, body: req.body || {}, req,
+    });
+    res.json({ success: true, message: 'Devolución anulada', data: { refund, payment } });
   } catch (error) { next(error); }
 };
 
