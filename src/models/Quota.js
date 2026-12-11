@@ -4,6 +4,8 @@ import mongoose from 'mongoose';
 export const QUOTA_CANCELLED = 'anulada';
 /** Statuses of a quota that still owes money. */
 export const UNPAID_QUOTA_STATUSES = ['pendiente', 'mora'];
+/** Quota concepts that are charges, not price installments, and their label. */
+export const QUOTA_CONCEPT_LABELS = { lot_transfer_fee: 'Gastos administrativos por traslado de lote' };
 /** Statuses that owe nothing: paid, or cancelled with its contract. */
 export const SETTLED_QUOTA_STATUSES = ['pagado', QUOTA_CANCELLED];
 
@@ -47,6 +49,9 @@ const quotaSchema = new mongoose.Schema({
   receiptUrl: String,
   receiptNumber: { type: Number, index: true },
   excelRowId: Number,
+  // A charge that is not part of the price (it is still owed and collected like a quota):
+  // lot_transfer_fee = administrative fee of a lot transfer (contract clause)
+  concept: { type: String, enum: ['lot_transfer_fee'] },
 }, { timestamps: true });
 
 quotaSchema.index({ tenantId: 1, companyId: 1 });

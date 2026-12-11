@@ -7,12 +7,17 @@ export const NOT_TERMINATED = { $ne: CONTRACT_TERMINATED };
 /** Statuses that close a contract for collection (older imports wrote them by hand). */
 export const CLOSED_CONTRACT_STATUS = /cancel|anulad|desist|termin/i;
 export const isContractClosed = (contract) => CLOSED_CONTRACT_STATUS.test(contract?.status || '');
-/** Kinds of termination: the buyer withdraws, the buyer breached the contract, or both parties agree. */
-export const TERMINATION_TYPES = ['desistimiento', 'incumplimiento', 'mutuo_acuerdo'];
+/**
+ * Kinds of termination: the buyer withdraws, the buyer breached the contract, both parties agree, or
+ * the buyer died (what is returned goes to the heirs).
+ */
+export const TERMINATION_TYPES = ['desistimiento', 'incumplimiento', 'mutuo_acuerdo', 'fallecimiento'];
+/** States of the refund to the buyer after a termination (computed, see contractRefund.service.js). */
+export const REFUND_STATUSES = ['pendiente', 'parcial', 'devuelto', 'vencido'];
 
 // Plan changes and legal states registered on the contract (approvals happen outside Operix)
 const planHistorySchema = new mongoose.Schema({
-  kind: { type: String, enum: ['extension', 'otrosi', 'recalculation', 'legal_status', 'deadline_change', 'termination'], required: true },
+  kind: { type: String, enum: ['extension', 'otrosi', 'recalculation', 'legal_status', 'deadline_change', 'termination', 'lot_transfer', 'refund_payment'], required: true },
   summary: String,
   changes: mongoose.Schema.Types.Mixed,
   reason: String,
@@ -33,6 +38,74 @@ const planHistorySchema = new mongoose.Schema({
   authorizerSeenAt: Date,
 }, { _id: true });
 
+// A payment of the refund to the buyer (or the heirs), recorded by the team: money moves outside Operix
+const refundPaymentSchema = new mongoose.Schema({
+  date: { type: Date, required: true },
+  amount: { type: Number, required: true, min: 0 },
+  method: { type: String, required: true, trim: true },
+  note: { type: String, trim: true },
+  documentUrl: String,
+  recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  recordedByName: String,
+  recordedByRole: String,
+  recordedAt: { type: Date, default: Date.now },
+}, { _id: true });
+
+// Who was told that a refund deadline is near or passed, and when they saw it in Operix
+const refundAlertSchema = new mongoose.Schema({
+  kind: { type: String, enum: ['upcoming', 'overdue'], required: true },
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  name: String,
+  role: String,
+  at: { type: Date, default: Date.now },
+  seenAt: Date,
+}, { _id: false });
+
+/**
+ * The refund owed after a termination (contract clause: what was paid minus what is kept, within a
+ * term counted from the «comunicación de incumplimiento» or the termination). No interest.
+ */
+const refundSchema = new mongoose.Schema({
+  amount: { type: Number, min: 0, default: 0 },
+  // Where the term starts: the date of the «Comunicación de incumplimiento enviada» stage, or the termination
+  startFrom: { type: String, enum: ['communication', 'termination'] },
+  startDate: Date,
+  // Term of the project when it ended (a later change of the settings never rewrites it); none = no deadline
+  termMonths: Number,
+  deadline: Date,
+  paidAmount: { type: Number, min: 0, default: 0 },
+  payments: { type: [refundPaymentSchema], default: undefined },
+  settledAt: Date,
+  upcomingAlertedAt: Date,
+  overdueAlertedAt: Date,
+  alerts: { type: [refundAlertSchema], default: undefined },
+}, { _id: false });
+
+// «Cambio de lote / traslado»: the contract moved to another lot of the project with its payments
+const lotTransferSchema = new mongoose.Schema({
+  fromLot: { type: mongoose.Schema.Types.ObjectId, ref: 'Lot', required: true },
+  toLot: { type: mongoose.Schema.Types.ObjectId, ref: 'Lot', required: true },
+  fromLotLabel: String,
+  toLotLabel: String,
+  date: { type: Date, required: true },
+  reason: { type: String, trim: true },
+  previousTotalValue: Number,
+  newTotalValue: Number,
+  // Unpaid ordinary quotas whose value changed with the new price (only when asked)
+  recomputedQuotas: { type: Number, default: 0 },
+  // Administrative fee (contract clause): proposed from the project percentage, final as charged
+  feePercent: Number,
+  proposedFee: { type: Number, default: 0 },
+  fee: { type: Number, default: 0 },
+  feeAdjustmentReason: { type: String, trim: true },
+  feeQuotaId: { type: mongoose.Schema.Types.ObjectId, ref: 'Quota' },
+  feeDueDate: Date,
+  recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  recordedByName: String,
+  recordedByRole: String,
+  recordedAt: { type: Date, default: Date.now },
+}, { _id: true });
+
 // «Terminar contrato»: the amounts are data only (no money moves in Operix)
 const terminationSchema = new mongoose.Schema({
   type: { type: String, enum: TERMINATION_TYPES, required: true },
@@ -42,6 +115,16 @@ const terminationSchema = new mongoose.Schema({
   paidAmount: { type: Number, default: 0 },
   refundAmount: { type: Number, min: 0, default: 0 },
   retainedAmount: { type: Number, min: 0, default: 0 },
+  // What the project clauses proposed (percentage of the contract value, never more than paid) and
+  // why the final amounts differ, when they do
+  retentionPercent: Number,
+  retentionBase: Number,
+  proposedRetainedAmount: Number,
+  proposedRefundAmount: Number,
+  adjustmentReason: { type: String, trim: true },
+  // «Fallecimiento del comprador»: heirs or succession that receive the refund
+  heirsNote: { type: String, trim: true },
+  refund: { type: refundSchema, default: undefined },
   observations: { type: String, trim: true },
   documentUrl: String,
   // Unpaid quotas cancelled (status 'anulada') and what they still owed
@@ -179,6 +262,11 @@ const contractSchema = new mongoose.Schema({
   pazYSalvo: { type: pazYSalvoSchema, default: undefined },
   planHistory: { type: [planHistorySchema], default: undefined },
   legalFollowUp: { type: legalFollowUpSchema, default: undefined },
+  // Lot transfers (the lot each one left keeps the contract in its history)
+  lotTransfers: { type: [lotTransferSchema], default: undefined },
+  // Administrative charges added to totalValue (lot transfer fees): the clause percentages use
+  // totalValue minus these as their base
+  chargesTotal: { type: Number, default: undefined },
 }, { timestamps: true });
 
 contractSchema.index({ tenantId: 1, companyId: 1 });
@@ -188,5 +276,7 @@ contractSchema.index({ sellerId: 1 });
 contractSchema.index({ status: 1 });
 contractSchema.index({ companyId: 1, 'legalFollowUp.stage': 1 });
 contractSchema.index({ 'legalFollowUp.alerts.userId': 1 });
+contractSchema.index({ 'lotTransfers.fromLot': 1 });
+contractSchema.index({ companyId: 1, 'termination.refund.deadline': 1 });
 
 export default mongoose.model('Contract', contractSchema);

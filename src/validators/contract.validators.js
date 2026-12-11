@@ -17,7 +17,7 @@ const amount = (label) => z.preprocess(
  * The service parses the same fields (`terminationInputSchema`), also for the historical import.
  */
 export const terminationInputSchema = z.object({
-  type: z.enum(TERMINATION_TYPES, { error: 'Elige el tipo de terminación: desistimiento, incumplimiento o mutuo acuerdo' }),
+  type: z.enum(TERMINATION_TYPES, { error: 'Elige el tipo de terminación: desistimiento, incumplimiento, mutuo acuerdo o fallecimiento del comprador' }),
   date: z.union([z.string(), z.date()], { error: 'Indica la fecha de la terminación' })
     .refine((value) => value !== '' && !Number.isNaN(new Date(value).getTime()), { error: 'La fecha de la terminación no es válida' }),
   reason: z.string({ error: 'El motivo de la terminación es obligatorio' })
@@ -27,6 +27,10 @@ export const terminationInputSchema = z.object({
   refundAmount: amount('a devolver'),
   retainedAmount: amount('retenido'),
   observations: z.string().trim().max(2000, { error: 'Las observaciones no pueden pasar de 2000 caracteres' }).optional(),
+  // Why the amounts differ from what the project clauses propose (required then, checked by the service)
+  adjustmentReason: z.string().trim().max(1000, { error: 'El motivo del ajuste no puede pasar de 1000 caracteres' }).optional(),
+  // «Fallecimiento del comprador»: heirs or succession that receive the refund
+  heirsNote: z.string().trim().max(2000, { error: 'Los datos de los herederos no pueden pasar de 2000 caracteres' }).optional(),
 });
 
 export const terminateContractValidation = z.object({
