@@ -183,7 +183,7 @@ export const getMyTenant = async (req, res, next) => {
 export const updateMyTenant = async (req, res, next) => {
   try {
     const { tenantId } = req.user;
-    const { name, nit, address, phone, email } = req.body;
+    const { name, nit, address, phone, email, city, legalRepresentative } = req.body;
 
     const tenant = await Tenant.findById(tenantId);
     if (!tenant) {
@@ -195,6 +195,13 @@ export const updateMyTenant = async (req, res, next) => {
     if (address !== undefined) tenant.address = address;
     if (phone !== undefined) tenant.phone = phone;
     if (email !== undefined) tenant.email = email;
+    if (city !== undefined) tenant.city = String(city ?? '').trim();
+    // Who signs the contracts for the agency (only the known fields, as text)
+    if (legalRepresentative && typeof legalRepresentative === 'object') {
+      for (const key of ['name', 'idType', 'idNumber', 'idIssuedIn']) {
+        if (legalRepresentative[key] !== undefined) tenant.set(`legalRepresentative.${key}`, String(legalRepresentative[key] ?? '').trim());
+      }
+    }
 
     await tenant.save();
 
