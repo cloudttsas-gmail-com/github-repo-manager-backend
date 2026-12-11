@@ -33,7 +33,8 @@ export const createTenantWithAdmin = async (req, res, next) => {
     if (!tenantName || !fullName || !email || !password) {
       return next(new AppError('All fields are required', 400));
     }
-    if (!whatsappNumber(adminPhone)) {
+    const adminWhatsApp = whatsappNumber(adminPhone);
+    if (!adminWhatsApp) {
       return next(new AppError('Escribe el WhatsApp del administrador: un celular colombiano de 10 dígitos o un número con su indicativo (+).', 400));
     }
 
@@ -61,7 +62,7 @@ export const createTenantWithAdmin = async (req, res, next) => {
       passwordHash: password,
       fullName,
       documentoIdentidad,
-      phone: String(adminPhone).replace(/\D/g, ''),
+      phone: adminWhatsApp,
       role: 'user',
     });
 

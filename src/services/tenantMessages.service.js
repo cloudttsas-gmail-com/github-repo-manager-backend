@@ -2,8 +2,10 @@ import Tenant from '../models/Tenant.js';
 import User from '../models/User.js';
 import UserAccount from '../models/UserAccount.js';
 import PlatformMessage from '../models/PlatformMessage.js';
+import PlatformConversation from '../models/PlatformConversation.js';
+import PlatformChatMessage from '../models/PlatformChatMessage.js';
 import PlatformMessagingSetting from '../models/PlatformMessagingSetting.js';
-import { PLATFORM_TEMPLATES, fillTemplateBody, maskPhone, sendPlatformTemplate } from './platformWhatsapp.service.js';
+import { PLATFORM_TEMPLATES, STALE_CLAIM_MS, fillTemplateBody, maskPhone, sendPlatformTemplate } from './platformWhatsapp.service.js';
 import { bogotaDay } from './statementSummary.service.js';
 import { issuePasswordSetupToken, passwordSetupPath } from '../utils/passwordSetup.js';
 
@@ -66,13 +68,15 @@ export const validateMessagingSetting = (input = {}) => {
   return update;
 };
 
-/** A WhatsApp number from what was typed: Colombian mobiles get +57; others need their country code (+). */
+/**
+ * A WhatsApp number (+ and digits) from what was typed: Colombian mobiles get +57; other countries
+ * need their code (11 to 15 digits, with or without +). Colombian landlines (57 + 60x) are not WhatsApp.
+ */
 export const whatsappNumber = (phone) => {
-  const raw = String(phone || '').trim();
-  const digits = raw.replace(/\D/g, '');
+  const digits = String(phone || '').replace(/\D/g, '');
   if (/^573\d{9}$/.test(digits)) return `+${digits}`;
   if (/^3\d{9}$/.test(digits)) return `+57${digits}`;
-  if (raw.startsWith('+') && !digits.startsWith('57') && digits.length >= 11 && digits.length <= 15) return `+${digits}`;
+  if (!digits.startsWith('57') && digits.length >= 11 && digits.length <= 15) return `+${digits}`;
   return null;
 };
 
@@ -159,30 +163,51 @@ export const sendTenantMessage = async ({ tenant, kind, values = {}, trigger = '
  * the automatic switch.
  */
 export const sendWelcome = async (tenant, { account, passwordLink = false, manual = false, actor } = {}) => {
-  if (!manual) {
-    const setting = await loadMessagingSetting();
-    if (!setting.automatic?.welcome) return { sent: false, reason: 'La bienvenida automática está apagada en Mensajes a inmobiliarias.' };
+  try {
+    if (!manual) {
+      const setting = await loadMessagingSetting();
+      if (!setting.automatic?.welcome) return { sent: false, reason: 'La bienvenida automática está apagada en Mensajes a inmobiliarias.' };
+    }
+    const recipient = await tenantRecipient(tenant);
+    let link = 'admin/login';
+    // The password link only goes to the admin's own WhatsApp, never to the inmobiliaria's phone
+    if (passwordLink && account?._id && recipient.source === 'admin' && notificationsOn()) {
+      link = passwordSetupPath(await issuePasswordSetupToken(account._id));
+    }
+    return await sendTenantMessage({ tenant, kind: 'welcome', values: { link }, trigger: manual ? 'manual' : 'automatic', actor, recipient });
+  } catch (error) {
+    console.error('[TENANT MESSAGES] welcome failed:', error.message);
+    return { sent: false, reason: error.message };
   }
-  let link = 'admin/login';
-  if (passwordLink && account?._id && notificationsOn()) link = passwordSetupPath(await issuePasswordSetupToken(account._id));
-  return sendTenantMessage({ tenant, kind: 'welcome', values: { link }, trigger: manual ? 'manual' : 'automatic', actor });
 };
 
 /** plataforma_cuenta_suspendida or _reactivada when the status of an inmobiliaria changed. */
 export const notifyStatusChange = async (tenant, from, to, actor) => {
   let kind = null;
   if (to === 'suspended' && from !== 'suspended') kind = 'suspended';
-  if (from === 'suspended' && to === 'active') kind = 'reactivated';
+  if (from === 'suspended' && ['active', 'trial'].includes(to)) kind = 'reactivated';
   if (!kind) return null;
-  const setting = await loadMessagingSetting();
-  if (!setting.automatic?.[kind]) return { sent: false, reason: 'Ese mensaje automático está apagado en Mensajes a inmobiliarias.' };
-  return sendTenantMessage({ tenant, kind, trigger: 'automatic', actor });
+  try {
+    const setting = await loadMessagingSetting();
+    if (!setting.automatic?.[kind]) return { sent: false, reason: 'Ese mensaje automático está apagado en Mensajes a inmobiliarias.' };
+    return await sendTenantMessage({ tenant, kind, trigger: 'automatic', actor });
+  } catch (error) {
+    console.error(`[TENANT MESSAGES] ${kind} failed:`, error.message);
+    return { sent: false, reason: error.message };
+  }
 };
 
-/** «15 de diciembre de 2026», in Bogotá. */
-export const longDate = (date) => new Date(date).toLocaleDateString('es-CO', { timeZone: 'America/Bogota', day: 'numeric', month: 'long', year: 'numeric' });
+/**
+ * subscriptionEnd comes from a date input and is stored as UTC midnight: its calendar day is the UTC
+ * one (in Bogotá it would read as the day before).
+ */
+const utcDay = (date) => new Date(date).toISOString().slice(0, 10);
 
-const daysBetween = (from, to) => Math.round((Date.parse(bogotaDay(to)) - Date.parse(bogotaDay(from))) / DAY_MS);
+/** «15 de diciembre de 2026», the calendar day of a date stored as UTC midnight. */
+export const longDate = (date) => new Date(date).toLocaleDateString('es-CO', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
+
+/** Days from today in Bogotá to the calendar day of the subscription end (negative once it passed). */
+const daysUntilEnd = (now, end) => Math.round((Date.parse(utcDay(end)) - Date.parse(bogotaDay(now))) / DAY_MS);
 
 /**
  * The daily round of the subscription: plataforma_suscripcion_por_vencer when the end is 0 to N days
@@ -211,17 +236,18 @@ export const runSubscriptionNotices = async (now = new Date(), { force = false }
   });
   const recipients = await tenantRecipients(tenants);
   for (const tenant of tenants) {
-    const daysLeft = daysBetween(now, tenant.subscriptionEnd);
+    const daysLeft = daysUntilEnd(now, tenant.subscriptionEnd);
     let kind = null;
     if (daysLeft >= 0 && daysLeft <= daysBefore && setting.automatic?.expiring) kind = 'expiring';
     if (daysLeft <= -1 && daysLeft >= -EXPIRED_WINDOW_DAYS && setting.automatic?.expired) kind = 'expired';
     if (!kind) continue;
-    const endDay = bogotaDay(tenant.subscriptionEnd);
-    const dedupeKey = `${tenant._id}:${TENANT_TEMPLATES[kind]}:${endDay}`;
-    if (await PlatformMessage.exists({ dedupeKey })) continue;
+    const dedupeKey = `${tenant._id}:${TENANT_TEMPLATES[kind]}:${utcDay(tenant.subscriptionEnd)}`;
+    // Already claimed, unless the claim was left «sending» for hours (sendPlatformTemplate frees it)
+    const staleBefore = new Date(Date.now() - STALE_CLAIM_MS);
+    if (await PlatformMessage.exists({ dedupeKey, $or: [{ status: { $ne: 'sending' } }, { createdAt: { $gte: staleBefore } }] })) continue;
     const result = await sendTenantMessage({
       tenant, kind, trigger: 'automatic', dedupeKey, recipient: recipients.get(String(tenant._id)),
-      values: { plan: PLAN_LABELS[tenant.plan] || tenant.plan, date: longDate(tenant.subscriptionEnd) },
+      values: { date: longDate(tenant.subscriptionEnd) },
     });
     if (result.sent) results[kind] += 1;
     else results.skipped += 1;
@@ -242,14 +268,27 @@ export const startTenantMessagesWorker = () => {
 
 const OPT_OUT = /^\s*(no|no gracias|no más|no mas|baja|stop)[\s.!]*$/i;
 
+/** True when the last template Operix's numbers sent to this WhatsApp was the news. */
+const lastTemplateWasNews = async (waId) => {
+  const conversations = await PlatformConversation.find({ waId }).select('_id').lean();
+  if (!conversations.length) return false;
+  const last = await PlatformChatMessage.findOne({
+    conversationId: { $in: conversations.map((c) => c._id) }, direction: 'outbound', type: 'template', status: { $ne: 'failed' },
+  }).sort({ createdAt: -1, _id: -1 }).select('templateName').lean();
+  return last?.templateName === TENANT_TEMPLATES.news;
+};
+
 /**
  * A reply to Operix's number: «NO» (or «baja», «stop») turns off the news for the inmobiliarias whose
- * admin or inmobiliaria phone sent it. Returns how many changed.
+ * admin or inmobiliaria phone sent it, only when it answers the news (the last template to that
+ * number was plataforma_novedades): a «no» to a follow-up is a conversation. Returns how many changed.
  */
 export const applyMarketingOptOut = async ({ from, text }) => {
   if (!OPT_OUT.test(String(text || ''))) return 0;
-  const last10 = String(from || '').replace(/\D/g, '').slice(-10);
+  const digits = String(from || '').replace(/\D/g, '');
+  const last10 = digits.slice(-10);
   if (last10.length < 10) return 0;
+  if (!(await lastTemplateWasNews(digits))) return 0;
   const pattern = new RegExp(`${last10.split('').join('\\D*')}$`);
   const accounts = await UserAccount.find({ phone: { $regex: pattern } }).select('_id').lean();
   const memberships = await User.find({ accountId: { $in: accounts.map((a) => a._id) }, role: 'tenant_admin' }).select('tenantId').lean();

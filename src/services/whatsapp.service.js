@@ -198,6 +198,9 @@ class WhatsAppService {
       const sent = { type: 'template', templateName, templateLanguage: languageCode, components };
       if (!response.ok) {
         const error = new Error(data.error?.message || 'Error sending WhatsApp template');
+        // So the caller can tell Meta failing on its side (5xx, rate limit) from a refusal
+        error.status = response.status;
+        error.metaCode = data.error?.code;
         if (config?.own === false) await recordPlatformOutbound(config, to, { ...sent, error: error.message });
         throw error;
       }

@@ -12,7 +12,7 @@ import PlatformMessagingSetting from '../src/models/PlatformMessagingSetting.js'
 import { generateAccessToken } from '../src/utils/jwt.js';
 import { PLATFORM_TEMPLATES, refreshServerWhatsApp } from '../src/services/platformWhatsapp.service.js';
 import {
-  TENANT_TEMPLATES, tenantRecipient, runSubscriptionNotices, applyMarketingOptOut, fillTemplateBody,
+  TENANT_TEMPLATES, AUTOMATIC_KINDS, tenantRecipient, runSubscriptionNotices, applyMarketingOptOut, fillTemplateBody, longDate,
 } from '../src/services/tenantMessages.service.js';
 
 // Mensajes de Operix a las inmobiliarias (planes/2026-12-10-plantillas-operix-inmobiliarias.md, part 1), with Meta mocked
@@ -31,6 +31,7 @@ describe('Operix messages to the inmobiliarias', () => {
   let calls = [];
   let templates = [];
   let failMessages = false;
+  let failMode = null; // '500', '429' or 'network': Meta failing on its side
   let messageCount = 0;
   const json = (body, ok = true, status = ok ? 200 : 400) => ({ ok, status, json: async () => body });
   const metaFetch = async (url, opts = {}) => {
@@ -38,6 +39,9 @@ describe('Operix messages to the inmobiliarias', () => {
     const method = opts.method || 'GET';
     calls.push({ url: u, method, body: opts.body ? JSON.parse(opts.body) : undefined });
     if (u.includes('/messages')) {
+      if (failMode === 'network') throw new TypeError('fetch failed');
+      if (failMode === '500') return json({ error: { message: 'Service temporarily unavailable', code: 2 } }, false, 500);
+      if (failMode === '429') return json({ error: { message: 'Rate limit hit', code: 130429 } }, false, 429);
       return failMessages ? json({ error: { message: 'Recipient phone number not in allowed list', code: 131030 } }, false) : json({ messages: [{ id: `wamid.${stamp}.${(messageCount += 1)}` }] });
     }
     if (u.includes('/message_templates')) {
@@ -87,7 +91,7 @@ describe('Operix messages to the inmobiliarias', () => {
     jest.spyOn(global, 'fetch').mockImplementation(metaFetch);
   });
 
-  beforeEach(() => { calls = []; failMessages = false; approveAll(); });
+  beforeEach(() => { calls = []; failMessages = false; failMode = null; approveAll(); });
 
   afterAll(async () => {
     jest.restoreAllMocks();
@@ -125,6 +129,9 @@ describe('Operix messages to the inmobiliarias', () => {
     expect(button('plataforma_cuenta_reactivada')).toMatchObject({ type: 'URL', text: 'Entrar a Operix', url: 'https://app.operix.test/admin/login' });
     expect(button('plataforma_novedades')).toMatchObject({ type: 'URL', text: 'Ver novedades', url: 'https://app.operix.test/{{1}}' });
     expect(button('plataforma_seguimiento')).toBeUndefined();
+    expect(fillTemplateBody('plataforma_suscripcion_por_vencer', { name: 'Laura', agency: 'Lotes del Sur', date: '15 de diciembre de 2026' }))
+      .toBe('Hola Laura, el plan de Lotes del Sur en Operix vence el 15 de diciembre de 2026. Responde este mensaje para renovarlo y seguir enviando avisos a tus compradores.');
+    expect(PLATFORM_TEMPLATES.plataforma_suscripcion_por_vencer.fields.map((f) => f.key)).toEqual(['name', 'agency', 'date']);
     expect(fillTemplateBody('plataforma_seguimiento', { name: 'Laura', topic: 'tu plan' }))
       .toBe('Hola Laura, te escribimos de Operix sobre tu plan. ¿Tienes un momento?');
   });
@@ -142,6 +149,19 @@ describe('Operix messages to the inmobiliarias', () => {
     expect(missing.reason).toMatch(/celular/);
   });
 
+  // ------------------------------------------------------------------ automatic messages start off
+
+  it('every automatic message starts off until the superadmin turns it on', async () => {
+    const overview = await as('superadmin', request(app).get('/api/platform/messages'));
+    expect(overview.body.data.setting.automatic).toEqual(Object.fromEntries(AUTOMATIC_KINDS.map((kind) => [kind, false])));
+    const res = await createTenant();
+    expect(res.statusCode).toBe(201);
+    expect(res.body.data.welcome).toMatchObject({ sent: false, reason: expect.stringMatching(/apagada/) });
+    expect(sent()).toHaveLength(0);
+    const on = await as('superadmin', request(app).put('/api/platform/messages/settings')).send({ automatic: Object.fromEntries(AUTOMATIC_KINDS.map((kind) => [kind, true])) });
+    expect(on.statusCode).toBe(200);
+  });
+
   // ------------------------------------------------------------------ creating an inmobiliaria
 
   it('creating an inmobiliaria asks for the admin\'s WhatsApp and keeps it on the account, with the opt-in', async () => {
@@ -153,10 +173,20 @@ describe('Operix messages to the inmobiliarias', () => {
     const res = await createTenant();
     expect(res.statusCode).toBe(201);
     const account = await UserAccount.findById(res.body.data.admin._id);
-    expect(account.phone).toBe('3001234567');
+    expect(account.phone).toBe('+573001234567');
     const tenant = await Tenant.findById(res.body.data.tenant._id);
     expect(tenant.platformMessages.marketingOptIn).toBe(true);
     expect(JSON.stringify(res.body)).not.toMatch(/tokenHash|passwordSetup/);
+  });
+
+  it('takes a foreign WhatsApp with its country code and sends the welcome there', async () => {
+    expect((await createTenant({ adminPhone: '555 123 4567' })).statusCode).toBe(400);
+    calls = [];
+    const res = await createTenant({ adminPhone: '+1 555 123 4567' });
+    expect(res.statusCode).toBe(201);
+    expect((await UserAccount.findById(res.body.data.admin._id)).phone).toBe('+15551234567');
+    expect(res.body.data.welcome).toMatchObject({ sent: true });
+    expect(sent()[0].to).toBe('15551234567');
   });
 
   it('sends the welcome from Operix\'s number with a one-time link to create the password', async () => {
@@ -218,17 +248,43 @@ describe('Operix messages to the inmobiliarias', () => {
     }
   });
 
-  it('self-registration sends the welcome with the login link when it brings a phone', async () => {
+  it('self-registration never sends a WhatsApp from Operix\'s number, even with a phone', async () => {
     const email = `self.${stamp}@tenant-msgs.test`;
     const res = await request(app).post('/api/auth/register').send({
       name: 'Ana', fullName: 'Ana Pérez', email, password, confirmPassword: password, tenantName: `Propia ${stamp}`, companyName: `Propia ${stamp}`, phone: '3159876543',
     });
     expect(res.statusCode).toBe(201);
     createdTenants.push(res.body.data.tenant._id);
-    expect((await UserAccount.findOne({ email })).phone).toBe('3159876543');
-    const [message] = sent();
-    expect(message.template.name).toBe('plataforma_bienvenida');
-    expect(buttonParam(message)).toBe('admin/login');
+    expect(sent()).toHaveLength(0);
+    expect(res.body.data.welcome).toBeUndefined();
+    expect(await PlatformMessage.exists({ tenantId: res.body.data.tenant._id })).toBeNull();
+  });
+
+  it('the password link only goes to the admin\'s own WhatsApp; the inmobiliaria\'s phone gets the login', async () => {
+    const tenant = await seedTenant({ adminPhone: '', tenantPhone: '3209997766' });
+    const res = await as('superadmin', request(app).post(`/api/platform/messages/tenants/${tenant._id}/welcome`));
+    expect(res.body.data).toMatchObject({ sent: true });
+    expect(sent()[0].to).toBe('573209997766');
+    expect(buttonParam(sent()[0])).toBe('admin/login');
+
+    calls = [];
+    const own = await seedTenant({ adminPhone: '3209997755' });
+    await as('superadmin', request(app).post(`/api/platform/messages/tenants/${own._id}/welcome`));
+    expect(buttonParam(sent()[0])).toMatch(/^admin\/create-password\//);
+  });
+
+  it('a database failure while loading the settings never breaks creating or updating an inmobiliaria', async () => {
+    const spy = jest.spyOn(PlatformMessagingSetting, 'findOneAndUpdate').mockRejectedValue(new Error('db hiccup'));
+    try {
+      const res = await createTenant();
+      expect(res.statusCode).toBe(201);
+      expect(res.body.data.welcome).toMatchObject({ sent: false });
+      const update = await as('superadmin', request(app).put(`/api/tenants/${res.body.data.tenant._id}`)).send({ status: 'suspended' });
+      expect(update.statusCode).toBe(200);
+      expect(update.body.data.platformMessage).toMatchObject({ sent: false });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   // ------------------------------------------------------------------ suspend and reactivate
@@ -246,6 +302,12 @@ describe('Operix messages to the inmobiliarias', () => {
 
     await as('superadmin', request(app).put(`/api/tenants/${tenant._id}`)).send({ status: 'active' });
     expect(sent().map((m) => m.template.name)).toEqual(['plataforma_cuenta_reactivada']);
+
+    // Leaving suspended for a trial is a reactivation too
+    const trial = await seedTenant({ adminPhone: '3101234568', status: 'suspended' });
+    calls = [];
+    await as('superadmin', request(app).put(`/api/tenants/${trial._id}`)).send({ status: 'trial' });
+    expect(sent().map((m) => m.template.name)).toEqual(['plataforma_cuenta_reactivada']);
   });
 
   // ------------------------------------------------------------------ daily subscription notices
@@ -262,7 +324,7 @@ describe('Operix messages to the inmobiliarias', () => {
     await runSubscriptionNotices(now, { force: true });
     const byPhone = Object.fromEntries(sent().map((m) => [m.to, m]));
     expect(byPhone['573101110001'].template.name).toBe('plataforma_suscripcion_por_vencer');
-    expect(bodyParams(byPhone['573101110001'])).toEqual(['Laura', 'Premium', soon.name, '15 de diciembre de 2026']);
+    expect(bodyParams(byPhone['573101110001'])).toEqual(['Laura', soon.name, '15 de diciembre de 2026']);
     expect(byPhone['573101110003'].template.name).toBe('plataforma_suscripcion_vencida');
     expect(bodyParams(byPhone['573101110003'])).toEqual(['Laura', ended.name, '9 de diciembre de 2026']);
     expect(byPhone['573101110002']).toBeUndefined();
@@ -279,6 +341,64 @@ describe('Operix messages to the inmobiliarias', () => {
     await Tenant.updateOne({ _id: soon._id }, { subscriptionEnd: day(6) });
     await runSubscriptionNotices(now, { force: true });
     expect(sent().filter((m) => m.to === '573101110001')).toHaveLength(1);
+  });
+
+  it('reads the subscription end as the calendar day it was saved with (UTC midnight)', async () => {
+    expect(longDate(new Date('2026-12-15T00:00:00Z'))).toBe('15 de diciembre de 2026');
+    const end = new Date('2026-12-20T00:00:00Z');
+    const tenant = await seedTenant({ adminPhone: '3101117701', subscriptionEnd: end });
+    // The day it ends (evening in Bogotá, already the 21st in UTC) it is still «por vencer», never «vencida»
+    await runSubscriptionNotices(new Date('2026-12-20T20:00:00-05:00'), { force: true });
+    const [first] = sent().filter((m) => m.to === '573101117701');
+    expect(first.template.name).toBe('plataforma_suscripcion_por_vencer');
+    expect(bodyParams(first)).toEqual(['Laura', tenant.name, '20 de diciembre de 2026']);
+    expect(await PlatformMessage.exists({ dedupeKey: `${tenant._id}:plataforma_suscripcion_por_vencer:2026-12-20` })).toBeTruthy();
+    // The day after, «vencida»
+    calls = [];
+    await runSubscriptionNotices(new Date('2026-12-21T09:30:00-05:00'), { force: true });
+    const [second] = sent().filter((m) => m.to === '573101117701');
+    expect(second.template.name).toBe('plataforma_suscripcion_vencida');
+    expect(bodyParams(second)).toEqual(['Laura', tenant.name, '20 de diciembre de 2026']);
+  });
+
+  it('when Meta fails on its side the notice is tried again in the next round; a refusal is not', async () => {
+    const now = new Date('2026-12-10T15:00:00-05:00');
+    const end = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
+    for (const [mode, phone] of [['500', '3101118801'], ['429', '3101118802'], ['network', '3101118803']]) {
+      const tenant = await seedTenant({ adminPhone: phone, subscriptionEnd: end });
+      failMode = mode;
+      await runSubscriptionNotices(now, { force: true });
+      const failed = await PlatformMessage.findOne({ tenantId: tenant._id }).lean();
+      expect(failed).toMatchObject({ status: 'failed' });
+      expect(failed.dedupeKey).toBeUndefined();
+      failMode = null;
+      calls = [];
+      await runSubscriptionNotices(now, { force: true });
+      expect(sent().filter((m) => m.to === `57${phone}`)).toHaveLength(1);
+    }
+    // Meta refusing the message (4xx) is final for that subscription end
+    const refused = await seedTenant({ adminPhone: '3101118804', subscriptionEnd: end });
+    failMessages = true;
+    await runSubscriptionNotices(now, { force: true });
+    expect((await PlatformMessage.findOne({ tenantId: refused._id }).lean()).dedupeKey).toBeTruthy();
+    failMessages = false;
+    calls = [];
+    await runSubscriptionNotices(now, { force: true });
+    expect(sent().filter((m) => m.to === '573101118804')).toHaveLength(0);
+  });
+
+  it('a send left half-done («sending») for hours no longer blocks the notice', async () => {
+    const now = new Date('2026-12-10T15:00:00-05:00');
+    const end = new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000);
+    const day = end.toISOString().slice(0, 10);
+    const stale = await seedTenant({ adminPhone: '3101119901', subscriptionEnd: end });
+    const fresh = await seedTenant({ adminPhone: '3101119902', subscriptionEnd: end });
+    await PlatformMessage.create({ status: 'sending', templateName: 'plataforma_suscripcion_por_vencer', tenantId: stale._id, dedupeKey: `${stale._id}:plataforma_suscripcion_por_vencer:${day}` });
+    await PlatformMessage.collection.updateOne({ tenantId: stale._id }, { $set: { createdAt: new Date(Date.now() - 7 * 60 * 60 * 1000) } });
+    await PlatformMessage.create({ status: 'sending', templateName: 'plataforma_suscripcion_por_vencer', tenantId: fresh._id, dedupeKey: `${fresh._id}:plataforma_suscripcion_por_vencer:${day}` });
+    await runSubscriptionNotices(now, { force: true });
+    expect(sent().filter((m) => m.to === '573101119901')).toHaveLength(1);
+    expect(sent().filter((m) => m.to === '573101119902')).toHaveLength(0);
   });
 
   it('the days before and each automatic message are set from the panel', async () => {
@@ -341,7 +461,11 @@ describe('Operix messages to the inmobiliarias', () => {
     expect(buttonParam(sent()[0])).toBe('ayuda');
     expect(res.body.data.results.find((r) => r.tenantId === String(no._id)).reason).toMatch(/novedades/);
 
-    // A NO reply to Operix's number turns them off
+    // A NO reply to Operix's number turns them off, only when the last template to that number was the news
+    await as('superadmin', request(app).post('/api/platform/messages/send')).send({ templateName: 'plataforma_seguimiento', tenantIds: [String(yes._id)], values: { topic: 'tu cuenta' }, confirm: true });
+    expect(await applyMarketingOptOut({ from: '573101113301', text: 'NO' })).toBe(0);
+    expect((await Tenant.findById(yes._id)).platformMessages.marketingOptIn).toBe(true);
+    await as('superadmin', request(app).post('/api/platform/messages/send')).send(payload);
     expect(await applyMarketingOptOut({ from: '573101113301', text: 'NO' })).toBe(1);
     expect((await Tenant.findById(yes._id)).platformMessages.marketingOptIn).toBe(false);
     expect(await applyMarketingOptOut({ from: '573101113302', text: 'no sé, luego hablamos' })).toBe(0);

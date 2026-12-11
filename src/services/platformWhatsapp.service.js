@@ -169,8 +169,8 @@ export const PLATFORM_TEMPLATES = {
   }),
   plataforma_suscripcion_por_vencer: platformTemplate({
     trigger: { to: 'Administrador de la inmobiliaria', when: 'Una vez, los días configurados antes del fin de la suscripción (7 por defecto).' },
-    body: 'Hola {{1}}, el plan {{2}} de {{3}} en Operix vence el {{4}}. Responde este mensaje para renovarlo y seguir enviando avisos a tus compradores.',
-    fields: [NAME, { key: 'plan', label: 'Plan', sample: 'Premium', fallback: 'actual' }, AGENCY, { key: 'date', label: 'Fecha', sample: '15 de diciembre de 2026' }],
+    body: 'Hola {{1}}, el plan de {{2}} en Operix vence el {{3}}. Responde este mensaje para renovarlo y seguir enviando avisos a tus compradores.',
+    fields: [NAME, AGENCY, { key: 'date', label: 'Fecha', sample: '15 de diciembre de 2026' }],
   }),
   plataforma_suscripcion_vencida: platformTemplate({
     trigger: { to: 'Administrador de la inmobiliaria', when: 'Una vez, el día después del fin de la suscripción.' },
@@ -278,8 +278,29 @@ const maskPhone = (phone) => {
  * `account` defaults to the sender (getServerWhatsAppAccount); the panel test passes the chosen number.
  * `meta` (tenantId, kind, trigger, sentBy) is kept with the message. With `dedupeKey` the message is
  * claimed first: a key already claimed answers { success: false, duplicate: true } and sends nothing;
- * a send that never reached Meta (skipped) frees the key so a later round can try again.
+ * a send that never reached Meta (skipped) or that Meta failed on its side (5xx, rate limit, network)
+ * frees the key so a later round can try again; a claim left «sending» for STALE_CLAIM_MS is free too.
  */
+// A claim still «sending» after this long belongs to a send that died halfway (the API restarted)
+export const STALE_CLAIM_MS = 6 * 60 * 60 * 1000;
+const META_RATE_LIMIT_CODES = new Set([4, 17, 32, 613, 80007, 130429]);
+
+/** Meta failing on its side, a rate limit or a network error: worth trying again later. */
+export const isRetryableSendError = (error) => {
+  const status = Number(error?.status);
+  if (!status) return true;
+  return status >= 500 || status === 429 || META_RATE_LIMIT_CODES.has(Number(error?.metaCode));
+};
+
+/** Frees a dedupeKey whose claim was left «sending» longer than STALE_CLAIM_MS. True when it did. */
+const freeStaleClaim = async (dedupeKey) => {
+  const result = await PlatformMessage.updateOne(
+    { dedupeKey, status: 'sending', createdAt: { $lt: new Date(Date.now() - STALE_CLAIM_MS) } },
+    { $set: { status: 'failed', reason: 'El envío quedó a medias; se intentó de nuevo.' }, $unset: { dedupeKey: 1 } },
+  );
+  return result.modifiedCount > 0;
+};
+
 export const sendPlatformTemplate = async ({ to, templateName, values = {}, components, account: given, context, meta = {}, dedupeKey } = {}) => {
   const account = given || await getServerWhatsAppAccount();
   const base = {
@@ -288,16 +309,23 @@ export const sendPlatformTemplate = async ({ to, templateName, values = {}, comp
   };
   let claim = null;
   if (dedupeKey) {
+    const claimKey = () => PlatformMessage.create({ ...base, status: 'sending', dedupeKey });
     try {
-      claim = await PlatformMessage.create({ ...base, status: 'sending', dedupeKey });
+      claim = await claimKey();
     } catch (error) {
-      if (error?.code === 11000) return { success: false, duplicate: true, error: 'Ese mensaje ya se envió.' };
-      throw error;
+      if (error?.code !== 11000) throw error;
+      if (!(await freeStaleClaim(dedupeKey))) return { success: false, duplicate: true, error: 'Ese mensaje ya se envió.' };
+      try {
+        claim = await claimKey();
+      } catch (again) {
+        if (again?.code === 11000) return { success: false, duplicate: true, error: 'Ese mensaje ya se envió.' };
+        throw again;
+      }
     }
   }
-  const record = (status, extra = {}) => {
+  const record = (status, extra = {}, { free = status === 'skipped' } = {}) => {
     const write = claim
-      ? PlatformMessage.updateOne({ _id: claim._id }, { $set: { status, ...extra }, ...(status === 'skipped' ? { $unset: { dedupeKey: 1 } } : {}) })
+      ? PlatformMessage.updateOne({ _id: claim._id }, { $set: { status, ...extra }, ...(free ? { $unset: { dedupeKey: 1 } } : {}) })
       : PlatformMessage.create({ ...base, status, ...extra });
     return write.catch((error) => console.error('[PLATFORM WHATSAPP] message not recorded:', error.message));
   };
@@ -329,8 +357,9 @@ export const sendPlatformTemplate = async ({ to, templateName, values = {}, comp
     await record('sent', { waMessageId, metaStatus: 'accepted' });
     return { success: true, provider: 'meta', data, waMessageId };
   } catch (error) {
-    await record('failed', { reason: error.message });
-    return { success: false, error: error.message };
+    const retryable = isRetryableSendError(error);
+    await record('failed', { reason: error.message }, { free: retryable });
+    return { success: false, error: error.message, retryable };
   }
 };
 

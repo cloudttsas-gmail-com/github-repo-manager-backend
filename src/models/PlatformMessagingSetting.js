@@ -9,11 +9,12 @@ import mongoose from 'mongoose';
 const platformMessagingSettingSchema = new mongoose.Schema({
   key: { type: String, required: true, unique: true, default: 'default' },
   automatic: {
-    welcome: { type: Boolean, default: true },
-    expiring: { type: Boolean, default: true },
-    expired: { type: Boolean, default: true },
-    suspended: { type: Boolean, default: true },
-    reactivated: { type: Boolean, default: true },
+    // All off until the superadmin turns them on in the panel
+    welcome: { type: Boolean, default: false },
+    expiring: { type: Boolean, default: false },
+    expired: { type: Boolean, default: false },
+    suspended: { type: Boolean, default: false },
+    reactivated: { type: Boolean, default: false },
   },
   expiringDaysBefore: { type: Number, default: 7, min: 1, max: 60 },
   subscriptionRunDay: String,

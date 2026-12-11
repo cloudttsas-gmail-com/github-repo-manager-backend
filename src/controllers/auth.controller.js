@@ -8,7 +8,7 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { visibleEmail, MIN_PORTAL_PASSWORD } from '../utils/portalAccount.js';
 import { findPasswordSetupAccount, consumePasswordSetupToken } from '../utils/passwordSetup.js';
-import { sendWelcome, whatsappNumber } from '../services/tenantMessages.service.js';
+import { whatsappNumber } from '../services/tenantMessages.service.js';
 import {
   generateAccessToken,
   generateRefreshToken,
@@ -93,8 +93,8 @@ const buildUserResponse = (account, membership) => {
 export const register = async (req, res, next) => {
   try {
     const { fullName, email, password, tenantName, companyName, propertyType } = req.body;
-    // Optional WhatsApp of the person who registers: Operix's welcome goes there
-    const phone = whatsappNumber(req.body.phone) ? String(req.body.phone).replace(/\D/g, '') : '';
+    // Optional WhatsApp of the person who registers. A public sign-up never makes Operix's number write to it
+    const phone = whatsappNumber(req.body.phone) || '';
 
     // Check if account already exists
     const existingAccount = await UserAccount.findOne({ email });
@@ -139,9 +139,6 @@ export const register = async (req, res, next) => {
 
     setTokenCookies(res, accessToken, refreshToken);
 
-    // Operix's welcome (they chose their password: the button opens the login). Never blocks the sign-up
-    const welcome = phone ? await sendWelcome(tenant, { account }) : { sent: false, reason: 'Sin WhatsApp en el registro.' };
-
     res.status(201).json({
       success: true,
       data: {
@@ -154,7 +151,6 @@ export const register = async (req, res, next) => {
         tenant: tenant.toJSON(),
         company: company.toJSON(),
         accessToken,
-        welcome,
       },
     });
   } catch (error) {
