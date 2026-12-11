@@ -29,6 +29,9 @@ import Quota from '../src/models/Quota.js';
 import PaymentAttempt from '../src/models/PaymentAttempt.js';
 import AuditLog from '../src/models/AuditLog.js';
 
+// The daily round walks every project in the shared test database: slower in a full run
+jest.setTimeout(30000);
+
 const stamp = Date.now();
 const password = 'Password123!';
 const email = (name) => `${name}.${stamp}@legalreq.test`;
