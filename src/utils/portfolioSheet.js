@@ -7,6 +7,9 @@ import { parseExcelDate } from './date.js';
  * lot the same way in both.
  */
 
+/** Name of the sheet with the terminated contracts (DESISTIMIENTOS, any case). */
+export const TERMINATED_SHEET = 'DESISTIMIENTOS';
+
 export const normalizeHeader = (key) => String(key).toLowerCase().replace(/\s+/g, ' ').trim();
 export const plain = (value) => String(value ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 

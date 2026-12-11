@@ -18,8 +18,11 @@ import { buildUnitKey, buildNomenclature, missingIdentityFields, normalizeProper
 import { parseNumStringWithLocalization } from '../utils/math.js';
 import { parseExcelDate, excelDateSerial, EXCEL_DATE_FORMAT } from '../utils/date.js';
 import {
-  getVal, getValMulti, hasColumn, isBlank, normalizeHeader, parseIdentity, parsePazYSalvo, plain, yesNo, buildLotIndex, findLot,
+  getVal, getValMulti, hasColumn, isBlank, normalizeHeader, parseIdentity, parsePazYSalvo, plain, yesNo, buildLotIndex, findLot, TERMINATED_SHEET,
 } from '../utils/portfolioSheet.js';
+import {
+  applyColumnUpdate, columnCatalog, parseColumnUpdateOptions, planColumnUpdate, planResponse,
+} from '../services/columnUpdate.service.js';
 
 const quotaSlot = (q) => `${q.contract}|${q.type}|${q.number}`;
 
@@ -270,8 +273,6 @@ const terminationTypeOf = (value) => {
   return TERMINATION_TYPES.includes(text) ? text : null;
 };
 
-/** Name of the sheet with the terminated contracts (DESISTIMIENTOS, any case). */
-const TERMINATED_SHEET = 'DESISTIMIENTOS';
 const DEFAULT_TERMINATION_REASON = 'Contrato terminado, importado de la hoja DESISTIMIENTOS';
 
 /**
@@ -1446,3 +1447,41 @@ export const importLotsOnly = async (req, res) => {
   }
 };
 
+
+/**
+ * The columns «Actualizar columnas» can change.
+ * GET /import/update-columns
+ */
+export const getUpdatableColumns = (req, res) => {
+  res.status(200).json({ success: true, data: { columns: columnCatalog() } });
+};
+
+/**
+ * «Actualizar columnas desde un archivo ya importado»: matches each row of the portfolio file to its
+ * lot and contract in force and changes only the chosen columns (columnUpdate.service.js).
+ * `?dryRun=true` answers the preview (changes per column, samples by lot, unmatched rows and the
+ * advisors of the file with the project's advisors) and writes nothing.
+ * POST /import/update-columns  multipart: file, columns, clearEmpty?, advisorMapping?
+ */
+export const updateColumnsFromFile = async (req, res, next) => {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, message: 'No se subió ningún archivo' });
+    const { tenantId, companyId } = req.user;
+    const dryRun = req.query.dryRun === 'true';
+    const options = parseColumnUpdateOptions(req.body);
+    const plan = await planColumnUpdate({ buffer: req.file.buffer, tenantId, companyId, ...options, req });
+    if (dryRun) {
+      return res.status(200).json({ success: true, dryRun: true, message: 'Vista previa: no se guardó nada', data: planResponse(plan) });
+    }
+    const result = await applyColumnUpdate({
+      plan, tenantId, companyId, columns: options.columns, clearEmpty: options.clearEmpty, fileName: req.file.originalname, req,
+    });
+    return res.status(200).json({
+      success: true,
+      message: result.contractsChanged ? `Se actualizaron ${result.contractsChanged} contratos` : 'No había cambios para guardar',
+      data: { ...planResponse(plan), ...result },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
