@@ -1,5 +1,6 @@
 import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
 import { overdueCutoff } from '../utils/businessDays.js';
+import { graceRules } from './businessCalendar.service.js';
 
 /**
  * Whether a payment's amounts are on its quotas' amountPaid.
@@ -84,7 +85,7 @@ export const revertAppliedPayment = async ({ entries, tenantId, companyId }) => 
     quota.amountPaid = Math.max(0, (quota.amountPaid || 0) - entry.amount);
     // A cancelled quota stays cancelled: it never owes again
     if (quota.amountPaid < quota.value && quota.status !== QUOTA_CANCELLED) {
-      quota.status = quota.dueDate && quota.dueDate < overdueCutoff() ? 'mora' : 'pendiente';
+      quota.status = quota.dueDate && quota.dueDate < overdueCutoff(new Date(), graceRules(companyId)) ? 'mora' : 'pendiente';
     }
     if (quota.amountPaid === 0) {
       quota.paymentBank = undefined;

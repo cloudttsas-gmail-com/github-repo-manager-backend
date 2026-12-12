@@ -29,6 +29,7 @@ import {
   toISODate,
   addDays,
 } from './paymentPlanRules.js';
+import { rememberSaturdayPayment } from './businessCalendar.service.js';
 
 const SIGNED_STATUSES = ['firmado', 'con_otrosi'];
 const formatDate = (date) => (date ? toISODate(toCalendarDate(date)) : null);
@@ -57,6 +58,7 @@ export const updatePaymentPlanPolicy = async ({ tenantId, companyId, input, req 
   const policy = validatePaymentPlanPolicy({ ...previous, ...input });
   company.paymentPlanPolicy = policy;
   await company.save();
+  rememberSaturdayPayment(company._id, policy.saturdayPayment);
   await logAudit(req, {
     action: 'UPDATE_PAYMENT_PLAN_POLICY',
     module: 'COMPANIES',

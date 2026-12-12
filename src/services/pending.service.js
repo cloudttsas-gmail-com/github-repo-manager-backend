@@ -12,6 +12,7 @@ import { openPromises, SELLER_ROLES, sellerClientIds } from './collectionActions
 import { unseenDeadlineChanges } from './paymentPlan.service.js';
 import { unseenLegalAlerts } from './legalFollowUp.service.js';
 import { unseenRefundAlerts } from './contractRefund.service.js';
+import { graceRules } from './businessCalendar.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RESERVATION_WARNING_DAYS = 3;
@@ -23,7 +24,7 @@ const overdueContracts = async ({ tenantId, companyId, clientIds }, now) => {
     tenantId: toId(tenantId),
     companyId: toId(companyId),
     status: { $nin: SETTLED_QUOTA_STATUSES },
-    dueDate: { $lt: overdueCutoff(now) },
+    dueDate: { $lt: overdueCutoff(now, graceRules(companyId)) },
   };
   // A seller's clients count with all their contracts, as the clients list shows them
   if (clientIds) match.contract = { $in: (await Contract.find({ tenantId, companyId, client: { $in: clientIds } }).distinct('_id')).map(toId) };

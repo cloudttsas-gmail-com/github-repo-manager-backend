@@ -1,5 +1,6 @@
 import Quota, { SETTLED_QUOTA_STATUSES } from '../models/Quota.js';
 import { overdueCutoff, daysLate } from '../utils/businessDays.js';
+import { graceRules } from './businessCalendar.service.js';
 
 
 /**
@@ -36,10 +37,12 @@ export const arrearsRangeOf = (days) => {
 
 /**
  * Overdue figures by contract: how many contracts and how much money fall in each range.
- * `quotaMatch` narrows the quotas (by contract ids, or by tenant and project).
+ * `quotaMatch` narrows the quotas (by contract ids, or by tenant and project); `companyId` says
+ * whose calendar applies (whether Saturday is a payment day).
  */
-export const overdueByContract = async (quotaMatch, now = new Date()) => {
-  const cutoff = overdueCutoff(now);
+export const overdueByContract = async (quotaMatch, now = new Date(), { companyId } = {}) => {
+  const rules = graceRules(companyId);
+  const cutoff = overdueCutoff(now, rules);
   const rows = await Quota.aggregate([
     { $match: { ...quotaMatch, status: { $nin: SETTLED_QUOTA_STATUSES }, dueDate: { $lt: cutoff } } },
     { $addFields: { pending: { $subtract: [{ $ifNull: ['$value', 0] }, { $ifNull: ['$amountPaid', 0] }] } } },
@@ -51,7 +54,7 @@ export const overdueByContract = async (quotaMatch, now = new Date()) => {
   let amount = 0;
   for (const row of rows) {
     amount += row.amount;
-    const days = Math.max(1, daysLate(row.oldestDue, now));
+    const days = Math.max(1, daysLate(row.oldestDue, now, rules));
     const range = ranges[arrearsRangeOf(days)];
     range.contracts += 1;
     range.amount += row.amount;

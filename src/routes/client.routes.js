@@ -20,6 +20,7 @@ import { escapeRegex } from '../utils/regex.js';
 import { contractsWithoutPlan } from '../services/pending.service.js';
 import { ARREARS_RANGES, LEGACY_ARREARS_RANGES } from '../services/arrears.service.js';
 import { LEGAL_STAGES } from '../models/Contract.js';
+import { graceRules } from '../services/businessCalendar.service.js';
 
 const router = express.Router();
 
@@ -41,8 +42,8 @@ const inMoraRange = ([min, max]) => ({ $and: [{ $gte: ['$diasMora', min] }, ...(
 const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}) => {
   const { tenantId, companyId, role, userId } = req.user;
   const today = startOfBogotaDay();
-  // Quotas due on a Sunday or holiday are still in time until the next business day
-  const cutoff = overdueCutoff();
+  // Quotas due on a Sunday or holiday (or Saturday, if the project says so) are still in time until the next business day
+  const cutoff = overdueCutoff(new Date(), graceRules(companyId));
   let matchQuery = { 
     tenantId: new mongoose.Types.ObjectId(tenantId), 
     companyId: new mongoose.Types.ObjectId(companyId), 

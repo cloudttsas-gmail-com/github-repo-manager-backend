@@ -9,6 +9,7 @@ import Commission from '../models/Commission.js';
 import AppError from '../utils/AppError.js';
 import { overdueByContract } from '../services/arrears.service.js';
 import { overdueCutoff } from '../utils/businessDays.js';
+import { graceRules } from '../services/businessCalendar.service.js';
 
 /**
  * Helper to compute date ranges
@@ -340,7 +341,7 @@ export const getAdvancedReports = async (req, res, next) => {
     // Overdue by contract, with the same ranges and rule as Inicio and Cartera: each contract
     // falls in the range of its oldest overdue quota and carries all its overdue money
     const companyContractIds = (await Contract.find({ tenantId, companyId }).select('_id').lean()).map((c) => c._id);
-    const overdue = await overdueByContract({ contract: { $in: companyContractIds } }, now);
+    const overdue = await overdueByContract({ contract: { $in: companyContractIds } }, now, { companyId });
     const rangeFigures = (key) => ({ amount: overdue.ranges[key].amount, count: overdue.ranges[key].contracts });
     const aging = {
       bucket30: rangeFigures('MORA_1_30'),
@@ -350,7 +351,7 @@ export const getAdvancedReports = async (req, res, next) => {
     };
 
     // Not yet due: the unpaid balance of quotas whose due date has not passed
-    const cutoff = overdueCutoff(now);
+    const cutoff = overdueCutoff(now, graceRules(companyId));
     const carteraAlDia = { amount: 0, count: 0 };
     unpaidQuotas.forEach((q) => {
       if (q.dueDate && q.dueDate >= cutoff) {

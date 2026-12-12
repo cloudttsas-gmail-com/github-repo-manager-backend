@@ -96,6 +96,8 @@ const companySchema = new mongoose.Schema({
     initialQuotaMode: { type: String, enum: ['free', 'fixed'] },
     allowInitialModeOverride: Boolean,
     maxOrdinaryQuotas: Number,
+    // payDay | payByFriday | payOnMonday (businessCalendar.service.js)
+    saturdayPayment: { type: String, enum: ['payDay', 'payByFriday', 'payOnMonday'] },
   },
   // Interest charged in this project, only the fields that differ from the agency (interestPolicy.service.js)
   interestPolicy: { type: mongoose.Schema.Types.Mixed, default: undefined },

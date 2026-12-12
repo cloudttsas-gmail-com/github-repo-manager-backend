@@ -12,6 +12,7 @@ import { parseBusinessDate } from '../utils/dates.js';
 import { bogotaDay } from './statementSummary.service.js';
 import { companyWhatsAppAccount, sendCompanyNotice, propertyName } from './whatsappTemplates.service.js';
 import { roleName } from './deadlineNotice.service.js';
+import { graceRules } from './businessCalendar.service.js';
 
 /**
  * «Alarma: para requerimiento». A contract that falls behind the project rule (3 overdue quotas by
@@ -165,7 +166,7 @@ export const overdueQuotasByContract = async ({ tenantId, companyId, contractIds
     tenantId: toId(tenantId),
     companyId: toId(companyId),
     status: { $nin: SETTLED_QUOTA_STATUSES },
-    dueDate: { $lt: overdueCutoff(now) },
+    dueDate: { $lt: overdueCutoff(now, graceRules(companyId)) },
   };
   if (contractIds) match.contract = { $in: contractIds.map(toId) };
   const rows = await Quota.aggregate([
@@ -175,7 +176,7 @@ export const overdueQuotasByContract = async ({ tenantId, companyId, contractIds
     { $group: { _id: '$contract', overdueQuotas: { $sum: 1 }, oldestDue: { $min: '$dueDate' } } },
   ]);
   return new Map(rows.map((r) => [String(r._id), {
-    overdueQuotas: r.overdueQuotas, oldestDue: r.oldestDue, daysLate: daysLate(r.oldestDue, now),
+    overdueQuotas: r.overdueQuotas, oldestDue: r.oldestDue, daysLate: daysLate(r.oldestDue, now, graceRules(companyId)),
   }]));
 };
 

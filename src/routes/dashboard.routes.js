@@ -172,7 +172,7 @@ router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DA
 
     // Overdue, collected this month and operation figures
     const contractIds = await dashboardContractIds(baseMatch);
-    const overdue = await overdueByContract({ contract: { $in: contractIds } }, now);
+    const overdue = await overdueByContract({ contract: { $in: contractIds } }, now, { companyId });
     const previousMonthStart = startOfBogotaMonth(now, -1).start;
     const [mesActual, mesAnterior] = await Promise.all([
       collectedBetween(contractIds, startOfMonth, new Date(endOfMonth.getTime() + 1)),

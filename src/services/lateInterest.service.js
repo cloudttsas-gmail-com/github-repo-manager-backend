@@ -4,6 +4,7 @@ import UsuryRate from '../models/UsuryRate.js';
 import { graceEndDay } from '../utils/businessDays.js';
 import { resolveInterestPolicy, interestPolicyOf } from './interestPolicy.service.js';
 import { isAppliedToQuotas } from './paymentApplication.service.js';
+import { graceRules } from './businessCalendar.service.js';
 
 /**
  * Late interest «a hoy», as each project settles it (interestPolicy.late). Computed when read: it is
@@ -74,7 +75,7 @@ const dailyFactor = (late, usury) => {
  * { enabled, asOf, total, rows, capped, staleUsury, missingUsury }; each row has the days in arrears,
  * the days charged, the pending balance and the interest rounded to the peso.
  */
-export const computeLateInterest = ({ quotas = [], late, today, usuryRates = [] }) => {
+export const computeLateInterest = ({ quotas = [], late, today, usuryRates = [], rules = {} }) => {
   const out = { enabled: Boolean(late?.enabled), asOf: today, total: 0, rows: [], capped: false, staleUsury: false, missingUsury: false };
   if (!out.enabled) return out;
   const usuryOn = usuryLookup(usuryRates);
@@ -89,7 +90,7 @@ export const computeLateInterest = ({ quotas = [], late, today, usuryRates = [] 
 
     // Last day without arrears, the days in arrears and the first day that is charged
     const due = toDay(quota.dueDate);
-    const lastOnTime = late.shiftNonBusinessDue ? graceEndDay(due) : due;
+    const lastOnTime = late.shiftNonBusinessDue ? graceEndDay(due, rules) : due;
     const days = daysBetween(lastOnTime, today);
     if (days <= 0 || days <= (late.graceDays || 0)) continue;
     let from = late.graceMode === 'fromGraceEnd' ? shift(lastOnTime, late.graceDays || 0) : lastOnTime;
@@ -141,7 +142,7 @@ export const computeLateInterest = ({ quotas = [], late, today, usuryRates = [] 
 const percent = (value) => `${String(Math.round(value * 100) / 100).replace('.', ',')} %`;
 
 /** One paragraph, for the statement and the portal, that says how the project settles arrears. */
-export const describeLatePolicy = (late) => {
+export const describeLatePolicy = (late, { saturdayOff = false } = {}) => {
   const rate = {
     fixedMonthly: `${percent(late.rateMonthly)} mensual`,
     fixed: `${percent(late.rateEA)} efectivo anual`,
@@ -154,7 +155,7 @@ export const describeLatePolicy = (late) => {
     sentences.push(`${rate} sobre el saldo vencido de cada cuota, por días calendario${late.shiftNonBusinessDue ? '' : ' desde el vencimiento'}.`);
   }
   if (late.rateMode !== 'maxLegal') sentences.push('Nunca pasa la tasa máxima legal.');
-  if (late.shiftNonBusinessDue) sentences.push('Si la cuota vence en domingo o festivo, la mora empieza después del siguiente día hábil.');
+  if (late.shiftNonBusinessDue) sentences.push(`Si la cuota vence en ${saturdayOff ? 'sábado, domingo' : 'domingo'} o festivo, la mora empieza después del siguiente día hábil.`);
   if (late.graceDays > 0) {
     sentences.push(late.graceMode === 'fromGraceEnd'
       ? `Los primeros ${late.graceDays} días de mora no causan intereses.`
@@ -203,6 +204,7 @@ export const contractLateInterest = async (contract, { now = new Date(), policy,
     return { ...quota, amountPaid: Math.max(0, (Number(quota.amountPaid) || 0) - fromToday), payments: payments.filter((p) => p.date < today) };
   });
   const usuryRates = await UsuryRate.find().select('validFrom validTo usuryEA').lean();
-  const result = computeLateInterest({ quotas: asOfToday, late, today, usuryRates });
-  return { ...result, accrued: result.total, paid, total: Math.max(0, result.total - paid), note: describeLatePolicy(late) };
+  const rules = graceRules(idOf(contract.companyId));
+  const result = computeLateInterest({ quotas: asOfToday, late, today, usuryRates, rules });
+  return { ...result, accrued: result.total, paid, total: Math.max(0, result.total - paid), note: describeLatePolicy(late, rules) };
 };

@@ -53,7 +53,7 @@ describe('Reminder of a quota due on a Sunday or a holiday', () => {
       name: 'Owner festivo', fullName: 'Owner festivo', email: `owner.${stamp}@festivo.test`, password, confirmPassword: password,
       tenantName: `Tenant festivo ${stamp}`, companyName: `Company festivo ${stamp}`,
     });
-    org = { companyId: String(res.body.data.company._id), tenantId: String(res.body.data.company.tenantId) };
+    org = { token: res.body.data.accessToken, companyId: String(res.body.data.company._id), tenantId: String(res.body.data.company.tenantId) };
     await Company.updateOne({ _id: org.companyId }, {
       slug: `festivo-${stamp}`,
       'integrations.whatsappConnectedAt': new Date(), 'integrations.whatsappAccessToken': 'token', 'integrations.whatsappPhoneId': `fphone${stamp}`,
@@ -143,5 +143,22 @@ describe('Reminder of a quota due on a Sunday or a holiday', () => {
     await processScheduledNotices(() => at('2027-02-02'));
     expect(sent.map((s) => s.name)).toEqual(['operix_cuota_por_vencer']);
     expect(await noticeOf(weekday)).toMatchObject({ status: 'sent', template: 'operix_cuota_por_vencer' });
+  });
+
+  it('a project where Saturday is no payment day asks to pay a Saturday quota by Friday', async () => {
+    const put = (saturdayPayment) => request(app).put(`/api/payment-plan/policy?companyId=${org.companyId}`)
+      .set('Authorization', `Bearer ${org.token}`).send({ policy: { saturdayPayment } });
+    const saved = await put('payByFriday');
+    expect(saved.status).toBe(200);
+    expect(saved.body.data.policy.saturdayPayment).toBe('payByFriday');
+    // Saturday 13 Feb 2027 with «1 day before»: pay by Friday 12, so the reminder goes out on Thursday 11
+    const saturday = await buyer('saturday', '3003330004', '2027-02-13');
+    expect(await planQuotaReminders(await company(), at('2027-02-10'))).toBe(0);
+    expect(await planQuotaReminders(await company(), at('2027-02-11'))).toBe(1);
+    await processScheduledNotices(() => at('2027-02-11'));
+    expect(sent.map((s) => s.name)).toEqual([FESTIVO]);
+    expect(bodyOf(sent[0].components).slice(4, 7)).toEqual(['13/02/2027', 'sábado', 'viernes 12/02/2027']);
+    expect(await noticeOf(saturday)).toMatchObject({ status: 'sent', template: FESTIVO });
+    expect((await put('payDay')).body.data.policy.saturdayPayment).toBe('payDay');
   });
 });

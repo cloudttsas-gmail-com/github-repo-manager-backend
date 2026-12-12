@@ -305,7 +305,7 @@ export const TEMPLATE_TRIGGERS = {
   },
   operix_cuota_por_vencer_festivo: {
     to: 'Comprador',
-    when: 'En lugar del recordatorio «por vencer» cuando la cuota vence en domingo o festivo: le pide al comprador pagar a más tardar el último día hábil anterior (el sábado cuenta). Los días de anticipación se cuentan desde ese día. Mientras Meta no la apruebe, sale el recordatorio de siempre.',
+    when: 'En lugar del recordatorio «por vencer» cuando la cuota vence en domingo o festivo: le pide al comprador pagar a más tardar el último día hábil anterior. El sábado cuenta, salvo que el proyecto diga en Configuración › Plan de pagos que no es día de pago: entonces también se avisa la cuota que vence en sábado y se pide pagar el viernes. Los días de anticipación se cuentan desde ese día. Mientras Meta no la apruebe, sale el recordatorio de siempre.',
   },
   operix_cuota_vencida: {
     to: 'Comprador',

@@ -12,6 +12,7 @@ import { isWithinContactHours, resolveContactPolicy, weeklyWhatsAppContacts } fr
 import { buildAudience, mobilePhone } from './campaignAudience.service.js';
 import { bogotaDay, quotaPendingAmount } from './statementSummary.service.js';
 import { daysLate, nonBusinessReason, payByDay } from '../utils/businessDays.js';
+import { graceRules, payByRules } from './businessCalendar.service.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { isNoticeEnabled } from './noticeSwitches.service.js';
 
@@ -157,8 +158,8 @@ export const planQuotaReminders = async (company, now = new Date()) => {
     const contract = contractOf.get(String(quota.contract));
     if (!contract) continue;
     const due = bogotaDay(quota.dueDate);
-    const payBy = payByDay(due);
-    const late = daysLate(quota.dueDate, now);
+    const payBy = payByDay(due, payByRules(company._id));
+    const late = daysLate(quota.dueDate, now, graceRules(company._id));
     let reminder = null;
     if (late >= 1) {
       const step = [...OVERDUE_STEPS].reverse().find((s) => s <= late);
@@ -239,7 +240,7 @@ export const prepareDelivery = async (notice, company, policy, now) => {
     if (!quota || quota.status === 'pagado' || quotaPendingAmount(quota) <= 0) return { skipReason: 'paid' };
     // A reminder that waited past the due date (Sunday, holiday), or past the day to pay a quota due
     // on one, is no longer «por vencer»
-    if (notice.notice === 'cuota_por_vencer' && payByDay(quota.dueDate) < bogotaDay(now)) return { skipReason: 'expired' };
+    if (notice.notice === 'cuota_por_vencer' && payByDay(quota.dueDate, payByRules(notice.companyId)) < bogotaDay(now)) return { skipReason: 'expired' };
     if (notice.notice === 'cuota_por_vencer' && bogotaDay(quota.dueDate) <= bogotaDay(now)) return { skipReason: 'expired' };
     // The same exclusions as a send: a payment in review, an open promise and the weekly limit (by number)
     const scope = { tenantId: notice.tenantId, companyId: notice.companyId };
@@ -267,10 +268,11 @@ export const prepareDelivery = async (notice, company, policy, now) => {
 
   // Due on a Sunday or a holiday: ask to pay by the last business day before, once that template is approved
   let send = notice.notice;
-  const dayKind = notice.notice === 'cuota_por_vencer' ? nonBusinessReason(quota.dueDate) : null;
+  // With Saturday as no payment day (payByFriday, payOnMonday), a Saturday due date asks for Friday too
+  const dayKind = notice.notice === 'cuota_por_vencer' ? nonBusinessReason(quota.dueDate, payByRules(company._id)) : null;
   if (dayKind && await approvedTemplates(company).then((names) => names.has(`operix_${FESTIVO_NOTICE}`))) {
     send = FESTIVO_NOTICE;
-    Object.assign(values, { dayKind, payBy: weekdayDate(payByDay(quota.dueDate)) });
+    Object.assign(values, { dayKind, payBy: weekdayDate(payByDay(quota.dueDate, payByRules(company._id))) });
   }
   return { phone, name: client.name, send, values, template: `operix_${send}` };
 };

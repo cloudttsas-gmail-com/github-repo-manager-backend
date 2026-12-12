@@ -1,7 +1,11 @@
 /**
- * Business days in Colombia: Sundays and public holidays are not business days (Saturdays are).
- * A quota that falls due on a non-business day can be paid on the next business day without
- * arrears (parágrafo 3 of the contracts), so overdue checks compare due dates with `overdueCutoff`.
+ * Business days in Colombia: Sundays and public holidays are not business days (Saturdays are,
+ * article 829 of the Código de Comercio). A quota that falls due on a non-business day can be paid
+ * on the next business day without arrears (parágrafo 3 of the contracts), so overdue checks compare
+ * due dates with `overdueCutoff`.
+ *
+ * Every function takes `{ saturdayOff }`: a project may choose that Saturday is no payment day for
+ * its buyers (businessCalendar.service.js says which calendar each use takes).
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -47,37 +51,41 @@ const toDay = (value) => {
 const dayToUtc = (ymd) => new Date(`${ymd}T00:00:00Z`);
 const shiftDay = (ymd, days) => addDays(dayToUtc(ymd), days).toISOString().slice(0, 10);
 
-/** Whether a Bogotá day (YYYY-MM-DD) is a business day. */
-export const isBusinessDay = (ymd) => {
+/** Whether a Bogotá day (YYYY-MM-DD) is a business day; with `saturdayOff`, Saturdays are not. */
+export const isBusinessDay = (ymd, { saturdayOff = false } = {}) => {
   const date = dayToUtc(ymd);
-  if (date.getUTCDay() === 0) return false;
+  if (date.getUTCDay() === 0 || (saturdayOff && date.getUTCDay() === 6)) return false;
   return !colombianHolidays(date.getUTCFullYear()).has(key(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 };
 
 /** Last day (YYYY-MM-DD) to pay a quota without arrears: its due day, moved to the next business day. */
-export const graceEndDay = (dueDate) => {
+export const graceEndDay = (dueDate, rules = {}) => {
   let day = toDay(dueDate);
-  while (!isBusinessDay(day)) day = shiftDay(day, 1);
+  while (!isBusinessDay(day, rules)) day = shiftDay(day, 1);
   return day;
 };
 
 /**
  * Day (YYYY-MM-DD) Operix asks the buyer to pay by: the due day, or, when it is a Sunday or a holiday,
- * the last business day before it (Saturdays count), as finance companies do. The grace of
- * `graceEndDay` stays as a cushion; the reminder never mentions it.
+ * the last business day before it (Saturdays count unless `saturdayOff`), as finance companies do.
+ * The grace of `graceEndDay` stays as a cushion; the reminder never mentions it.
  */
-export const payByDay = (dueDate) => {
+export const payByDay = (dueDate, rules = {}) => {
   let day = toDay(dueDate);
-  if (isBusinessDay(day)) return day;
-  do day = shiftDay(day, -1); while (!isBusinessDay(day));
+  if (isBusinessDay(day, rules)) return day;
+  do day = shiftDay(day, -1); while (!isBusinessDay(day, rules));
   return day;
 };
 
-/** Why a Bogotá day (YYYY-MM-DD) is not a business day: 'domingo', 'festivo' or null. */
-export const nonBusinessReason = (ymd) => {
+/** Why a Bogotá day (YYYY-MM-DD) is not a business day: 'domingo', 'sábado', 'festivo' or null. */
+export const nonBusinessReason = (ymd, rules = {}) => {
   const day = toDay(ymd);
-  if (isBusinessDay(day)) return null;
-  return dayToUtc(day).getUTCDay() === 0 ? 'domingo' : 'festivo';
+  if (isBusinessDay(day, rules)) return null;
+  const weekday = dayToUtc(day).getUTCDay();
+  if (weekday === 0) return 'domingo';
+  // A Saturday that is a business day by law is off only because the project said so
+  if (weekday === 6 && isBusinessDay(day)) return 'sábado';
+  return 'festivo';
 };
 
 /**
@@ -85,15 +93,15 @@ export const nonBusinessReason = (ymd) => {
  * day before today. On an ordinary day it is today's midnight, as before; after a Sunday or holiday
  * it goes back, so quotas due on those days are still in time.
  */
-export const overdueCutoff = (now = new Date()) => {
+export const overdueCutoff = (now = new Date(), rules = {}) => {
   let day = shiftDay(toDay(now), -1);
-  while (!isBusinessDay(day)) day = shiftDay(day, -1);
+  while (!isBusinessDay(day, rules)) day = shiftDay(day, -1);
   return new Date(`${shiftDay(day, 1)}T00:00:00-05:00`);
 };
 
 /** Days in arrears of a quota today: days after its grace end day, or 0. */
-export const daysLate = (dueDate, now = new Date()) => {
+export const daysLate = (dueDate, now = new Date(), rules = {}) => {
   if (!dueDate) return 0;
-  const days = Math.round((dayToUtc(toDay(now)) - dayToUtc(graceEndDay(dueDate))) / DAY_MS);
+  const days = Math.round((dayToUtc(toDay(now)) - dayToUtc(graceEndDay(dueDate, rules))) / DAY_MS);
   return Math.max(0, days);
 };
