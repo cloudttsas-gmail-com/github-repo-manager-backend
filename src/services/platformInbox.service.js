@@ -2,6 +2,7 @@ import PlatformConversation from '../models/PlatformConversation.js';
 import PlatformChatMessage from '../models/PlatformChatMessage.js';
 import PlatformMessage from '../models/PlatformMessage.js';
 import { contactKey, isBsuid } from '../utils/whatsappIds.js';
+import { templateSendParts } from '../utils/whatsappMessage.js';
 
 /**
  * Inbox of Operix's own WhatsApp numbers (Administración › Plataforma › Conversaciones de Operix).
@@ -23,10 +24,6 @@ const touch = async (phoneNumberId, waId, update, setOnInsert = {}) => PlatformC
   { upsert: true, new: true, setDefaultsOnInsert: true },
 );
 
-/** Body parameters of a template send, as text, in order. */
-const bodyParams = (components = []) => (components.find((c) => String(c.type).toLowerCase() === 'body')?.parameters || [])
-  .map((p) => (p.type === 'text' ? String(p.text ?? '') : p.type === 'currency' ? String(p.currency?.fallback_value ?? '') : p.type === 'date_time' ? String(p.date_time?.fallback_value ?? '') : ''));
-
 /**
  * An outbound message sent with an Operix account. `inbox` (optional, on the account) says who sent
  * it from the panel and why.
@@ -40,7 +37,7 @@ export const recordPlatformOutbound = async (account, to, { type, body, template
     const conversation = await touch(account.phoneNumberId, waId, { $set: { lastMessage: preview, lastMessageAt: new Date() } });
     return await PlatformChatMessage.create({
       conversationId: conversation._id, waMessageId, direction: 'outbound', type, body,
-      templateName, templateLanguage, templateParams: type === 'template' ? bodyParams(components) : undefined,
+      templateName, templateLanguage, ...(type === 'template' ? templateSendParts(components) : {}),
       status: error ? 'failed' : 'sent', error, context: account.inbox?.context, sentBy: account.inbox?.sentBy,
     });
   } catch (error) {
@@ -66,7 +63,7 @@ const inboundConversation = async (phoneNumberId, phone, userId, update) => {
  * A message from a contact to an Operix number (webhook). `text` is what the panel shows. `from` is the
  * phone (Meta omits it for some users with a username) and `userId` the BSUID.
  */
-export const recordPlatformInbound = async ({ phoneNumberId, from, userId, profileName, waMessageId, type, text }) => {
+export const recordPlatformInbound = async ({ phoneNumberId, from, userId, profileName, waMessageId, type, text, preview, parts = {} }) => {
   try {
     const phone = from && !isBsuid(from) ? keyOf(from) : '';
     const bsuid = isBsuid(userId) ? userId : isBsuid(from) ? from : null;
@@ -74,14 +71,62 @@ export const recordPlatformInbound = async ({ phoneNumberId, from, userId, profi
     if (waMessageId && await PlatformChatMessage.exists({ waMessageId })) return null;
     const now = new Date();
     const conversation = await inboundConversation(phoneNumberId, phone.length >= 10 ? phone : null, bsuid, {
-      $set: { lastMessage: String(text || '').slice(0, 200), lastMessageAt: now, lastInboundAt: now, ...(profileName ? { profileName } : {}) },
+      $set: { lastMessage: String(preview ?? text ?? '').slice(0, 200), lastMessageAt: now, lastInboundAt: now, ...(profileName ? { profileName } : {}) },
       $inc: { unreadCount: 1 },
     });
-    return await PlatformChatMessage.create({ conversationId: conversation._id, waMessageId, direction: 'inbound', type, body: text, status: 'received' });
+    return await PlatformChatMessage.create({ ...parts, conversationId: conversation._id, waMessageId, direction: 'inbound', type, body: text, status: 'received' });
   } catch (error) {
     console.error('[PLATFORM INBOX] inbound not recorded:', error.message);
     return null;
   }
+};
+
+/**
+ * A message the business sent from the WhatsApp Business app on the phone (coexistence echo): it goes
+ * to the chat as outbound, so the panel shows both sides. `to` is the contact's phone or BSUID.
+ */
+export const recordPlatformEcho = async ({ phoneNumberId, to, toUserId, waMessageId, type, text, preview, parts = {} }) => {
+  try {
+    const phone = to && !isBsuid(to) ? keyOf(to) : '';
+    const bsuid = isBsuid(toUserId) ? toUserId : isBsuid(to) ? to : null;
+    if (phone.length < 10 && !bsuid) return null;
+    if (waMessageId && await PlatformChatMessage.exists({ waMessageId })) return null;
+    const conversation = await inboundConversation(phoneNumberId, phone.length >= 10 ? phone : null, bsuid, {
+      $set: { lastMessage: String(preview ?? text ?? '').slice(0, 200), lastMessageAt: new Date() },
+    });
+    return await PlatformChatMessage.create({
+      ...parts, conversationId: conversation._id, waMessageId, direction: 'outbound', type, body: text, status: 'sent',
+      context: 'whatsapp_app', sentBy: { name: 'App de WhatsApp' },
+    });
+  } catch (error) {
+    console.error('[PLATFORM INBOX] echo not recorded:', error.message);
+    return null;
+  }
+};
+
+/**
+ * A reaction to a message of an Operix chat: it is shown on that message (an empty emoji removes it).
+ * Returns true when the message is in this inbox.
+ */
+export const recordPlatformReaction = async ({ messageId, emoji, by }) => {
+  try {
+    if (!messageId) return false;
+    const message = await PlatformChatMessage.findOne({ waMessageId: messageId });
+    if (!message) return false;
+    const others = (message.reactions || []).filter((r) => r.by !== by);
+    message.reactions = emoji ? [...others, { emoji, by, at: new Date() }] : others;
+    await message.save();
+    return true;
+  } catch (error) {
+    console.error('[PLATFORM INBOX] reaction not recorded:', error.message);
+    return false;
+  }
+};
+
+/** Saves the R2 copy (or why there is none) of a message's file. */
+export const setPlatformMedia = async (messageId, stored) => {
+  const set = Object.fromEntries(Object.entries(stored).map(([k, v]) => [`media.${k}`, v]));
+  await PlatformChatMessage.updateOne({ _id: messageId }, { $set: set }).catch((error) => console.error('[PLATFORM INBOX] media not saved:', error.message));
 };
 
 /** Meta changed a contact's BSUID: the chats with it keep the new one (and reply to it). */
