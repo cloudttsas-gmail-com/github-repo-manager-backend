@@ -154,6 +154,35 @@ describe('Operix WhatsApp inbox (superadmin)', () => {
     expect(await PlatformChatMessage.countDocuments({ conversationId: conversation._id, direction: 'inbound' })).toBe(1);
   });
 
+  it('a WhatsApp user with a username who shares no phone (BSUID) lands in the chat, gets answers and keeps one chat once the phone comes', async () => {
+    const bsuid = `CO.${stamp}0042`;
+    const phone = `57301${String(stamp).slice(-7)}`;
+    await webhook({ contacts: [{ user_id: bsuid, profile: { name: 'Sebas', username: 'sebas' } }], messages: [{ from_user_id: bsuid, id: `wamid.bsuid.${stamp}`, type: 'text', text: { body: 'Hola Operix' } }] });
+    const conversation = await until(() => PlatformConversation.findOne({ waId: bsuid }).lean());
+    expect(conversation).toMatchObject({ phoneNumberId: operixPhone, userId: bsuid, profileName: 'Sebas', lastMessage: 'Hola Operix', unreadCount: 1 });
+
+    const list = await as('superadmin', request(app).get('/api/platform/whatsapp/conversations?search=Sebas'));
+    expect(list.body.data[0]).toMatchObject({ waId: bsuid, contact: null, windowOpen: true });
+
+    // The answer goes to the BSUID in `recipient`: Meta has no phone to put in `to`
+    const reply = await as('superadmin', request(app).post(`/api/platform/whatsapp/conversations/${conversation._id}/messages`)).send({ text: 'Hola, ¿en qué te ayudo?' });
+    expect(reply.statusCode).toBe(201);
+    const send = JSON.parse(calls.find((c) => c.url.endsWith('/messages')).body);
+    expect(send.recipient).toBe(bsuid);
+    expect(send.to).toBeUndefined();
+    expect(await PlatformChatMessage.countDocuments({ conversationId: conversation._id, direction: 'outbound', body: 'Hola, ¿en qué te ayudo?' })).toBe(1);
+
+    // Later Meta shares the phone too: the same chat takes it
+    await webhook({ contacts: [{ wa_id: phone, user_id: bsuid, profile: { name: 'Sebas' } }], messages: [{ from: phone, from_user_id: bsuid, id: `wamid.bsuid2.${stamp}`, type: 'text', text: { body: 'Sigo aquí' } }] });
+    const updated = await until(async () => {
+      const c = await PlatformConversation.findById(conversation._id).lean();
+      return c?.waId === phone ? c : null;
+    });
+    expect(updated).toMatchObject({ waId: phone, userId: bsuid, lastMessage: 'Sigo aquí' });
+    expect(await PlatformConversation.countDocuments({ userId: bsuid })).toBe(1);
+    expect(await PlatformChatMessage.countDocuments({ conversationId: conversation._id, direction: 'inbound' })).toBe(2);
+  });
+
   it("a project's own number never writes in Operix's inbox", async () => {
     const before = await PlatformChatMessage.countDocuments();
     await whatsappService.sendTemplateMessage({ accessToken: 'project-token', phoneNumberId: `project-phone-${stamp}`, wabaId: 'project-waba', own: true }, contact, 'operix_aviso', 'es', []);

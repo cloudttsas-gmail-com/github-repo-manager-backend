@@ -1,5 +1,6 @@
 import { GRAPH_API_URL } from '../config/meta.js';
 import { recordPlatformOutbound } from './platformInbox.service.js';
+import { contactKey, recipientFields } from '../utils/whatsappIds.js';
 import AppError from '../utils/AppError.js';
 
 // Meta's codes for too many calls or too many changes in a short time
@@ -147,7 +148,7 @@ class WhatsAppService {
         body: JSON.stringify({
           messaging_product: 'whatsapp',
           recipient_type: 'individual',
-          to: this.formatPhoneNumber(to),
+          ...recipientFields(to),
           type: 'text',
           text: { preview_url: false, body: text },
         }),
@@ -184,7 +185,7 @@ class WhatsAppService {
         body: JSON.stringify({
           messaging_product: 'whatsapp',
           recipient_type: 'individual',
-          to: this.formatPhoneNumber(to),
+          ...recipientFields(to),
           type: 'template',
           template: {
             name: templateName,
@@ -218,15 +219,8 @@ class WhatsAppService {
    * Format phone number to E.164 without '+'
    */
   formatPhoneNumber(phone) {
-    // Remove all non-numeric characters
-    let cleaned = phone.toString().replace(/\D/g, '');
-    
-    // Colombia specific: if it has 10 digits (starts with 3), add 57
-    if (cleaned.length === 10 && cleaned.startsWith('3')) {
-      cleaned = '57' + cleaned;
-    }
-    
-    return cleaned;
+    // Digits only, with 57 in front of a Colombian mobile; a BSUID (user with a username) stays as it came
+    return contactKey(phone);
   }
 }
 
