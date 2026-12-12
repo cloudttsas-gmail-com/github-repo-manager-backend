@@ -11,6 +11,7 @@ import { fillTemplateBody, freeStaleClaim, templateButton } from './platformWhat
 const SUBJECTS = {
   plataforma_bienvenida: (v) => `${v.agency || 'Tu inmobiliaria'} ya tiene su cuenta en Operix`,
   plataforma_acceso_equipo: (v) => `Tu acceso a Operix para el proyecto ${v.project || 'de tu inmobiliaria'}`,
+  plataforma_invitacion_superadmin: () => 'Tu acceso como superadministrador de Operix',
   plataforma_suscripcion_por_vencer: (v) => `El plan de ${v.agency || 'tu inmobiliaria'} en Operix vence el ${v.date}`,
   plataforma_suscripcion_vencida: (v) => `El plan de ${v.agency || 'tu inmobiliaria'} en Operix venció`,
   plataforma_cuenta_suspendida: (v) => `La cuenta de ${v.agency || 'tu inmobiliaria'} en Operix está suspendida`,

@@ -707,7 +707,8 @@ export const checkPasswordSetup = async (req, res, next) => {
   try {
     const account = await findPasswordSetupAccount(req.params.token);
     if (!account) return next(new AppError('Este enlace ya se usó o venció. Pídele a Operix uno nuevo o entra con tu contraseña.', 400));
-    res.json({ success: true, data: { fullName: account.fullName, email: visibleEmail(account.email) } });
+    // `kind` lets the page greet an invited Operix superadmin differently from an inmobiliaria's team
+    res.json({ success: true, data: { fullName: account.fullName, email: visibleEmail(account.email), kind: account.role === 'superadmin' ? 'superadmin' : 'team' } });
   } catch (error) {
     next(error);
   }
@@ -719,6 +720,7 @@ export const completePasswordSetup = async (req, res, next) => {
     const account = await consumePasswordSetupToken(req.body.token);
     if (!account) return next(new AppError('Este enlace ya se usó o venció. Pídele a Operix uno nuevo o entra con tu contraseña.', 400));
     account.passwordHash = req.body.password;
+    account.passwordCreatedAt = new Date();
     await account.save();
     res.json({ success: true, message: 'Contraseña creada. Ya puedes entrar a Operix.', data: { email: visibleEmail(account.email) } });
   } catch (error) {

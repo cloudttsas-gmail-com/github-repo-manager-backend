@@ -16,6 +16,7 @@ import { teamPhone, PHONE_ERROR } from '../utils/teamPhone.js';
 import { PERMISSIONS, canAssignRole, canManageMember, hasPermission } from '../config/permissions.js';
 import { normalizeDocumentNumber, DOCUMENT_ERROR, NO_ACCESS_LABEL } from '../utils/teamProfile.js';
 import { sendTeamAccess, accessBlock } from '../services/teamAccess.service.js';
+import { isPlatformAccount, PLATFORM_ACCOUNT_ERROR } from '../utils/platformAccount.js';
 
 /**
  * The cédula sent for a member: { value } normalized ('' clears it), or { error } when it is not a
@@ -237,6 +238,11 @@ export const createUser = async (req, res, next) => {
       if (existingMembership) {
         return next(new AppError('Ese correo ya tiene un usuario en esta inmobiliaria', 400));
       }
+      // An Operix account (superadmin) never joins an inmobiliaria's team from here: its admin could
+      // then change its password or WhatsApp
+      if (req.user.role !== 'superadmin' && await isPlatformAccount(account)) {
+        return next(new AppError('Ese correo no se puede agregar a esta inmobiliaria.', 403));
+      }
     } else {
       // Create new UserAccount
       if (!password || password.length < 8) {
@@ -352,6 +358,10 @@ export const updateUser = async (req, res, next) => {
 
     if (!isSelf && !canManageMember(req.user.role, membership.role)) {
       return next(new AppError('No puedes modificar a este usuario', 403));
+    }
+
+    if (!isSelf && req.user.role !== 'superadmin' && await isPlatformAccount(membership.accountId)) {
+      return next(new AppError(PLATFORM_ACCOUNT_ERROR, 403));
     }
 
     if (role && role !== membership.role && role === 'cliente') {
@@ -501,6 +511,7 @@ export const resendAccess = async (req, res, next) => {
     if (membership.role === 'cliente') return next(new AppError('Los compradores entran con su documento, no con este acceso', 400));
     if (String(membership._id) === String(req.user.userId)) return next(new AppError('Para tu propia contraseña usa tu perfil', 400));
     if (!canManageMember(req.user.role, membership.role)) return next(new AppError('No puedes enviarle el acceso a este usuario', 403));
+    if (req.user.role !== 'superadmin' && await isPlatformAccount(membership.accountId)) return next(new AppError(PLATFORM_ACCOUNT_ERROR, 403));
     const block = accessBlock(membership.accountId);
     if (block) return next(new AppError(block, 400));
 
@@ -551,6 +562,9 @@ export const changeUserPassword = async (req, res, next) => {
     const account = await UserAccount.findById(membership.accountId);
     if (!account) {
       return next(new AppError('No encontramos la cuenta de ese usuario', 404));
+    }
+    if (req.user.role !== 'superadmin' && await isPlatformAccount(account)) {
+      return next(new AppError(PLATFORM_ACCOUNT_ERROR, 403));
     }
     if (account.noAccess) {
       return next(new AppError('Este perfil no tiene acceso: completa su correo y su WhatsApp y Operix le envía el enlace para crear su contraseña', 400));
