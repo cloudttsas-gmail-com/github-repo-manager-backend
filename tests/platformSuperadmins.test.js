@@ -141,7 +141,7 @@ describe('Platform superadmins: invite, resend and status', () => {
     // The link creates the password once; then the invitation is accepted and the person signs in
     const token = tokenFromLink(buttonPath);
     const check = await request(app).get(`/api/auth/password-setup/${token}`);
-    expect(check.body.data).toMatchObject({ fullName: 'Laura Gómez' });
+    expect(check.body.data).toMatchObject({ fullName: 'Laura Gómez', kind: 'superadmin' });
     const done = await request(app).post('/api/auth/password-setup').send({ token, password: 'NuevaClave123' });
     expect(done.statusCode).toBe(200);
     expect((await request(app).post('/api/auth/password-setup').send({ token, password: 'OtraClave123' })).statusCode).toBe(400);
