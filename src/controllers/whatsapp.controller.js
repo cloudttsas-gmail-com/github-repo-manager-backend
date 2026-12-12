@@ -9,6 +9,7 @@ import {
 import Conversation from '../models/Conversation.js';
 import Message from '../models/Message.js';
 import Client from '../models/Client.js';
+import User from '../models/User.js';
 import Company from '../models/Company.js';
 import TemplateMedia from '../models/TemplateMedia.js';
 import { actorOf, assertEditAllowed, ensureBaseline, findVersion, listVersions, recordVersion } from '../services/templateHistory.service.js';
@@ -17,8 +18,10 @@ import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
 import AppError from '../utils/AppError.js';
 import { GRAPH_API_VERSION } from '../config/meta.js';
 import { connectMetaNumber } from '../services/metaNumbers.service.js';
-import { isPlatformPhoneNumberId } from '../services/platformWhatsapp.service.js';
-import { recordPlatformInbound, recordPlatformStatus, renamePlatformUserId } from '../services/platformInbox.service.js';
+import { accountForPlatformPhone, isPlatformPhoneNumberId } from '../services/platformWhatsapp.service.js';
+import { recordPlatformEcho, recordPlatformInbound, recordPlatformReaction, recordPlatformStatus, renamePlatformUserId, setPlatformMedia } from '../services/platformInbox.service.js';
+import { messageLabel, parseWhatsappMessage, renderTemplateMessage, templateSendParts, withQuotedReplies } from '../utils/whatsappMessage.js';
+import { storeWhatsappMedia } from '../services/whatsappMedia.service.js';
 import { changedUserId, inboundSender, isBsuid } from '../utils/whatsappIds.js';
 import { applyMarketingOptOut } from '../services/tenantMessages.service.js';
 import crypto from 'crypto';
@@ -111,13 +114,63 @@ const processWebhookChange = async (value) => {
     await processInboundMessage(value, messageData);
   }
 
+  // What the business wrote from the WhatsApp Business app on the phone (coexistence, field smb_message_echoes)
+  for (const echo of value.message_echoes || []) {
+    await processEchoMessage(value, echo);
+  }
+
   // Status updates (sent, delivered, read, failed)
   for (const status of value.statuses || []) {
-    await Message.findOneAndUpdate({ waId: status.id }, { status: status.status });
+    await recordChatStatus(status);
     await recordCampaignStatus(status);
     await recordPlatformStatus(status);
     console.log(`[WHATSAPP WEBHOOK] status ${status.status}`);
   }
+};
+
+// A chat message never steps back (a late «delivered» after «read»)
+const CHAT_STATUS_RANK = { sent: 1, delivered: 2, read: 3, failed: 4 };
+const recordChatStatus = async (status) => {
+  const rank = CHAT_STATUS_RANK[status?.status];
+  if (!status?.id || !rank) return;
+  const earlier = Object.keys(CHAT_STATUS_RANK).filter((s) => CHAT_STATUS_RANK[s] < rank);
+  const error = status.status === 'failed' ? (status.errors?.[0]?.title || status.errors?.[0]?.message || 'Meta no entregó el mensaje') : undefined;
+  await Message.updateOne(
+    { waId: status.id, status: { $in: [null, ...earlier] } },
+    { $set: { status: status.status, ...(error ? { error: String(error).slice(0, 300) } : {}) } },
+  );
+};
+
+/** What a chat list shows of a message: «📷 Foto: comprobante», the text, the pressed button… */
+const previewOf = (parsed) => {
+  if (parsed.media) {
+    const label = messageLabel(parsed.type, parsed.media);
+    return parsed.media.caption ? `${label}: ${parsed.media.caption}` : label;
+  }
+  return parsed.body || '';
+};
+
+/** The parts kept on a chat message (everything but type, body and the reaction). */
+const NOT_PARTS = new Set(['type', 'body', 'reaction', 'templateName', 'templateLanguage']);
+const partsOf = (parsed) => Object.fromEntries(Object.entries(parsed).filter(([k, v]) => !NOT_PARTS.has(k) && v !== undefined));
+
+/** A reaction to a project chat message: shown on that message; an empty emoji removes it. */
+const recordChatReaction = async ({ messageId, emoji, by }) => {
+  if (!messageId) return false;
+  const message = await Message.findOne({ waId: messageId });
+  if (!message) return false;
+  const others = (message.reactions || []).filter((r) => r.by !== by);
+  message.reactions = emoji ? [...others, { emoji, by, at: new Date() }] : others;
+  await message.save();
+  return true;
+};
+
+/** Copies the file of a project chat message to R2 (after the message is saved: the chat never waits). */
+const storeChatMedia = async (company, message) => {
+  if (!message?.media || message.media.url) return;
+  const stored = await storeWhatsappMedia(companyWhatsAppAccount(company), message.media);
+  const set = Object.fromEntries(Object.entries(stored).map(([k, v]) => [`media.${k}`, v]));
+  await Message.updateOne({ _id: message._id }, { $set: set }).catch((error) => console.error('[WHATSAPP WEBHOOK] media not saved:', error.message));
 };
 
 const processInboundMessage = async (value, messageData) => {
@@ -132,6 +185,14 @@ const processInboundMessage = async (value, messageData) => {
     return;
   }
 
+  const parsed = parseWhatsappMessage(messageData);
+  // A reaction belongs to the message it reacts to, not to a new bubble
+  if (parsed.type === 'reaction') {
+    const found = await recordPlatformReaction({ ...parsed.reaction, by: 'contact' }) || await recordChatReaction({ ...parsed.reaction, by: 'contact' });
+    console.log(`[WHATSAPP WEBHOOK] reaction ${found ? 'stored' : 'to an unknown message'}`);
+    return;
+  }
+
   // The phone when Meta shares it ("573001234567") and the BSUID ("CO.1349…") of a user with a username
   const { phone, userId, profileName } = inboundSender(value, messageData);
   if (!phone && !userId) {
@@ -139,21 +200,26 @@ const processInboundMessage = async (value, messageData) => {
     console.warn(`[WHATSAPP WEBHOOK] ${messageData.type || 'unknown'} message without sender (no phone, no BSUID) to phone_number_id ${phoneId || 'missing'}`);
     return;
   }
+  const text = parsed.body;
+  const preview = previewOf(parsed);
 
   // Find company by phone ID
   const company = await Company.findOne({ 'integrations.whatsappPhoneId': phoneId });
   // Operix's own numbers have no project: their chats go to the superadmin inbox
   if (!company && await isPlatformPhoneNumberId(phoneId)) {
-    await recordPlatformInbound({
+    const stored = await recordPlatformInbound({
       phoneNumberId: phoneId, from: phone, userId, profileName,
-      waMessageId: messageData.id, type: MESSAGE_TYPES[messageData.type] || messageData.type, text: inboundText(messageData),
+      waMessageId: messageData.id, type: parsed.type, text, preview, parts: partsOf(parsed),
     });
     // «NO» to Operix's news (plataforma_novedades) turns them off for that inmobiliaria (found by its phone)
-    if (phone) {
-      await applyMarketingOptOut({ from: phone, text: inboundText(messageData) })
+    if (phone && parsed.type === 'text') {
+      await applyMarketingOptOut({ from: phone, text })
         .catch((error) => console.error('[WHATSAPP WEBHOOK] opt-out not applied:', error.message));
     }
     console.log(`[WHATSAPP WEBHOOK] ${messageData.type} message to an Operix number stored in its inbox${phone ? '' : ' (sender by BSUID)'}`);
+    if (stored?.media && !stored.media.url) {
+      await setPlatformMedia(stored._id, await storeWhatsappMedia(await accountForPlatformPhone(phoneId), stored.media));
+    }
     return;
   }
   if (!company) {
@@ -162,8 +228,6 @@ const processInboundMessage = async (value, messageData) => {
   }
   const tenantId = company.tenantId;
   const scope = { tenantId: String(tenantId), companyId: company._id };
-
-  const text = inboundText(messageData);
 
   // Match the client by the last 10 digits, whatever separators the stored number has
   let client = phone
@@ -187,7 +251,7 @@ const processInboundMessage = async (value, messageData) => {
         ...(client ? { clientId: client._id } : {}),
         waId: key,
         ...(userId ? { userId } : {}),
-        lastMessage: text,
+        lastMessage: preview,
         unreadCount: 1,
       });
     } catch (error) {
@@ -195,13 +259,13 @@ const processInboundMessage = async (value, messageData) => {
       if (error?.code !== 11000) throw error;
       conv = await Conversation.findOne({ tenantId: String(tenantId), waId: key });
       if (!conv) throw error;
-      conv.lastMessage = text;
+      conv.lastMessage = preview;
       conv.unreadCount += 1;
       if (userId && !conv.userId) conv.userId = userId;
       await conv.save();
     }
   } else {
-    conv.lastMessage = text;
+    conv.lastMessage = preview;
     conv.unreadCount += 1;
     conv.updatedAt = new Date();
     // Kept so a later message with the BSUID alone finds this chat
@@ -209,35 +273,84 @@ const processInboundMessage = async (value, messageData) => {
     await conv.save();
   }
 
-  await Message.create({
+  // Meta repeats events: the same message is kept once
+  if (messageData.id && await Message.exists({ waId: messageData.id })) return;
+  const saved = await Message.create({
+    ...partsOf(parsed),
     conversationId: conv._id,
     tenantId: String(tenantId),
     waId: messageData.id,
     direction: 'inbound',
-    type: MESSAGE_TYPES[messageData.type] || 'text',
-    body: text,
+    type: parsed.type,
+    body: text || preview || '—',
     status: 'received',
   });
   console.log(`[WHATSAPP WEBHOOK] inbound ${messageData.type} message stored${phone ? '' : ' (sender by BSUID)'}`);
   const clientPhone = phone || client?.phone || client?.whatsapp;
   if (client && clientPhone) {
-    await recordCampaignReply({ tenantId, companyId: company._id, phonePattern: phoneDigitsPattern(clientPhone) }, text);
+    await recordCampaignReply({ tenantId, companyId: company._id, phonePattern: phoneDigitsPattern(clientPhone) }, parsed.type === 'text' || parsed.interactive ? text : '');
   }
+  await storeChatMedia(company, saved);
 };
 
-/** What the chat shows of an inbound message: its text, the button pressed, or what kind of file came. */
-const inboundText = (messageData) => {
-  if (messageData.type === 'text') return messageData.text?.body || '';
-  if (messageData.type === 'button') return messageData.button?.text || '';
-  if (messageData.type === 'interactive') {
-    const reply = messageData.interactive?.button_reply || messageData.interactive?.list_reply;
-    return reply?.title || '';
+/**
+ * An echo: a message the business sent from the WhatsApp Business app (coexistence). It goes to the
+ * chat of that contact as outbound so the team sees the whole conversation; it opens no chat in a
+ * project (the team decides who it writes to there) and changes no unread count.
+ */
+const processEchoMessage = async (value, echo) => {
+  const phoneId = value.metadata?.phone_number_id;
+  const parsed = parseWhatsappMessage(echo);
+  if (parsed.type === 'reaction') {
+    await recordPlatformReaction({ ...parsed.reaction, by: 'business' }) || await recordChatReaction({ ...parsed.reaction, by: 'business' });
+    return;
   }
-  return mediaMessageText(messageData);
+  const to = echo.to;
+  const toUserId = echo.to_user_id;
+  const preview = previewOf(parsed);
+  const company = await Company.findOne({ 'integrations.whatsappPhoneId': phoneId });
+  if (!company && await isPlatformPhoneNumberId(phoneId)) {
+    const stored = await recordPlatformEcho({
+      phoneNumberId: phoneId, to, toUserId, waMessageId: echo.id, type: parsed.type, text: parsed.body, preview,
+      parts: { ...partsOf(parsed), ...(parsed.templateName ? { templateName: parsed.templateName, templateLanguage: parsed.templateLanguage } : {}) },
+    });
+    if (stored?.media && !stored.media.url) {
+      await setPlatformMedia(stored._id, await storeWhatsappMedia(await accountForPlatformPhone(phoneId), stored.media));
+    }
+    console.log(`[WHATSAPP WEBHOOK] ${echo.type} echo from the WhatsApp Business app ${stored ? 'stored' : 'skipped'}`);
+    return;
+  }
+  if (!company) return;
+  const phone = to && !isBsuid(to) ? whatsappService.formatPhoneNumber(to) : null;
+  const bsuid = isBsuid(toUserId) ? toUserId : isBsuid(to) ? to : null;
+  const scope = { tenantId: String(company.tenantId), companyId: company._id };
+  const conv = (phone && await Conversation.findOne({ ...scope, waId: phone }))
+    || (bsuid && await Conversation.findOne({ ...scope, userId: bsuid }))
+    || (phone && await (async () => {
+      const client = await Client.findOne({ tenantId: company.tenantId, companyId: company._id, phone: { $regex: phoneDigitsPattern(phone) } });
+      return client ? Conversation.findOne({ clientId: client._id }) : null;
+    })());
+  if (!conv) return;
+  if (echo.id && await Message.exists({ waId: echo.id })) return;
+  const saved = await Message.create({
+    ...partsOf(parsed),
+    ...(parsed.templateName ? { templateName: parsed.templateName, templateLanguage: parsed.templateLanguage } : {}),
+    conversationId: conv._id,
+    tenantId: String(company.tenantId),
+    waId: echo.id,
+    direction: 'outbound',
+    type: parsed.type,
+    body: parsed.body || preview || '—',
+    status: 'sent',
+    context: 'whatsapp_app',
+  });
+  conv.lastMessage = preview;
+  conv.updatedAt = new Date();
+  await conv.save();
+  console.log(`[WHATSAPP WEBHOOK] ${echo.type} echo from the WhatsApp Business app stored`);
+  await storeChatMedia(company, saved);
 };
 
-// How each kind of message is stored; Operix keeps no media file, only says what arrived
-const MESSAGE_TYPES = { text: 'text', button: 'button', interactive: 'button', image: 'image', document: 'document' };
 const MEDIA_LABELS = {
   image: 'Foto', audio: 'Audio', voice: 'Nota de voz', video: 'Video', document: 'Documento', sticker: 'Sticker',
   location: 'Ubicación', contacts: 'Contacto', reaction: 'Reacción',
@@ -404,8 +517,10 @@ export const sendMessage = async (req, res, next) => {
       direction: 'outbound',
       type: templateName ? 'template' : 'text',
       body: text || `Enviado plantilla: ${templateName}`,
+      ...(templateName ? { templateName, templateLanguage: language || 'es', ...templateSendParts(components) } : {}),
       senderId,
-      status: 'sent'
+      context: 'panel',
+      status: 'sent',
     });
 
     res.status(200).json({ success: true, data: message });
@@ -446,11 +561,31 @@ export const getChatHistory = async (req, res, next) => {
     }
 
     // The latest 100, oldest first
-    const messages = await Message.find({ conversationId: conv._id, tenantId })
+    const latest = (await Message.find({ conversationId: conv._id, tenantId })
       .sort({ createdAt: -1 })
-      .limit(100);
+      .limit(100)
+      .lean()).reverse();
 
-    res.status(200).json({ success: true, data: messages.reverse() });
+    // The message each reply quotes, and templates as the buyer read them
+    const replyIds = [...new Set(latest.map((m) => m.replyTo).filter(Boolean))];
+    const quoted = replyIds.length
+      ? await Message.find({ conversationId: conv._id, tenantId, waId: { $in: replyIds } }).select('waId body type direction media.caption').lean()
+      : [];
+    let messages = withQuotedReplies(latest, quoted, 'waId');
+    // Who of the team sent each outbound message, as the Operix inbox shows it
+    const senderIds = [...new Set(messages.map((m) => m.senderId && String(m.senderId)).filter(Boolean))];
+    if (senderIds.length) {
+      const senders = await User.find({ _id: { $in: senderIds } }).select('accountId').populate('accountId', 'fullName').lean();
+      const names = new Map(senders.map((u) => [String(u._id), u.accountId?.fullName]));
+      messages = messages.map((m) => (m.senderId && names.get(String(m.senderId)) ? { ...m, sentBy: { name: names.get(String(m.senderId)) } } : m));
+    }
+    if (messages.some((m) => m.type === 'template' && m.templateName)) {
+      const account = companyWhatsAppAccount(await Company.findOne({ _id: conv.companyId || companyId, tenantId }));
+      const templates = account ? await whatsappService.getTemplates(account).catch(() => []) : [];
+      messages = messages.map((m) => (m.type === 'template' && m.templateName ? { ...m, rendered: renderTemplateMessage(m, templates) } : m));
+    }
+
+    res.status(200).json({ success: true, data: messages });
   } catch (error) {
     next(error);
   }

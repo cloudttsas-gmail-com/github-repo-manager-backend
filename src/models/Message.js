@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { whatsappMessageParts } from './whatsappMessageParts.js';
 
 const messageSchema = new mongoose.Schema({
   conversationId: {
@@ -22,10 +23,11 @@ const messageSchema = new mongoose.Schema({
     enum: ['inbound', 'outbound'],
     required: true
   },
+  // text, image, video, audio, document, sticker, location, contacts, button, interactive, template,
+  // order, system or unsupported (what WhatsApp sent; see utils/whatsappMessage.js)
   type: {
     type: String,
-    enum: ['text', 'image', 'document', 'template', 'button'],
-    default: 'text'
+    default: 'text',
   },
   body: {
     type: String,
@@ -42,7 +44,13 @@ const messageSchema = new mongoose.Schema({
   senderId: { // Admin user who sent the message, if outbound
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'
-  }
+  },
+  // Who sent an outbound message that did not come from Operix: 'whatsapp_app' (the phone, coexistence)
+  context: String,
+  templateName: String,
+  templateLanguage: String,
+  templateParams: [String],
+  ...whatsappMessageParts,
 }, {
   timestamps: true
 });
