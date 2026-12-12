@@ -3,18 +3,20 @@ import {
   getAllUsers,
   createUser,
   updateUser,
+  changeUserEmail,
   deleteUser,
   changeUserPassword,
   resendAccess,
   updateProfile,
   changeMyPassword,
+  requestMyEmailChange,
   uploadProfileImage,
   getSellers,
   getSystemLogs,
   getSystemLogsMetadata,
   exportSystemLogs,
 } from '../controllers/admin.controller.js';
-import { protect, checkPermission } from '../middleware/auth.js';
+import { protect, checkPermission, restrictTo } from '../middleware/auth.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import upload from '../middleware/upload.js';
@@ -40,6 +42,8 @@ router.get('/sellers', (req, res, next) => (
 ), getSellers);
 router.post('/create', checkPermission(PERMISSIONS.EQUIPO_MANAGE), createUser);
 router.put('/update/:id', checkPermission(PERMISSIONS.EQUIPO_MANAGE), updateUser);
+// Only Operix's team changes the email someone signs in with
+router.put('/update/:id/email', restrictTo('superadmin'), changeUserEmail);
 router.put('/change-password/:id', checkPermission(PERMISSIONS.EQUIPO_MANAGE), changeUserPassword);
 // «Reenviar acceso»: a new link to create the password, by email and WhatsApp
 router.post('/:id/resend-access', checkPermission(PERMISSIONS.EQUIPO_MANAGE), resendAccess);
@@ -48,6 +52,7 @@ router.delete('/delete/:id', checkPermission(PERMISSIONS.EQUIPO_DELETE), deleteU
 // Profile routes (any authenticated user can update their own profile)
 router.put('/profile', updateProfile);
 router.put('/change-my-password', changeMyPassword);
+router.put('/profile/email', requestMyEmailChange);
 router.put('/upload-photo', upload.single('image'), uploadProfileImage);
 
 export default router;

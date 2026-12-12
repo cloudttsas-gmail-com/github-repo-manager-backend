@@ -17,6 +17,7 @@ import { PERMISSIONS, canAssignRole, canManageMember, hasPermission } from '../c
 import { normalizeDocumentNumber, DOCUMENT_ERROR, NO_ACCESS_LABEL } from '../utils/teamProfile.js';
 import { sendTeamAccess, accessBlock } from '../services/teamAccess.service.js';
 import { isPlatformAccount, PLATFORM_ACCOUNT_ERROR } from '../utils/platformAccount.js';
+import { issueEmailChange, emailChangePath, emailNotice, escapeHtml, appUrl, EMAIL_CHANGE_HOURS } from '../utils/emailChange.js';
 
 /**
  * The cédula sent for a member: { value } normalized ('' clears it), or { error } when it is not a
@@ -333,6 +334,60 @@ const completeProfileEmail = async (membership, email) => {
  * A profile without access (an advisor loaded by the import) is completed here: with its email and
  * its WhatsApp it gets access, and Operix sends it the link to create its password (sendTeamAccess).
  */
+/**
+ * PUT /update/:id/email { email } (superadmin only, see admin.routes.js): changes the email a team
+ * member signs in with. The account is shared across inmobiliarias, so the new email applies to all
+ * of them; the password, the memberships and a pending password link stay as they are. Both
+ * addresses get a notice, and the change goes to the audit log.
+ */
+export const changeUserEmail = async (req, res, next) => {
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return next(new AppError('Escribe un correo válido', 400));
+    if (!mongoose.isValidObjectId(req.params.id)) return next(new AppError('No encontramos ese usuario en esta inmobiliaria', 404));
+
+    const membership = await User.findOne({ _id: req.params.id, tenantId: req.user.tenantId }).populate('accountId');
+    const account = membership?.accountId;
+    if (!account || membership.role === 'cliente') return next(new AppError('No encontramos ese usuario en esta inmobiliaria', 404));
+    if (account.noAccess) return next(new AppError('Ese perfil todavía no tiene acceso: ponle el correo desde Editar', 400));
+
+    const previous = account.email;
+    if (email === String(previous || '').toLowerCase()) return next(new AppError('Ese ya es su correo', 400));
+    if (await UserAccount.exists({ email, _id: { $ne: account._id } })) {
+      return next(new AppError('Ese correo ya tiene una cuenta en Operix', 409));
+    }
+
+    try {
+      await UserAccount.updateOne({ _id: account._id }, { $set: { email }, $unset: { emailChange: 1 } });
+    } catch (error) {
+      if (error?.code === 11000) return next(new AppError('Ese correo ya tiene una cuenta en Operix', 409));
+      throw error;
+    }
+
+    const otherTenants = await User.countDocuments({ accountId: account._id, tenantId: { $ne: req.user.tenantId } });
+    await logAudit(req, {
+      action: 'CHANGE_USER_EMAIL',
+      module: 'USERS',
+      targetId: String(account._id),
+      details: { from: previous, to: email, membershipId: String(membership._id), otherTenants },
+    });
+
+    // A notice to both addresses; a failed send never undoes the change
+    await Promise.allSettled([
+      sendEmail(previous, 'Cambió tu correo de Operix', emailNotice(account.fullName, `El equipo de Operix cambió el correo con el que entras a Operix a <b>${escapeHtml(email)}</b>. Desde ahora entras con ese correo y la misma contraseña.`)),
+      sendEmail(email, 'Este es tu nuevo correo de Operix', emailNotice(account.fullName, 'Desde ahora entras a Operix con este correo y la misma contraseña de siempre.')),
+    ]);
+
+    res.json({
+      success: true,
+      data: { user: { _id: membership._id, email }, otherTenants },
+      message: 'Correo actualizado',
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const updateUser = async (req, res, next) => {
   try {
     const { role, status, fullName } = req.body;
@@ -769,6 +824,63 @@ export const updateProfile = async (req, res, next) => {
 /**
  * Change current user's password.
  */
+/**
+ * PUT /profile/email { email, currentPassword } (Mi perfil): asks to change the email one signs in
+ * with. Nothing changes yet: a one-time link goes to the new address (that proves it is theirs) and
+ * a notice to the current one. The current password guards against someone using an open session.
+ */
+export const requestMyEmailChange = async (req, res, next) => {
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return next(new AppError('Escribe un correo válido', 400));
+
+    const account = await UserAccount.findById(req.user.accountId).select('+passwordHash');
+    if (!account || account.status !== 'active') return next(new AppError('No encontramos tu cuenta', 404));
+    if (account.noAccess) return next(new AppError('Tu perfil no tiene acceso a Operix', 400));
+    if (!req.body?.currentPassword || !(await account.comparePassword(String(req.body.currentPassword)))) {
+      return next(new AppError('La contraseña actual no es correcta', 400));
+    }
+    if (email === String(account.email || '').toLowerCase()) return next(new AppError('Ese ya es tu correo', 400));
+    if (await UserAccount.exists({ email, _id: { $ne: account._id } })) {
+      return next(new AppError('Ese correo ya tiene una cuenta en Operix', 409));
+    }
+
+    const token = await issueEmailChange({ accountId: account._id, email, tenantId: req.user.tenantId, role: req.user.role });
+    const link = `${appUrl()}/${emailChangePath(token)}`;
+    const sent = await sendEmail(email, 'Confirma tu nuevo correo de Operix', emailNotice(
+      account.fullName,
+      `Pediste entrar a Operix con este correo. Para confirmarlo, abre este enlace (sirve una sola vez y vence en ${EMAIL_CHANGE_HOURS} horas):<br><a href="${link}">${link}</a>`,
+      'Si no lo pediste tú, ignora este correo: no cambia nada.',
+    )).catch((error) => ({ success: false, error: error.message }));
+    if (!sent?.success || sent.provider === 'disabled') {
+      await UserAccount.updateOne({ _id: account._id }, { $unset: { emailChange: 1 } });
+      return next(new AppError(sent?.provider === 'disabled'
+        ? 'Los correos de Operix están apagados: pídele el cambio al equipo de Operix.'
+        : 'No pudimos enviar el enlace a ese correo. Revisa que esté bien escrito e inténtalo otra vez.', 502));
+    }
+    await sendEmail(account.email, 'Pidieron cambiar tu correo de Operix', emailNotice(
+      account.fullName,
+      `Desde tu perfil pidieron cambiar el correo con el que entras a Operix a <b>${escapeHtml(email)}</b>. El cambio solo se hace cuando alguien abra el enlace que enviamos a ese correo.`,
+      'Si no fuiste tú, cambia tu contraseña en Operix y responde este correo.',
+    )).catch(() => null);
+
+    await logAudit(req, {
+      action: 'REQUEST_EMAIL_CHANGE',
+      module: 'USERS',
+      targetId: String(account._id),
+      details: { from: account.email, to: email },
+    });
+
+    res.json({
+      success: true,
+      message: `Te enviamos un enlace a ${email}. Ábrelo para confirmar el cambio; hasta entonces sigues entrando con tu correo actual.`,
+      data: { pendingEmail: email },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const changeMyPassword = async (req, res, next) => {
   try {
     const { password } = req.body;
