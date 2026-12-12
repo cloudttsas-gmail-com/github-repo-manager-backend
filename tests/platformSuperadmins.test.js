@@ -151,6 +151,8 @@ describe('Platform superadmins: invite, resend and status', () => {
     expect(JSON.stringify(login.body)).toMatch(/superadmin/);
 
     const list = await auth(request(app).get('/api/platform/superadmins'));
+    expect(list.body.data).toMatchObject({ template: { name: 'plataforma_invitacion_superadmin', state: 'approved' }, sender: true, notificationsEnabled: true });
+    list.body.data = list.body.data.superadmins;
     const laura = list.body.data.find((s) => s.email === `laura@${domain}`);
     expect(laura.invitation.state).toBe('accepted');
     expect(laura.passwordCreatedAt).toBeTruthy();
