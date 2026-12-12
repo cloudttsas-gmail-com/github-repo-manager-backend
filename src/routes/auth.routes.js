@@ -14,6 +14,7 @@ import {
   changeClientPassword,
   checkPasswordSetup,
   completePasswordSetup,
+  confirmEmailChange,
 } from '../controllers/auth.controller.js';
 import { protect } from '../middleware/auth.js';
 import validate from '../middleware/validate.js';
@@ -37,6 +38,7 @@ router.post('/client-password/reset', resetClientPassword);
 // One-time link of the welcome to an inmobiliaria's admin (plataforma_bienvenida)
 router.get('/password-setup/:token', checkPasswordSetup);
 router.post('/password-setup', validate(passwordSetupValidation), completePasswordSetup);
+router.post('/confirm-email', confirmEmailChange);
 
 // Protected auth routes
 router.post('/logout', protect, logout);

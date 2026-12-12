@@ -57,6 +57,13 @@ const userAccountSchema = new mongoose.Schema({
     select: false,
     default: undefined,
   },
+  // Pending change of the sign-in email asked from Mi perfil: confirmed with a one-time link sent to
+  // the new address (only its hash is kept); tenantId is where it was asked, for the audit log
+  emailChange: {
+    type: new mongoose.Schema({ email: String, tokenHash: String, expiresAt: Date, requestedAt: Date, tenantId: mongoose.Schema.Types.ObjectId, role: String }, { _id: false }),
+    select: false,
+    default: undefined,
+  },
   // When the account created its password with a one-time link (the invitation was accepted)
   passwordCreatedAt: Date,
   // Invitation of an Operix superadmin (Administración › Plataforma › Superadministradores): last send
