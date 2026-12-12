@@ -11,6 +11,7 @@ import { notifyStatusChange, sendWelcome, whatsappNumber } from '../services/ten
  * (plataforma_bienvenida, by WhatsApp and email) goes there with a one-time link to create the password. When the welcome
  * cannot go out the tenant is still created and `welcome.reason` says why («Reenviar bienvenida»).
  * marketingOptIn: the inmobiliaria accepts Operix's news.
+ * projectName: the name of its first project; without one the project takes the inmobiliaria's name.
  */
 export const createTenantWithAdmin = async (req, res, next) => {
   try {
@@ -27,6 +28,7 @@ export const createTenantWithAdmin = async (req, res, next) => {
       propertyType,
       adminPhone,
       marketingOptIn,
+      projectName,
     } = req.body;
 
     if (!tenantName || !fullName || !email || !password) {
@@ -73,10 +75,11 @@ export const createTenantWithAdmin = async (req, res, next) => {
 
     // 4. Create a default Company for this new Enterprise
     // With a slug, as /auth/register: the unique index takes a single project without one
-    const baseSlug = String(tenantName).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '') || 'proyecto';
+    const firstProjectName = String(projectName || '').trim() || tenantName;
+    const baseSlug = String(firstProjectName).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '') || 'proyecto';
     const defaultCompany = await Company.create({
       tenantId: newTenant._id,
-      name: tenantName,
+      name: firstProjectName,
       slug: `${baseSlug}-${Date.now().toString().slice(-6)}`,
       nit: nit,
       address: tenantAddress,
