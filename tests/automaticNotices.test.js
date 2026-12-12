@@ -190,36 +190,80 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
     expect(skipped).toMatchObject({ status: 'skipped', skipReason: 'weekly_limit' });
   });
 
-  it('sends nothing of a notice the project turned off, and drops what was waiting', async () => {
+  it('holds what a turned-off notice would send, lists it as it would arrive and sends it only to the picked numbers', async () => {
+    const auth = (req) => req.set('Authorization', `Bearer ${org.token}`);
+    const q = `companyId=${org.companyId}`;
     const another = await quota('late', -8, { number: 6 });
     await ScheduledNotice.create({
       tenantId: org.tenantId, companyId: org.companyId, clientId: buyers.soon.client._id, contractId: buyers.soon.contract._id, quotaId: another._id,
       notice: 'cuota_vencida', key: `off:${another._id}`, collection: true, scheduledAt: NOW,
     });
-    const url = `/api/whatsapp/notices/cuota_vencida?companyId=${org.companyId}`;
-    const off = await request(app).put(url).set('Authorization', `Bearer ${org.token}`).send({ enabled: false });
+    const off = await auth(request(app).put(`/api/whatsapp/notices/cuota_vencida?${q}`)).send({ enabled: false });
     expect(off.statusCode).toBe(200);
     expect(off.body.data).toMatchObject({ notice: 'cuota_vencida', enabled: false });
     expect(off.body.data.label).toMatch(/Recordatorios de cobro de cuotas vencidas que este proyecto/);
+    const savedTemplates = whatsappService.getTemplates;
+    whatsappService.getTemplates = async () => [{
+      name: 'operix_cuota_vencida', language: 'es', status: 'APPROVED',
+      components: [{ type: 'BODY', text: 'Hola {{1}}, la cuota {{2}} de {{3}} venció el {{4}} y debe {{5}}. Escríbenos.' }, { type: 'FOOTER', text: 'Inmobiliaria' }],
+    }];
     try {
+      // The queue and the planning keep it instead of sending it
+      const m1 = await buyer('manual1', '3002220011');
+      await quota('manual1', -8);
+      const m2 = await buyer('manual2', '3002220012');
+      await quota('manual2', -8);
       sent.length = 0;
-      await processScheduledNotices(() => NOW);
-      expect(sent.filter((s) => s.name === 'operix_cuota_vencida')).toHaveLength(0);
-      expect(await ScheduledNotice.findOne({ key: `off:${another._id}` }).lean()).toMatchObject({ status: 'skipped', skipReason: 'notice_off' });
-      const direct = await sendCompanyNotice({ company: await company(), to: '3002220001', notice: 'cuota_vencida', values: {} });
-      expect(direct).toMatchObject({ success: false, provider: 'off', skipped: true });
+      await processScheduledNotices(() => NOW, { plan: true });
+      expect(sent.filter((x) => x.name === 'operix_cuota_vencida')).toHaveLength(0);
+      expect(await ScheduledNotice.findOne({ key: `off:${another._id}` }).lean()).toMatchObject({ status: 'held' });
+      expect(await ScheduledNotice.countDocuments({ companyId: org.companyId, notice: 'cuota_vencida', status: 'held', clientId: { $in: [m1.client._id, m2.client._id] } })).toBe(2);
 
-      const list = await request(app).get(`/api/whatsapp/notices?companyId=${org.companyId}`).set('Authorization', `Bearer ${org.token}`);
-      expect(list.statusCode).toBe(200);
-      expect(list.body.data.switches.find((n) => n.notice === 'cuota_vencida').enabled).toBe(false);
-      expect(list.body.data.switches.find((n) => n.notice === 'cuota_por_vencer').enabled).toBe(true);
-      expect(list.body.data.switches.find((n) => n.notice === 'codigo').locked).toMatch(/No se puede apagar/);
-      const locked = await request(app).put(`/api/whatsapp/notices/codigo?companyId=${org.companyId}`).set('Authorization', `Bearer ${org.token}`).send({ enabled: false });
-      expect(locked.statusCode).toBe(400);
-      expect((await request(app).put(`/api/whatsapp/notices/nada?companyId=${org.companyId}`).set('Authorization', `Bearer ${org.token}`).send({ enabled: false })).statusCode).toBe(404);
+      // Right-away notices are kept too
+      const direct = await sendCompanyNotice({ company: await company(), to: '3002220001', notice: 'cuota_vencida', values: { clientName: 'Directo' } });
+      expect(direct).toMatchObject({ success: false, provider: 'off', held: true });
+      expect(await ScheduledNotice.findOne({ companyId: org.companyId, immediate: true, status: 'held' }).lean()).toMatchObject({ phone: '3002220001' });
+
+      const switches = await auth(request(app).get(`/api/whatsapp/notices?${q}`));
+      expect(switches.statusCode).toBe(200);
+      const row = switches.body.data.switches.find((n) => n.notice === 'cuota_vencida');
+      expect(row.enabled).toBe(false);
+      expect(row.held).toBeGreaterThanOrEqual(3);
+      expect(switches.body.data.switches.find((n) => n.notice === 'codigo').locked).toMatch(/No se puede apagar/);
+
+      const held = await auth(request(app).get(`/api/whatsapp/notices/cuota_vencida/held?${q}`));
+      expect(held.statusCode).toBe(200);
+      const manual1 = held.body.data.items.find((i) => i.name === 'Comprador manual1');
+      expect(manual1.phone).toBe('+573002220011');
+      expect(manual1.text).toMatch(/^Hola Comprador manual1, la cuota 4 de .* venció el .* y debe \$300\.000\. Escríbenos\.$/);
+      expect(manual1.footer).toBe('Inmobiliaria');
+      expect(held.body.data.label).toMatch(/Recordatorios de cobro/);
+
+      // Outside the contact hours a collection reminder does not go out by hand either
+      const { sendHeldNotices } = await import('../src/services/noticeManual.service.js');
+      await expect(sendHeldNotices(await company(), 'cuota_vencida', [manual1.id], { name: 'Test' }, SUNDAY)).rejects.toThrow(/horario de contacto/);
+
+      // Only the picked one goes out
+      sent.length = 0;
+      const { sendHeldNotices: sendNow } = await import('../src/services/noticeManual.service.js');
+      const results = await sendNow(await company(), 'cuota_vencida', [manual1.id], { name: 'Test' }, NOW);
+      expect(results).toEqual([{ id: manual1.id, result: 'sent' }]);
+      expect(sent.map((x) => x.to)).toEqual(['+573002220011']);
+      expect(await ScheduledNotice.findById(manual1.id).lean()).toMatchObject({ status: 'sent', sentBy: { name: 'Test' } });
+      const manual2 = held.body.data.items.find((i) => i.name === 'Comprador manual2');
+      expect((await ScheduledNotice.findById(manual2.id).lean()).status).toBe('held');
+      // A second send of the same one does nothing
+      expect(await sendNow(await company(), 'cuota_vencida', [manual1.id], { name: 'Test' }, NOW)).toEqual([{ id: manual1.id, result: 'missing' }]);
+
+      const empty = await auth(request(app).post(`/api/whatsapp/notices/cuota_vencida/held/send?${q}`)).send({ ids: [] });
+      expect(empty.statusCode).toBe(400);
+      expect((await auth(request(app).put(`/api/whatsapp/notices/codigo?${q}`)).send({ enabled: false })).statusCode).toBe(400);
+      expect((await auth(request(app).put(`/api/whatsapp/notices/nada?${q}`)).send({ enabled: false })).statusCode).toBe(404);
       expect(await AuditLog.findOne({ action: 'WHATSAPP_NOTICE_OFF', tenantId: org.tenantId }).lean()).toBeTruthy();
     } finally {
-      await request(app).put(url).set('Authorization', `Bearer ${org.token}`).send({ enabled: true });
+      whatsappService.getTemplates = savedTemplates;
+      await auth(request(app).put(`/api/whatsapp/notices/cuota_vencida?${q}`)).send({ enabled: true });
+      await ScheduledNotice.updateMany({ companyId: org.companyId, status: 'held' }, { status: 'skipped', skipReason: 'test' });
     }
     expect((await company()).disabledNotices).not.toContain('cuota_vencida');
   });

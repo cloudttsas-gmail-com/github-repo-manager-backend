@@ -17,6 +17,8 @@ import {
   getConfig,
   getNoticeSwitches,
   updateNoticeSwitch,
+  getHeldNotices,
+  sendHeldNoticesNow,
 } from '../controllers/whatsapp.controller.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
@@ -53,6 +55,9 @@ router.post('/templates/defaults', canConfigure, companyMiddleware, createDefaul
 // Which notices the project sends on its own: anyone who follows up sees them, configuration changes them
 router.get('/notices', canFollowUp, companyMiddleware, getNoticeSwitches);
 router.put('/notices/:notice', canConfigure, companyMiddleware, updateNoticeSwitch);
+// What a turned-off notice would have sent, and sending it by hand to the numbers picked
+router.get('/notices/:notice/held', canConfigure, companyMiddleware, getHeldNotices);
+router.post('/notices/:notice/held/send', canConfigure, companyMiddleware, sendHeldNoticesNow);
 router.post('/disconnect', canConfigure, companyMiddleware, disconnect);
 router.get('/conversations', canFollowUp, companyMiddleware, getConversations);
 router.get('/templates', canFollowUp, companyMiddleware, getTemplates);

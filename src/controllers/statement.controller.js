@@ -101,7 +101,7 @@ const deliverStatement = async ({ loaded, channel, source, req }) => {
 
 const deliveryMessage = (channel, status, turnedOff = false) => {
   const where = channel === 'whatsapp' ? 'WhatsApp' : 'correo';
-  if (turnedOff) return 'Este proyecto tiene apagado el envío de estados de cuenta por WhatsApp (Plantillas WA). Envíalo por correo o comparte el enlace.';
+  if (turnedOff) return 'Este proyecto tiene apagado el envío automático de estados de cuenta por WhatsApp: quedó en Plantillas WA › «Enviar manualmente». También puedes enviarlo por correo o compartir el enlace.';
   if (status === 'disabled') return `Los avisos están apagados en este ambiente: el estado de cuenta no salió por ${where}, pero quedó registrado.`;
   if (status === 'failed') return `No pudimos enviar el estado de cuenta por ${where}. Intenta de nuevo.`;
   return `Estado de cuenta enviado por ${where}.`;

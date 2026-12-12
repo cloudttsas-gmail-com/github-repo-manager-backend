@@ -25,6 +25,9 @@ export const NOTICE_SWITCHES = {
   estado_cuenta: { label: 'Estados de cuenta que el equipo de este proyecto envía por WhatsApp desde Clientes' },
 };
 
+/** The switch a notice goes by: the holiday version of a reminder follows the reminder. */
+export const switchKeyOf = (notice) => (notice === 'cuota_por_vencer_festivo' ? 'cuota_por_vencer' : notice);
+
 /** False when the project turned the notice off. A locked notice is always on. */
 export const isNoticeEnabled = (company, notice) => (
   Boolean(NOTICE_SWITCHES[notice]?.locked) || !(company?.disabledNotices || []).includes(notice)

@@ -166,13 +166,15 @@ export const planQuotaReminders = async (company, now = new Date()) => {
     } else if (due > today && payBy >= today && payBy <= lastDay) {
       reminder = { notice: 'cuota_por_vencer', key: `cuota_por_vencer:${quota._id}:${due}`, order: daysBetween(today, payBy) };
     }
-    if (!reminder || !isNoticeEnabled(company, reminder.notice)) continue;
+    if (!reminder) continue;
     const current = candidates.get(String(contract._id));
     if (!current || reminder.order < current.order) candidates.set(String(contract._id), { ...reminder, quota, contract });
   }
 
   let queued = 0;
   for (const { notice, key, quota, contract } of candidates.values()) {
+    // Turned off in this project: it is kept for a manual send instead of going out
+    const held = !isNoticeEnabled(company, notice);
     const doc = await enqueue({
       tenantId: company.tenantId,
       companyId: company._id,
@@ -183,8 +185,9 @@ export const planQuotaReminders = async (company, now = new Date()) => {
       key,
       collection: true,
       scheduledAt: now,
+      ...(held ? { status: 'held' } : {}),
     });
-    if (doc) queued += 1;
+    if (doc && !held) queued += 1;
   }
   return queued;
 };
@@ -217,33 +220,34 @@ const approvedTemplates = (company) => {
 const finishAs = (notice, update) => ScheduledNotice.updateOne({ _id: notice._id }, update);
 const skip = (notice, skipReason) => finishAs(notice, { status: 'skipped', skipReason, sentAt: null });
 
-/** Checks a claimed notice against current data and sends it, or says why it was left out. */
-const deliver = async (notice, company, policy, now) => {
-  // The project turned it off while it waited: it is dropped, not kept for later
-  if (!isNoticeEnabled(company, notice.notice)) return skip(notice, 'notice_off');
+/**
+ * Checks a notice against current data: { skipReason } when it should not go out any more, or
+ * { phone, name, send, values, template } to send it. Used by the queue and by the manual send.
+ */
+export const prepareDelivery = async (notice, company, policy, now) => {
   const client = await Client.findOne({ _id: notice.clientId, tenantId: notice.tenantId, companyId: notice.companyId })
     .select('name phone contactConsent').lean();
-  if (!client) return skip(notice, 'no_client');
+  if (!client) return { skipReason: 'no_client' };
   const phone = mobilePhone(client.phone);
-  if (!phone) return skip(notice, 'no_phone');
-  if (client.contactConsent?.status === 'baja' || await phoneOptedOut(notice, phone)) return skip(notice, 'opted_out');
+  if (!phone) return { skipReason: 'no_phone' };
+  if (client.contactConsent?.status === 'baja' || await phoneOptedOut(notice, phone)) return { skipReason: 'opted_out' };
 
   let quota = null;
   if (notice.collection) {
     quota = await Quota.findOne({ _id: notice.quotaId, companyId: notice.companyId }).lean();
-    if (quota?.status === QUOTA_CANCELLED) return skip(notice, 'contract_terminated');
-    if (!quota || quota.status === 'pagado' || quotaPendingAmount(quota) <= 0) return skip(notice, 'paid');
+    if (quota?.status === QUOTA_CANCELLED) return { skipReason: 'contract_terminated' };
+    if (!quota || quota.status === 'pagado' || quotaPendingAmount(quota) <= 0) return { skipReason: 'paid' };
     // A reminder that waited past the due date (Sunday, holiday), or past the day to pay a quota due
     // on one, is no longer «por vencer»
-    if (notice.notice === 'cuota_por_vencer' && payByDay(quota.dueDate) < bogotaDay(now)) return skip(notice, 'expired');
-    if (notice.notice === 'cuota_por_vencer' && bogotaDay(quota.dueDate) <= bogotaDay(now)) return skip(notice, 'expired');
+    if (notice.notice === 'cuota_por_vencer' && payByDay(quota.dueDate) < bogotaDay(now)) return { skipReason: 'expired' };
+    if (notice.notice === 'cuota_por_vencer' && bogotaDay(quota.dueDate) <= bogotaDay(now)) return { skipReason: 'expired' };
     // The same exclusions as a send: a payment in review, an open promise and the weekly limit (by number)
     const scope = { tenantId: notice.tenantId, companyId: notice.companyId };
     const contacts = await weeklyWhatsAppContacts({ ...scope, clientIds: [notice.clientId], excludeNoticeId: notice._id }, now);
     const audience = await buildAudience({
       ...scope, filters: { mora: 'all', clientIds: [String(notice.clientId)] }, exclusions: {}, category: 'UTILITY', policy, contacts,
     }, now);
-    if (!audience.recipients.length) return skip(notice, audience.reasons.get(String(notice.clientId)) || 'no_longer_matches');
+    if (!audience.recipients.length) return { skipReason: audience.reasons.get(String(notice.clientId)) || 'no_longer_matches' };
   }
 
   const contract = notice.contractId
@@ -257,9 +261,9 @@ const deliver = async (notice, company, policy, now) => {
     ...(contract ? { statementUrl: publicLinkUrl('statement', contract._id) } : {}),
     ...(quota ? { quotaNumber: quotaNumberText(quota), amount: money(quotaPendingAmount(quota)), date: shortDate(quota.dueDate) } : {}),
   };
-  if (['plan_pagos', 'plan_actualizado'].includes(notice.notice) && !contract) return skip(notice, 'no_contract');
+  if (['plan_pagos', 'plan_actualizado'].includes(notice.notice) && !contract) return { skipReason: 'no_contract' };
   // A terminated (or cancelled) contract gets no more notices
-  if (contract && CLOSED_CONTRACT.test(contract.status || '')) return skip(notice, 'contract_terminated');
+  if (contract && CLOSED_CONTRACT.test(contract.status || '')) return { skipReason: 'contract_terminated' };
 
   // Due on a Sunday or a holiday: ask to pay by the last business day before, once that template is approved
   let send = notice.notice;
@@ -268,12 +272,23 @@ const deliver = async (notice, company, policy, now) => {
     send = FESTIVO_NOTICE;
     Object.assign(values, { dayKind, payBy: weekdayDate(payByDay(quota.dueDate)) });
   }
+  return { phone, name: client.name, send, values, template: `operix_${send}` };
+};
 
-  const result = await sendCompanyNotice({ company, to: phone, notice: send, values });
-  const template = `operix_${send}`;
+/** Checks a claimed notice against current data and sends it, or says why it was left out. */
+const deliver = async (notice, company, policy, now) => {
+  // The project turned it off while it waited: it is kept for a manual send
+  if (!isNoticeEnabled(company, notice.notice)) return finishAs(notice, { status: 'held', sentAt: null });
+  const prepared = await prepareDelivery(notice, company, policy, now);
+  if (prepared.skipReason) return skip(notice, prepared.skipReason);
+  const { phone, send, values, template } = prepared;
+  const result = await sendCompanyNotice({ company, to: phone, notice: send, values, force: true });
   if (!result.success) return finishAs(notice, { status: 'failed', error: String(result.error || 'Meta no aceptó el mensaje').slice(0, 500), sentAt: null, phone, template });
   return finishAs(notice, { status: 'sent', sentAt: now, phone, template, waMessageId: result.data?.messages?.[0]?.id });
 };
+
+/** For the manual send: forget the approved templates read in an earlier round. */
+export const resetRoundTemplates = () => { roundTemplates = new Map(); };
 
 let running = false;
 let timer = null;

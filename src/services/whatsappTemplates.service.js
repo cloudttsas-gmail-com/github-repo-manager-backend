@@ -8,7 +8,8 @@ import Lot from '../models/Lot.js';
 import Quota from '../models/Quota.js';
 import Contract from '../models/Contract.js';
 import { resolvePaymentPlanPolicy, toCalendarDate, dayInMonth, compareCalendar } from './paymentPlanRules.js';
-import { isNoticeEnabled } from './noticeSwitches.service.js';
+import { isNoticeEnabled, switchKeyOf } from './noticeSwitches.service.js';
+import ScheduledNotice from '../models/ScheduledNotice.js';
 
 /**
  * WhatsApp notices of each company to its buyers.
@@ -503,23 +504,62 @@ const NOTICES = {
  * Fills in the inmobiliaria that signs it and the project the property is in.
  * Same result shape as sendWhatsApp: { success, provider, error } and never throws.
  */
-export const sendCompanyNotice = async ({ company, to, notice, values }) => {
+/** The template and the send parameters of a notice of a project, signed by its inmobiliaria. */
+export const noticeMessage = async (company, notice, values = {}) => {
+  const agency = await agencyName(company);
+  const property = [values.property, values.property && inProject(company, agency)].filter(Boolean).join(' ');
+  return { templateName: `operix_${notice}`, components: NOTICES[notice]({ ...values, agency, property }) };
+};
+
+/** The texts of the body parameters of a notice, in order: what fills {{1}}, {{2}}… */
+export const noticeBodyParams = (components = []) => (components.find((c) => c.type === 'body')?.parameters || []).map((p) => p.text);
+
+/**
+ * Keeps a notice the project turned off, so the team can send it by hand later (Plantillas WA ›
+ * Enviar manualmente). Never throws: a notice that cannot be kept is only logged.
+ */
+const holdNotice = async ({ company, to, notice, values, clientId }) => {
+  try {
+    await ScheduledNotice.create({
+      tenantId: company.tenantId,
+      companyId: company._id,
+      ...(clientId ? { clientId } : {}),
+      notice,
+      key: `held:${notice}:${company._id}:${Date.now()}:${Math.random().toString(36).slice(2)}`,
+      status: 'held',
+      immediate: true,
+      phone: to,
+      values,
+    });
+  } catch (error) {
+    console.error(`[WHATSAPP NOTICE] ${notice} could not be held:`, error.message);
+  }
+};
+
+/**
+ * Sends a notice to a buyer from the company's own number with its approved template.
+ * Fills in the inmobiliaria that signs it and the project the property is in.
+ * A notice the project turned off is not sent: it is held for a manual send (`force` sends it anyway,
+ * which is what the manual send does).
+ * Same result shape as sendWhatsApp: { success, provider, error } and never throws.
+ */
+export const sendCompanyNotice = async ({ company, to, notice, values, force = false, clientId = null }) => {
   if (process.env.ENABLE_NOTIFICATIONS !== 'true') {
     console.log(`[WHATSAPP DISABLED] Would have sent the ${notice} notice of ${company?.name || 'a company'}`);
     return { success: true, provider: 'disabled' };
   }
-  if (!isNoticeEnabled(company, notice)) {
-    console.log(`[WHATSAPP NOTICE] ${notice} is turned off in ${company?.name || 'the project'}: not sent`);
-    return { success: false, provider: 'off', skipped: true, error: 'Este proyecto tiene apagado este aviso de WhatsApp' };
+  if (!force && !isNoticeEnabled(company, switchKeyOf(notice))) {
+    console.log(`[WHATSAPP NOTICE] ${notice} is turned off in ${company?.name || 'the project'}: held for a manual send`);
+    if (company?._id && to) await holdNotice({ company, to, notice, values, clientId });
+    return { success: false, provider: 'off', skipped: true, held: true, error: 'Este proyecto tiene apagado el envío automático de este aviso de WhatsApp' };
   }
   const account = companyWhatsAppAccount(company);
   if (!account) {
     return { success: false, provider: 'none', error: 'El proyecto no tiene un número de WhatsApp conectado' };
   }
   try {
-    const agency = await agencyName(company);
-    const property = [values.property, values.property && inProject(company, agency)].filter(Boolean).join(' ');
-    const data = await whatsappService.sendTemplateMessage(account, to, `operix_${notice}`, LANGUAGE, NOTICES[notice]({ ...values, agency, property }));
+    const { templateName, components } = await noticeMessage(company, notice, values);
+    const data = await whatsappService.sendTemplateMessage(account, to, templateName, LANGUAGE, components);
     return { success: true, provider: 'meta', data };
   } catch (error) {
     console.error(`[WHATSAPP NOTICE] ${notice} was not sent:`, error.message);
