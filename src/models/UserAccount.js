@@ -50,6 +50,17 @@ const userAccountSchema = new mongoose.Schema({
     select: false,
     default: undefined,
   },
+  // When the account created its password with a one-time link (the invitation was accepted)
+  passwordCreatedAt: Date,
+  // Invitation of an Operix superadmin (Administración › Plataforma › Superadministradores): last send
+  invitation: {
+    type: new mongoose.Schema({
+      sentAt: Date,
+      sentBy: { accountId: { type: mongoose.Schema.Types.ObjectId, ref: 'UserAccount' }, name: String },
+      count: { type: Number, default: 0 },
+    }, { _id: false }),
+    default: undefined,
+  },
   profileImage: {
     type: String,
     default: null,

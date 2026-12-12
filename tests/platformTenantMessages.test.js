@@ -119,7 +119,7 @@ describe('Operix messages to the inmobiliarias', () => {
 
   it('defines Operix\'s own templates for the inmobiliarias, following Meta\'s rules', () => {
     expect(Object.keys(PLATFORM_TEMPLATES)).toEqual([
-      'operix_prueba_plataforma', 'plataforma_bienvenida', 'plataforma_suscripcion_por_vencer', 'plataforma_suscripcion_vencida',
+      'operix_prueba_plataforma', 'plataforma_bienvenida', 'plataforma_invitacion_superadmin', 'plataforma_suscripcion_por_vencer', 'plataforma_suscripcion_vencida',
       'plataforma_cuenta_suspendida', 'plataforma_cuenta_reactivada', 'plataforma_seguimiento', 'plataforma_novedades',
     ]);
     expect(PLATFORM_TEMPLATES.plataforma_novedades.category).toBe('MARKETING');

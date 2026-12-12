@@ -34,6 +34,7 @@ import campaignRoutes from './routes/campaign.routes.js';
 import platformWhatsappRoutes from './routes/platformWhatsapp.routes.js';
 import platformMessagesRoutes from './routes/platformMessages.routes.js';
 import platformPlansRoutes from './routes/platformPlans.routes.js';
+import platformSuperadminsRoutes from './routes/platformSuperadmins.routes.js';
 import interestRoutes from './routes/interest.routes.js';
 import aiAgentToolRoutes from './routes/ai.routes.js';
 import knowledgeRoutes from './routes/knowledge.routes.js';
@@ -199,6 +200,7 @@ app.use('/api/campaigns', campaignRoutes);
 app.use('/api/platform/whatsapp', platformWhatsappRoutes);
 app.use('/api/platform/messages', platformMessagesRoutes);
 app.use('/api/platform/plans', platformPlansRoutes);
+app.use('/api/platform/superadmins', platformSuperadminsRoutes);
 app.use('/api/interest', interestRoutes);
 
 // 404 handler
