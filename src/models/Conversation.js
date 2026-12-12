@@ -22,6 +22,12 @@ const conversationSchema = new mongoose.Schema({
     required: true,
     index: true
   },
+  // Business-scoped user ID of the contact (WhatsApp users with a username): when Meta omits the
+  // phone, waId holds this value and replies go to it
+  userId: {
+    type: String,
+    index: { sparse: true },
+  },
   lastMessage: {
     type: String
   },

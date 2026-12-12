@@ -1,6 +1,7 @@
 import PlatformConversation from '../models/PlatformConversation.js';
 import PlatformChatMessage from '../models/PlatformChatMessage.js';
 import PlatformMessage from '../models/PlatformMessage.js';
+import { contactKey, isBsuid } from '../utils/whatsappIds.js';
 
 /**
  * Inbox of Operix's own WhatsApp numbers (Administración › Plataforma › Conversaciones de Operix).
@@ -8,10 +9,9 @@ import PlatformMessage from '../models/PlatformMessage.js';
  * lands here. Recording never breaks a send: errors are only logged.
  */
 
-const digitsOf = (phone) => {
-  const digits = String(phone || '').replace(/\D/g, '');
-  return digits.length === 10 && digits.startsWith('3') ? `57${digits}` : digits;
-};
+// Who a chat is with: a phone in digits, or the BSUID of a user with a username
+const keyOf = contactKey;
+const validKey = (key) => isBsuid(key) || key.length >= 10;
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 /** Meta lets a business answer with free text only within 24 hours of the contact's last message. */
@@ -34,8 +34,8 @@ const bodyParams = (components = []) => (components.find((c) => String(c.type).t
 export const recordPlatformOutbound = async (account, to, { type, body, templateName, templateLanguage, components, waMessageId, error }) => {
   try {
     if (!account?.phoneNumberId) return null;
-    const waId = digitsOf(to);
-    if (waId.length < 10) return null;
+    const waId = keyOf(to);
+    if (!validKey(waId)) return null;
     const preview = type === 'template' ? `Plantilla ${templateName}` : String(body || '').slice(0, 200);
     const conversation = await touch(account.phoneNumberId, waId, { $set: { lastMessage: preview, lastMessageAt: new Date() } });
     return await PlatformChatMessage.create({
@@ -49,14 +49,31 @@ export const recordPlatformOutbound = async (account, to, { type, body, template
   }
 };
 
-/** A message from a contact to an Operix number (webhook). `text` is what the panel shows. */
-export const recordPlatformInbound = async ({ phoneNumberId, from, profileName, waMessageId, type, text }) => {
+/**
+ * The chat of an incoming message: by phone, else by BSUID. A chat opened by BSUID takes the phone as
+ * soon as Meta shares it, and a chat by phone keeps the BSUID for later messages without phone.
+ */
+const inboundConversation = async (phoneNumberId, phone, userId, update) => {
+  const scope = { phoneNumberId: String(phoneNumberId) };
+  let conversation = phone ? await PlatformConversation.findOne({ ...scope, waId: phone }) : null;
+  if (!conversation && userId) conversation = await PlatformConversation.findOne({ ...scope, $or: [{ userId }, { waId: userId }] });
+  if (!conversation) return touch(phoneNumberId, phone || userId, update, userId ? { userId } : {});
+  const set = { ...update.$set, ...(userId ? { userId } : {}), ...(phone && conversation.waId !== phone ? { waId: phone } : {}) };
+  return PlatformConversation.findByIdAndUpdate(conversation._id, { ...update, $set: set }, { new: true });
+};
+
+/**
+ * A message from a contact to an Operix number (webhook). `text` is what the panel shows. `from` is the
+ * phone (Meta omits it for some users with a username) and `userId` the BSUID.
+ */
+export const recordPlatformInbound = async ({ phoneNumberId, from, userId, profileName, waMessageId, type, text }) => {
   try {
-    const waId = digitsOf(from);
-    if (waId.length < 10) return null;
+    const phone = from && !isBsuid(from) ? keyOf(from) : '';
+    const bsuid = isBsuid(userId) ? userId : isBsuid(from) ? from : null;
+    if (phone.length < 10 && !bsuid) return null;
     if (waMessageId && await PlatformChatMessage.exists({ waMessageId })) return null;
     const now = new Date();
-    const conversation = await touch(phoneNumberId, waId, {
+    const conversation = await inboundConversation(phoneNumberId, phone.length >= 10 ? phone : null, bsuid, {
       $set: { lastMessage: String(text || '').slice(0, 200), lastMessageAt: now, lastInboundAt: now, ...(profileName ? { profileName } : {}) },
       $inc: { unreadCount: 1 },
     });
@@ -64,6 +81,16 @@ export const recordPlatformInbound = async ({ phoneNumberId, from, profileName, 
   } catch (error) {
     console.error('[PLATFORM INBOX] inbound not recorded:', error.message);
     return null;
+  }
+};
+
+/** Meta changed a contact's BSUID: the chats with it keep the new one (and reply to it). */
+export const renamePlatformUserId = async (previous, next) => {
+  try {
+    await PlatformConversation.updateMany({ waId: previous }, { $set: { waId: next } });
+    await PlatformConversation.updateMany({ userId: previous }, { $set: { userId: next } });
+  } catch (error) {
+    console.error('[PLATFORM INBOX] BSUID not updated:', error.message);
   }
 };
 

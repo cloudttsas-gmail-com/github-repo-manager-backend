@@ -12,6 +12,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { whatsappService } from '../services/whatsapp.service.js';
 import { accountOfNumber, envWhatsAppAccount, getServerWhatsAppAccount } from '../services/platformWhatsapp.service.js';
 import { windowOpen } from '../services/platformInbox.service.js';
+import { isBsuid } from '../utils/whatsappIds.js';
 
 /**
  * Administración › Plataforma › Conversaciones de Operix (superadmin only): the chats of Operix's own
@@ -38,7 +39,8 @@ const accountForPhone = async (phoneNumberId) => {
  * and inmobiliarias) or a buyer (client of a project). Best effort, by the last 10 digits.
  */
 const contactOf = async (waId) => {
-  if (last10(waId).length < 10) return null;
+  // A BSUID (user with a username who shares no phone) says nothing about who it is
+  if (isBsuid(waId) || last10(waId).length < 10) return null;
   const pattern = phonePattern(waId);
   const tenant = await Tenant.findOne({ phone: pattern }).select('name').lean();
   if (tenant) return { kind: 'inmobiliaria', name: tenant.name };

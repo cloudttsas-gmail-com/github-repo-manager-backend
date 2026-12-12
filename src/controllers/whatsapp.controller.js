@@ -18,7 +18,8 @@ import AppError from '../utils/AppError.js';
 import { GRAPH_API_VERSION } from '../config/meta.js';
 import { connectMetaNumber } from '../services/metaNumbers.service.js';
 import { isPlatformPhoneNumberId } from '../services/platformWhatsapp.service.js';
-import { recordPlatformInbound, recordPlatformStatus } from '../services/platformInbox.service.js';
+import { recordPlatformInbound, recordPlatformStatus, renamePlatformUserId } from '../services/platformInbox.service.js';
+import { changedUserId, inboundSender, isBsuid } from '../utils/whatsappIds.js';
 import { applyMarketingOptOut } from '../services/tenantMessages.service.js';
 import crypto from 'crypto';
 
@@ -120,87 +121,107 @@ const processWebhookChange = async (value) => {
 };
 
 const processInboundMessage = async (value, messageData) => {
-  {
-    const waId = messageData.from; // Phone number with country code, e.g. "573001234567"
-    const phoneId = value.metadata?.phone_number_id;
-    // Without a full number the pattern below would match every buyer of the project
-    if (String(waId || '').replace(/\D/g, '').length < 10) {
-      console.warn('[WHATSAPP WEBHOOK] message without a valid sender number');
-      return;
-    }
+  const phoneId = value.metadata?.phone_number_id;
+  // A person's BSUID changed (new phone, or Meta rotated it): their chats keep it up to date
+  const changed = changedUserId(messageData);
+  if (changed) {
+    await Conversation.updateMany({ waId: changed.previous }, { $set: { waId: changed.next } });
+    await Conversation.updateMany({ userId: changed.previous }, { $set: { userId: changed.next } });
+    await renamePlatformUserId(changed.previous, changed.next);
+    console.log('[WHATSAPP WEBHOOK] contact BSUID updated');
+    return;
+  }
 
-    // Find company by phone ID
-    const company = await Company.findOne({ 'integrations.whatsappPhoneId': phoneId });
-    // Operix's own numbers have no project: their chats go to the superadmin inbox
-    if (!company && await isPlatformPhoneNumberId(phoneId)) {
-      await recordPlatformInbound({
-        phoneNumberId: phoneId, from: waId, profileName: value.contacts?.find((c) => c.wa_id === waId)?.profile?.name,
-        waMessageId: messageData.id, type: MESSAGE_TYPES[messageData.type] || messageData.type, text: inboundText(messageData),
-      });
-      // «NO» to Operix's news (plataforma_novedades) turns them off for that inmobiliaria
-      await applyMarketingOptOut({ from: waId, text: inboundText(messageData) })
-        .catch((error) => console.error('[WHATSAPP WEBHOOK] opt-out not applied:', error.message));
-      console.log(`[WHATSAPP WEBHOOK] ${messageData.type} message to an Operix number stored in its inbox`);
-      return;
-    }
-    if (!company) {
-      console.warn('[WHATSAPP WEBHOOK] message for an unknown phone number ID');
-      return;
-    }
-    const tenantId = company.tenantId;
+  // The phone when Meta shares it ("573001234567") and the BSUID ("CO.1349…") of a user with a username
+  const { phone, userId, profileName } = inboundSender(value, messageData);
+  if (!phone && !userId) {
+    // No content: the payload is personal data
+    console.warn(`[WHATSAPP WEBHOOK] ${messageData.type || 'unknown'} message without sender (no phone, no BSUID) to phone_number_id ${phoneId || 'missing'}`);
+    return;
+  }
 
-    const text = inboundText(messageData);
-
-    // Match the client by the last 10 digits, whatever separators the stored number has
-    const phonePattern = phoneDigitsPattern(waId);
-    const client = await Client.findOne({
-      tenantId,
-      companyId: company._id,
-      phone: { $regex: phonePattern },
+  // Find company by phone ID
+  const company = await Company.findOne({ 'integrations.whatsappPhoneId': phoneId });
+  // Operix's own numbers have no project: their chats go to the superadmin inbox
+  if (!company && await isPlatformPhoneNumberId(phoneId)) {
+    await recordPlatformInbound({
+      phoneNumberId: phoneId, from: phone, userId, profileName,
+      waMessageId: messageData.id, type: MESSAGE_TYPES[messageData.type] || messageData.type, text: inboundText(messageData),
     });
-    // A number that is not a buyer only has a chat if the team wrote to it first: its replies go there
-    let conv = client
-      ? await Conversation.findOne({ clientId: client._id })
-      : await Conversation.findOne({ tenantId: String(tenantId), companyId: company._id, waId: whatsappService.formatPhoneNumber(waId) });
-    if (!conv) {
-      // A number that is not a buyer gets its own chat too, so the team sees who wrote
-      const formatted = whatsappService.formatPhoneNumber(waId);
-      try {
-        conv = await Conversation.create({
-          tenantId: String(tenantId),
-          companyId: company._id,
-          ...(client ? { clientId: client._id } : {}),
-          waId: formatted,
-          lastMessage: text,
-          unreadCount: 1,
-        });
-      } catch (error) {
-        // One chat per number in the inmobiliaria: it may already exist (another project, or a race)
-        if (error?.code !== 11000) throw error;
-        conv = await Conversation.findOne({ tenantId: String(tenantId), waId: formatted });
-        if (!conv) throw error;
-        conv.lastMessage = text;
-        conv.unreadCount += 1;
-        await conv.save();
-      }
-    } else {
+    // «NO» to Operix's news (plataforma_novedades) turns them off for that inmobiliaria (found by its phone)
+    if (phone) {
+      await applyMarketingOptOut({ from: phone, text: inboundText(messageData) })
+        .catch((error) => console.error('[WHATSAPP WEBHOOK] opt-out not applied:', error.message));
+    }
+    console.log(`[WHATSAPP WEBHOOK] ${messageData.type} message to an Operix number stored in its inbox${phone ? '' : ' (sender by BSUID)'}`);
+    return;
+  }
+  if (!company) {
+    console.warn('[WHATSAPP WEBHOOK] message for an unknown phone number ID');
+    return;
+  }
+  const tenantId = company.tenantId;
+  const scope = { tenantId: String(tenantId), companyId: company._id };
+
+  const text = inboundText(messageData);
+
+  // Match the client by the last 10 digits, whatever separators the stored number has
+  let client = phone
+    ? await Client.findOne({ tenantId, companyId: company._id, phone: { $regex: phoneDigitsPattern(phone) } })
+    : null;
+  // A number that is not a buyer only has a chat if the team wrote to it first: its replies go there
+  let conv = client
+    ? await Conversation.findOne({ clientId: client._id })
+    : phone ? await Conversation.findOne({ ...scope, waId: phone }) : null;
+  // Without the phone, the chat where that BSUID wrote before (with its buyer, if it had one)
+  if (!conv && userId) {
+    conv = await Conversation.findOne({ ...scope, userId });
+    if (conv?.clientId && !client) client = await Client.findOne({ _id: conv.clientId, tenantId });
+  }
+  if (!conv) {
+    // A number that is not a buyer gets its own chat too, so the team sees who wrote
+    const key = phone || userId;
+    try {
+      conv = await Conversation.create({
+        ...scope,
+        ...(client ? { clientId: client._id } : {}),
+        waId: key,
+        ...(userId ? { userId } : {}),
+        lastMessage: text,
+        unreadCount: 1,
+      });
+    } catch (error) {
+      // One chat per number in the inmobiliaria: it may already exist (another project, or a race)
+      if (error?.code !== 11000) throw error;
+      conv = await Conversation.findOne({ tenantId: String(tenantId), waId: key });
+      if (!conv) throw error;
       conv.lastMessage = text;
       conv.unreadCount += 1;
-      conv.updatedAt = new Date();
+      if (userId && !conv.userId) conv.userId = userId;
       await conv.save();
     }
+  } else {
+    conv.lastMessage = text;
+    conv.unreadCount += 1;
+    conv.updatedAt = new Date();
+    // Kept so a later message with the BSUID alone finds this chat
+    if (userId && conv.userId !== userId) conv.userId = userId;
+    await conv.save();
+  }
 
-    await Message.create({
-      conversationId: conv._id,
-      tenantId: String(tenantId),
-      waId: messageData.id,
-      direction: 'inbound',
-      type: MESSAGE_TYPES[messageData.type] || 'text',
-      body: text,
-      status: 'received',
-    });
-    console.log(`[WHATSAPP WEBHOOK] inbound ${messageData.type} message stored`);
-    if (client) await recordCampaignReply({ tenantId, companyId: company._id, phonePattern }, text);
+  await Message.create({
+    conversationId: conv._id,
+    tenantId: String(tenantId),
+    waId: messageData.id,
+    direction: 'inbound',
+    type: MESSAGE_TYPES[messageData.type] || 'text',
+    body: text,
+    status: 'received',
+  });
+  console.log(`[WHATSAPP WEBHOOK] inbound ${messageData.type} message stored${phone ? '' : ' (sender by BSUID)'}`);
+  const clientPhone = phone || client?.phone || client?.whatsapp;
+  if (client && clientPhone) {
+    await recordCampaignReply({ tenantId, companyId: company._id, phonePattern: phoneDigitsPattern(clientPhone) }, text);
   }
 };
 
@@ -333,7 +354,7 @@ export const sendMessage = async (req, res, next) => {
     if (!phone) return next(new AppError('Se requiere un número de teléfono o ID de cliente', 400));
 
     // If no client provided but we have phone, try to find one (by its last 10 digits, as stored)
-    if (!client && String(phone).replace(/\D/g, '').length >= 10) {
+    if (!client && !isBsuid(phone) && String(phone).replace(/\D/g, '').length >= 10) {
       client = await Client.findOne({ tenantId, companyId, phone: { $regex: phoneDigitsPattern(phone) } });
     }
 
