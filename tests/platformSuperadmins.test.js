@@ -204,6 +204,30 @@ describe('Platform superadmins: invite, resend and status', () => {
     expect((await auth(request(app).post('/api/platform/superadmins/not-an-id/resend'))).statusCode).toBe(404);
   });
 
+  it('an inmobiliaria\'s admin can never take over a superadmin account', async () => {
+    // Adding the superadmin's email to the team is refused
+    const added = await auth(request(app).post('/api/admin-users/create'), adminToken).send({
+      fullName: 'Root', email: `root@${domain}`, password: 'Password123!', role: 'agent', companyIds: [],
+    });
+    expect(added.statusCode).toBe(403);
+    expect(await User.exists({ accountId: root._id, tenantId: agency._id })).toBeNull();
+
+    // Even when the account already belongs to the inmobiliaria (added before this guard), its admin
+    // cannot set its password, its WhatsApp or send it a password link
+    const member = await User.create({ accountId: root._id, tenantId: agency._id, role: 'agent' });
+    const password = await auth(request(app).put(`/api/admin-users/change-password/${member._id}`), adminToken).send({ password: 'Tomada12345' });
+    expect(password.statusCode).toBe(403);
+    const phone = await auth(request(app).put(`/api/admin-users/update/${member._id}`), adminToken).send({ phone: '3009998877' });
+    expect(phone.statusCode).toBe(403);
+    const link = await auth(request(app).post(`/api/admin-users/${member._id}/resend-access`), adminToken).send({});
+    expect(link.statusCode).toBe(403);
+    const account = await UserAccount.findById(root._id).select('+passwordHash +passwordSetup');
+    expect(await account.comparePassword('Password123!')).toBe(true);
+    expect(account.phone || '').toBe('');
+    expect(account.passwordSetup).toBeUndefined();
+    await User.deleteOne({ _id: member._id });
+  });
+
   it('reads the state of an invitation', () => {
     const now = new Date('2026-12-12T12:00:00Z');
     expect(invitationState({ lastLogin: now }, now)).toBe('accepted');
