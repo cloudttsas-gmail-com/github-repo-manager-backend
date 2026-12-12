@@ -8,6 +8,9 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { visibleEmail, MIN_PORTAL_PASSWORD } from '../utils/portalAccount.js';
 import { findPasswordSetupAccount, consumePasswordSetupToken } from '../utils/passwordSetup.js';
+import { consumeEmailChange, emailNotice, escapeHtml } from '../utils/emailChange.js';
+import { sendEmail } from '../utils/notifications.js';
+import AuditLog from '../models/AuditLog.js';
 import { whatsappNumber } from '../services/tenantMessages.service.js';
 import {
   generateAccessToken,
@@ -722,6 +725,50 @@ export const completePasswordSetup = async (req, res, next) => {
     account.passwordCreatedAt = new Date();
     await account.save();
     res.json({ success: true, message: 'Contraseña creada. Ya puedes entrar a Operix.', data: { email: visibleEmail(account.email) } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /confirm-email { token } (public): the one-time link sent to the new address when someone asked
+ * to change their sign-in email from Mi perfil. Applies the change and tells the previous address.
+ */
+export const confirmEmailChange = async (req, res, next) => {
+  try {
+    const before = await consumeEmailChange(req.body?.token);
+    const pending = before?.emailChange;
+    if (!before || !pending?.email) return next(new AppError('Este enlace ya se usó o venció. Pide el cambio otra vez desde tu perfil.', 400));
+    if (await UserAccount.exists({ email: pending.email, _id: { $ne: before._id } })) {
+      return next(new AppError('Ese correo ya tiene una cuenta en Operix. Pide el cambio con otro correo.', 409));
+    }
+    try {
+      await UserAccount.updateOne({ _id: before._id }, { $set: { email: pending.email } });
+    } catch (error) {
+      if (error?.code === 11000) return next(new AppError('Ese correo ya tiene una cuenta en Operix. Pide el cambio con otro correo.', 409));
+      throw error;
+    }
+
+    await AuditLog.create({
+      userId: before._id,
+      userFullName: before.fullName,
+      userEmail: pending.email,
+      role: pending.role || before.role || 'unknown',
+      action: 'CONFIRM_EMAIL_CHANGE',
+      module: 'USERS',
+      tenantId: pending.tenantId,
+      targetId: String(before._id),
+      details: { from: before.email, to: pending.email },
+      ip: req.ip,
+      userAgent: req.get('User-Agent'),
+    }).catch((error) => console.error('Audit Log Error:', error));
+    await sendEmail(before.email, 'Cambió tu correo de Operix', emailNotice(
+      before.fullName,
+      `Desde ahora entras a Operix con <b>${escapeHtml(pending.email)}</b> y la misma contraseña.`,
+      'Si no fuiste tú, responde este correo de inmediato.',
+    )).catch(() => null);
+
+    res.json({ success: true, message: 'Listo: desde ahora entras a Operix con tu correo nuevo.', data: { email: pending.email } });
   } catch (error) {
     next(error);
   }
