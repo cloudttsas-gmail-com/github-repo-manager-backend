@@ -25,6 +25,9 @@ import { storeWhatsappMedia } from '../services/whatsappMedia.service.js';
 import { changedUserId, inboundSender, isBsuid } from '../utils/whatsappIds.js';
 import { applyMarketingOptOut } from '../services/tenantMessages.service.js';
 import crypto from 'crypto';
+import { listNoticeSwitches, setNoticeEnabled } from '../services/noticeSwitches.service.js';
+import { heldCounts, listHeldNotices, sendHeldNotices } from '../services/noticeManual.service.js';
+import { logAudit } from '../utils/auditLogger.js';
 
 /**
  * The active project (`?companyId=`, checked by companyMiddleware) owns the WhatsApp number:
@@ -850,6 +853,65 @@ export const deleteTemplate = async (req, res, next) => {
  * Creates in the project's account the default templates it does not have yet
  * (for numbers connected before they existed, or after deleting one).
  */
+/** GET /notices: which WhatsApp notices the active project sends on its own. */
+export const getNoticeSwitches = async (req, res, next) => {
+  try {
+    const company = await activeCompany(req);
+    const held = await heldCounts(company);
+    res.json({ success: true, data: { projectName: company.name, switches: listNoticeSwitches(company).map((s) => ({ ...s, held: held[s.notice] || 0 })) } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** PUT /notices/:notice { enabled }: turns a notice of the active project on or off. Audited. */
+export const updateNoticeSwitch = async (req, res, next) => {
+  try {
+    if (typeof req.body?.enabled !== 'boolean') return next(new AppError('Indica si el aviso queda encendido o apagado.', 400));
+    const company = await activeCompany(req);
+    const result = await setNoticeEnabled(company, req.params.notice, req.body.enabled)
+      .catch((error) => { throw error.statusCode ? new AppError(error.message, error.statusCode) : error; });
+    await logAudit(req, {
+      action: req.body.enabled ? 'WHATSAPP_NOTICE_ON' : 'WHATSAPP_NOTICE_OFF',
+      module: 'WHATSAPP',
+      targetId: String(company._id),
+      details: { notice: result.notice, template: result.template, label: result.label, project: company.name },
+    });
+    res.json({ success: true, message: req.body.enabled ? 'Aviso encendido en este proyecto' : 'Aviso apagado en este proyecto', data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** GET /notices/:notice/held: what the project would have sent of a notice it turned off, message by message. */
+export const getHeldNotices = async (req, res, next) => {
+  try {
+    const company = await activeCompany(req);
+    res.json({ success: true, data: await listHeldNotices(company, req.params.notice) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** POST /notices/:notice/held/send { ids }: sends by hand the held notices picked. Audited. */
+export const sendHeldNoticesNow = async (req, res, next) => {
+  try {
+    const company = await activeCompany(req);
+    const actor = { accountId: req.user.accountId, name: req.user.fullName || req.user.name || req.user.email };
+    const results = await sendHeldNotices(company, req.params.notice, req.body?.ids, actor);
+    const count = (result) => results.filter((r) => r.result === result).length;
+    await logAudit(req, {
+      action: 'WHATSAPP_NOTICE_MANUAL_SEND',
+      module: 'WHATSAPP',
+      targetId: String(company._id),
+      details: { notice: req.params.notice, project: company.name, asked: results.length, sent: count('sent'), failed: count('failed'), skipped: count('skipped') },
+    });
+    res.json({ success: true, message: `${count('sent')} de ${results.length} enviados`, data: { results } });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const createDefaultTemplates = async (req, res, next) => {
   try {
     const company = await activeCompany(req);

@@ -120,6 +120,8 @@ const companySchema = new mongoose.Schema({
     assignedAt: Date,
     assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'UserAccount' },
   },
+  // WhatsApp notices (operix_*) this project turned off: they are not sent from its number (noticeSwitches.service.js)
+  disabledNotices: { type: [String], default: undefined },
   // Quota reminders Operix sends on its own by WhatsApp (operix_cuota_por_vencer / operix_cuota_vencida); off until the project turns them on
   reminders: {
     enabled: { type: Boolean, default: false },
