@@ -180,6 +180,17 @@ export const PLATFORM_TEMPLATES = {
     ],
     button: { text: 'Crear mi contraseña', key: 'link', sample: 'admin/create-password/ejemplo' },
   }),
+  // Invitation of a new Operix superadmin (Administración › Plataforma › Superadministradores). No
+  // email in the body (the email channel carries it); the button opens the one-time password link.
+  plataforma_invitacion_superadmin: platformTemplate({
+    trigger: { to: 'Nuevo superadministrador de Operix (su propio WhatsApp)', when: 'Cuando un superadministrador lo invita desde Superadministradores y con «Reenviar invitación». El botón lleva a crear la contraseña.' },
+    body: 'Hola {{1}}, {{2}} te dio acceso como superadministrador de Operix. Toca el botón para crear tu contraseña y entrar al panel. El enlace sirve una sola vez y vence en 7 días.',
+    fields: [
+      { key: 'name', label: 'Nombre de la persona', sample: 'Laura', fallback: 'equipo' },
+      { key: 'inviter', label: 'Quién invita', sample: 'Sebastián', fallback: 'El equipo de Operix' },
+    ],
+    button: { text: 'Crear mi contraseña', key: 'link', sample: 'admin/create-password/ejemplo' },
+  }),
   plataforma_suscripcion_por_vencer: platformTemplate({
     trigger: { to: 'Administrador de la inmobiliaria', when: 'Una vez, los días configurados antes del fin de la suscripción (7 por defecto).' },
     body: 'Hola {{1}}, el plan de {{2}} en Operix vence el {{3}}. Responde este mensaje para renovarlo y seguir enviando avisos a tus compradores.',

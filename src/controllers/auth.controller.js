@@ -719,6 +719,7 @@ export const completePasswordSetup = async (req, res, next) => {
     const account = await consumePasswordSetupToken(req.body.token);
     if (!account) return next(new AppError('Este enlace ya se usó o venció. Pídele a Operix uno nuevo o entra con tu contraseña.', 400));
     account.passwordHash = req.body.password;
+    account.passwordCreatedAt = new Date();
     await account.save();
     res.json({ success: true, message: 'Contraseña creada. Ya puedes entrar a Operix.', data: { email: visibleEmail(account.email) } });
   } catch (error) {
