@@ -195,6 +195,19 @@ describe('Operix messages to the inmobiliarias', () => {
     expect(JSON.stringify(res.body)).not.toMatch(/tokenHash|passwordSetup/);
   });
 
+  it('names the first project as asked, or after the inmobiliaria when no name comes', async () => {
+    const named = await createTenant({ projectName: '  Marbella Campestre Club  ' });
+    expect(named.statusCode).toBe(201);
+    const project = await Company.findOne({ tenantId: named.body.data.tenant._id });
+    expect(project.name).toBe('Marbella Campestre Club');
+    expect(project.slug).toMatch(/^marbella-campestre-club-\d{6}$/);
+
+    const unnamed = await createTenant({ projectName: '   ' });
+    expect(unnamed.statusCode).toBe(201);
+    const fallback = await Company.findOne({ tenantId: unnamed.body.data.tenant._id });
+    expect(fallback.name).toBe(unnamed.body.data.tenant.name);
+  });
+
   it('takes a foreign WhatsApp with its country code and sends the welcome there', async () => {
     expect((await createTenant({ adminPhone: '555 123 4567' })).statusCode).toBe(400);
     calls = [];
