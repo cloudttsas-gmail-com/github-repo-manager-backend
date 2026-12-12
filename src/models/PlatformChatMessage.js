@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { whatsappMessageParts } from './whatsappMessageParts.js';
 
 /**
  * A message of a PlatformConversation: what came in, and every template or text that went out with an
@@ -18,6 +19,7 @@ const platformChatMessageSchema = new mongoose.Schema({
   error: String,
   context: String,
   sentBy: { accountId: mongoose.Schema.Types.ObjectId, name: String },
+  ...whatsappMessageParts,
 }, { timestamps: true });
 
 const PlatformChatMessage = mongoose.model('PlatformChatMessage', platformChatMessageSchema);

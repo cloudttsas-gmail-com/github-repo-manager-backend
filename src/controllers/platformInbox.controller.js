@@ -10,9 +10,10 @@ import AppError from '../utils/AppError.js';
 import { escapeRegex } from '../utils/regex.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { whatsappService } from '../services/whatsapp.service.js';
-import { accountOfNumber, envWhatsAppAccount, getServerWhatsAppAccount } from '../services/platformWhatsapp.service.js';
+import { accountForPlatformPhone, accountOfNumber, envWhatsAppAccount, getServerWhatsAppAccount } from '../services/platformWhatsapp.service.js';
 import { windowOpen } from '../services/platformInbox.service.js';
 import { isBsuid } from '../utils/whatsappIds.js';
+import { renderTemplateMessage, withQuotedReplies } from '../utils/whatsappMessage.js';
 
 /**
  * Administración › Plataforma › Conversaciones de Operix (superadmin only): the chats of Operix's own
@@ -26,13 +27,7 @@ const phonePattern = (value) => new RegExp(last10(value).split('').join('\\D*') 
 const validId = (id) => mongoose.isValidObjectId(id);
 const sentByOf = (req) => ({ accountId: req.user.accountId, name: req.user.fullName || req.user.email || '' });
 
-/** The decrypted account of the Operix number with that phone_number_id (panel or variables). */
-const accountForPhone = async (phoneNumberId) => {
-  const number = await PlatformWhatsappNumber.findOne({ phoneNumberId: String(phoneNumberId) });
-  if (number) return accountOfNumber(number);
-  const env = envWhatsAppAccount();
-  return env && String(env.phoneNumberId) === String(phoneNumberId) ? env : null;
-};
+const accountForPhone = accountForPlatformPhone;
 
 /**
  * Who a number is, as far as Operix knows: an inmobiliaria (its phone), a team member (their account
@@ -83,21 +78,7 @@ export const listConversations = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-/** Text of a template send: its body with the parameters, plus what else it carries. */
-const renderTemplate = (message, templates) => {
-  const template = templates.find((t) => t.name === message.templateName && t.language === (message.templateLanguage || LANGUAGE))
-    || templates.find((t) => t.name === message.templateName);
-  if (!template) return { text: null };
-  const part = (type) => (template.components || []).find((c) => c.type === type);
-  const params = message.templateParams || [];
-  const text = String(part('BODY')?.text || '').replace(/\{\{(\d+)\}\}/g, (match, n) => params[Number(n) - 1] ?? match);
-  return {
-    text,
-    header: part('HEADER') ? { format: part('HEADER').format, text: part('HEADER').text } : null,
-    footer: part('FOOTER')?.text || null,
-    buttons: (part('BUTTONS')?.buttons || []).map((b) => b.text),
-  };
-};
+const renderTemplate = (message, templates) => renderTemplateMessage(message, templates, LANGUAGE);
 
 /** GET /conversations/:id: the chat with its messages (oldest first); marks it read. */
 export const getConversation = async (req, res, next) => {
@@ -105,7 +86,12 @@ export const getConversation = async (req, res, next) => {
     if (!validId(req.params.id)) return next(new AppError('Conversación no encontrada', 404));
     const conversation = await PlatformConversation.findByIdAndUpdate(req.params.id, { $set: { unreadCount: 0 } }, { new: true }).lean();
     if (!conversation) return next(new AppError('Conversación no encontrada', 404));
-    const messages = (await PlatformChatMessage.find({ conversationId: conversation._id }).sort({ createdAt: -1 }).limit(300).lean()).reverse();
+    const latest = (await PlatformChatMessage.find({ conversationId: conversation._id }).sort({ createdAt: -1 }).limit(300).lean()).reverse();
+    const replyIds = [...new Set(latest.map((m) => m.replyTo).filter(Boolean))];
+    const quoted = replyIds.length
+      ? await PlatformChatMessage.find({ conversationId: conversation._id, waMessageId: { $in: replyIds } }).select('waMessageId body type direction media.caption').lean()
+      : [];
+    const messages = withQuotedReplies(latest, quoted, 'waMessageId');
     let templates = [];
     let approved = [];
     let templatesError = null;

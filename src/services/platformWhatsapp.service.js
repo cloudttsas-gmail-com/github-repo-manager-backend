@@ -93,6 +93,15 @@ export const getServerWhatsAppAccount = async () => {
   return snapshot.account;
 };
 
+/** The decrypted account of the Operix number with that phone_number_id (panel or variables), or null. */
+export const accountForPlatformPhone = async (phoneNumberId) => {
+  if (!phoneNumberId) return null;
+  const number = await PlatformWhatsappNumber.findOne({ phoneNumberId: String(phoneNumberId) });
+  if (number) return accountOfNumber(number);
+  const env = envWhatsAppAccount();
+  return env && String(env.phoneNumberId) === String(phoneNumberId) ? env : null;
+};
+
 /** True for a phone_number_id of an Operix number (panel or variables): its webhook events have no project. */
 export const isPlatformPhoneNumberId = async (phoneNumberId) => {
   if (!phoneNumberId) return false;
