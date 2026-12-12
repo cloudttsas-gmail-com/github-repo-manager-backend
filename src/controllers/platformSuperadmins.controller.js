@@ -4,10 +4,10 @@ import User from '../models/User.js';
 import UserAccount from '../models/UserAccount.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
-import { maskPhone } from '../services/platformWhatsapp.service.js';
+import { getServerWhatsAppAccount, maskPhone, reviewTemplates } from '../services/platformWhatsapp.service.js';
 import { emailAddress } from '../services/platformEmail.service.js';
 import { whatsappNumber } from '../services/tenantMessages.service.js';
-import { invitationState, sendSuperadminInvitation } from '../services/superadminInvite.service.js';
+import { SUPERADMIN_INVITE_TEMPLATE, invitationState, sendSuperadminInvitation } from '../services/superadminInvite.service.js';
 
 /**
  * Administración › Plataforma › Superadministradores (superadmin only, see platformSuperadmins.routes.js):
@@ -39,7 +39,10 @@ const row = (account, memberships = []) => ({
   createdAt: account.createdAt,
 });
 
-/** GET /: every account with an active superadmin membership, newest first. */
+/**
+ * GET /: every account with an active superadmin membership, newest first; the state of the
+ * invitation template in the WABA of Operix's sender number, and whether the sends are on.
+ */
 export const listSuperadmins = async (req, res, next) => {
   try {
     const memberships = await User.find({ role: 'superadmin', status: 'active' }).populate('tenantId', 'name').lean();
@@ -49,7 +52,17 @@ export const listSuperadmins = async (req, res, next) => {
       byAccount.set(key, [...(byAccount.get(key) || []), m]);
     });
     const accounts = await UserAccount.find({ _id: { $in: [...byAccount.keys()] } }).select('+passwordSetup').sort({ createdAt: -1 }).lean();
-    res.json({ success: true, data: accounts.map((a) => row(a, byAccount.get(String(a._id)))) });
+    const account = await getServerWhatsAppAccount();
+    const review = account ? await reviewTemplates(account, [SUPERADMIN_INVITE_TEMPLATE]) : null;
+    res.json({
+      success: true,
+      data: {
+        superadmins: accounts.map((a) => row(a, byAccount.get(String(a._id)))),
+        template: { name: SUPERADMIN_INVITE_TEMPLATE, ...(review?.error ? { error: review.error } : review?.templates?.[0] || { state: 'unknown' }) },
+        sender: Boolean(account),
+        notificationsEnabled: process.env.ENABLE_NOTIFICATIONS === 'true',
+      },
+    });
   } catch (error) { next(error); }
 };
 
