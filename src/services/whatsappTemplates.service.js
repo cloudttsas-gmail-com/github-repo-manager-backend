@@ -8,6 +8,7 @@ import Lot from '../models/Lot.js';
 import Quota from '../models/Quota.js';
 import Contract from '../models/Contract.js';
 import { resolvePaymentPlanPolicy, toCalendarDate, dayInMonth, compareCalendar } from './paymentPlanRules.js';
+import { isNoticeEnabled } from './noticeSwitches.service.js';
 
 /**
  * WhatsApp notices of each company to its buyers.
@@ -506,6 +507,10 @@ export const sendCompanyNotice = async ({ company, to, notice, values }) => {
   if (process.env.ENABLE_NOTIFICATIONS !== 'true') {
     console.log(`[WHATSAPP DISABLED] Would have sent the ${notice} notice of ${company?.name || 'a company'}`);
     return { success: true, provider: 'disabled' };
+  }
+  if (!isNoticeEnabled(company, notice)) {
+    console.log(`[WHATSAPP NOTICE] ${notice} is turned off in ${company?.name || 'the project'}: not sent`);
+    return { success: false, provider: 'off', skipped: true, error: 'Este proyecto tiene apagado este aviso de WhatsApp' };
   }
   const account = companyWhatsAppAccount(company);
   if (!account) {

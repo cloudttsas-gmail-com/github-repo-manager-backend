@@ -13,6 +13,7 @@ import { buildAudience, mobilePhone } from './campaignAudience.service.js';
 import { bogotaDay, quotaPendingAmount } from './statementSummary.service.js';
 import { daysLate, nonBusinessReason, payByDay } from '../utils/businessDays.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
+import { isNoticeEnabled } from './noticeSwitches.service.js';
 
 /**
  * WhatsApp notices Operix sends to buyers on its own: the payment plan (and its updates), the quota
@@ -165,7 +166,7 @@ export const planQuotaReminders = async (company, now = new Date()) => {
     } else if (due > today && payBy >= today && payBy <= lastDay) {
       reminder = { notice: 'cuota_por_vencer', key: `cuota_por_vencer:${quota._id}:${due}`, order: daysBetween(today, payBy) };
     }
-    if (!reminder) continue;
+    if (!reminder || !isNoticeEnabled(company, reminder.notice)) continue;
     const current = candidates.get(String(contract._id));
     if (!current || reminder.order < current.order) candidates.set(String(contract._id), { ...reminder, quota, contract });
   }
@@ -218,6 +219,8 @@ const skip = (notice, skipReason) => finishAs(notice, { status: 'skipped', skipR
 
 /** Checks a claimed notice against current data and sends it, or says why it was left out. */
 const deliver = async (notice, company, policy, now) => {
+  // The project turned it off while it waited: it is dropped, not kept for later
+  if (!isNoticeEnabled(company, notice.notice)) return skip(notice, 'notice_off');
   const client = await Client.findOne({ _id: notice.clientId, tenantId: notice.tenantId, companyId: notice.companyId })
     .select('name phone contactConsent').lean();
   if (!client) return skip(notice, 'no_client');

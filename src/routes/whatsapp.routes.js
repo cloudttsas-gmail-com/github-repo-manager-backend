@@ -14,7 +14,9 @@ import {
   sendMessage,
   connect,
   disconnect,
-  getConfig
+  getConfig,
+  getNoticeSwitches,
+  updateNoticeSwitch,
 } from '../controllers/whatsapp.controller.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
@@ -48,6 +50,9 @@ const canFollowUp = checkPermission(PERMISSIONS.CARTERA_FOLLOWUP);
 router.get('/config', canConfigure, getConfig);
 router.post('/connect', canConfigure, companyMiddleware, connect);
 router.post('/templates/defaults', canConfigure, companyMiddleware, createDefaultTemplates);
+// Which notices the project sends on its own: anyone who follows up sees them, configuration changes them
+router.get('/notices', canFollowUp, companyMiddleware, getNoticeSwitches);
+router.put('/notices/:notice', canConfigure, companyMiddleware, updateNoticeSwitch);
 router.post('/disconnect', canConfigure, companyMiddleware, disconnect);
 router.get('/conversations', canFollowUp, companyMiddleware, getConversations);
 router.get('/templates', canFollowUp, companyMiddleware, getTemplates);

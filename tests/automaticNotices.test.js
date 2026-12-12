@@ -23,7 +23,7 @@ import { isBusinessDay } from '../src/utils/businessDays.js';
 import {
   planQuotaReminders, processScheduledNotices, queuePaymentPlanNotice, queueRejectedPaymentNotice, resolveReminders, validateReminders,
 } from '../src/services/automaticNotices.service.js';
-import { DEFAULT_TEMPLATES, quotaNumberText } from '../src/services/whatsappTemplates.service.js';
+import { DEFAULT_TEMPLATES, quotaNumberText, sendCompanyNotice } from '../src/services/whatsappTemplates.service.js';
 import { projectAccountants } from '../src/services/commission.service.js';
 import { mediaMessageText } from '../src/controllers/whatsapp.controller.js';
 
@@ -188,6 +188,40 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
     expect(sent).toHaveLength(0);
     const skipped = await ScheduledNotice.findOne({ key: `test:${another._id}` }).lean();
     expect(skipped).toMatchObject({ status: 'skipped', skipReason: 'weekly_limit' });
+  });
+
+  it('sends nothing of a notice the project turned off, and drops what was waiting', async () => {
+    const another = await quota('late', -8, { number: 6 });
+    await ScheduledNotice.create({
+      tenantId: org.tenantId, companyId: org.companyId, clientId: buyers.soon.client._id, contractId: buyers.soon.contract._id, quotaId: another._id,
+      notice: 'cuota_vencida', key: `off:${another._id}`, collection: true, scheduledAt: NOW,
+    });
+    const url = `/api/whatsapp/notices/cuota_vencida?companyId=${org.companyId}`;
+    const off = await request(app).put(url).set('Authorization', `Bearer ${org.token}`).send({ enabled: false });
+    expect(off.statusCode).toBe(200);
+    expect(off.body.data).toMatchObject({ notice: 'cuota_vencida', enabled: false });
+    expect(off.body.data.label).toMatch(/Recordatorios de cobro de cuotas vencidas que este proyecto/);
+    try {
+      sent.length = 0;
+      await processScheduledNotices(() => NOW);
+      expect(sent.filter((s) => s.name === 'operix_cuota_vencida')).toHaveLength(0);
+      expect(await ScheduledNotice.findOne({ key: `off:${another._id}` }).lean()).toMatchObject({ status: 'skipped', skipReason: 'notice_off' });
+      const direct = await sendCompanyNotice({ company: await company(), to: '3002220001', notice: 'cuota_vencida', values: {} });
+      expect(direct).toMatchObject({ success: false, provider: 'off', skipped: true });
+
+      const list = await request(app).get(`/api/whatsapp/notices?companyId=${org.companyId}`).set('Authorization', `Bearer ${org.token}`);
+      expect(list.statusCode).toBe(200);
+      expect(list.body.data.switches.find((n) => n.notice === 'cuota_vencida').enabled).toBe(false);
+      expect(list.body.data.switches.find((n) => n.notice === 'cuota_por_vencer').enabled).toBe(true);
+      expect(list.body.data.switches.find((n) => n.notice === 'codigo').locked).toMatch(/No se puede apagar/);
+      const locked = await request(app).put(`/api/whatsapp/notices/codigo?companyId=${org.companyId}`).set('Authorization', `Bearer ${org.token}`).send({ enabled: false });
+      expect(locked.statusCode).toBe(400);
+      expect((await request(app).put(`/api/whatsapp/notices/nada?companyId=${org.companyId}`).set('Authorization', `Bearer ${org.token}`).send({ enabled: false })).statusCode).toBe(404);
+      expect(await AuditLog.findOne({ action: 'WHATSAPP_NOTICE_OFF', tenantId: org.tenantId }).lean()).toBeTruthy();
+    } finally {
+      await request(app).put(url).set('Authorization', `Bearer ${org.token}`).send({ enabled: true });
+    }
+    expect((await company()).disabledNotices).not.toContain('cuota_vencida');
   });
 
   it('tells the buyer why a reported payment was rejected, through the API', async () => {

@@ -96,11 +96,12 @@ const deliverStatement = async ({ loaded, channel, source, req }) => {
   else if (result?.provider === 'disabled') status = 'disabled';
 
   const delivery = await recordDelivery({ loaded, channel, source, status, destination, error: result?.error, req });
-  return { status, delivery };
+  return { status, delivery, turnedOff: result?.provider === 'off' };
 };
 
-const deliveryMessage = (channel, status) => {
+const deliveryMessage = (channel, status, turnedOff = false) => {
   const where = channel === 'whatsapp' ? 'WhatsApp' : 'correo';
+  if (turnedOff) return 'Este proyecto tiene apagado el envío de estados de cuenta por WhatsApp (Plantillas WA). Envíalo por correo o comparte el enlace.';
   if (status === 'disabled') return `Los avisos están apagados en este ambiente: el estado de cuenta no salió por ${where}, pero quedó registrado.`;
   if (status === 'failed') return `No pudimos enviar el estado de cuenta por ${where}. Intenta de nuevo.`;
   return `Estado de cuenta enviado por ${where}.`;
@@ -155,7 +156,7 @@ export const sendClientStatement = async (req, res, next) => {
     if (!loaded) return next(new AppError('Contrato no encontrado', 404));
 
     const channel = req.body?.channel;
-    const { status, delivery } = await deliverStatement({ loaded, channel, source: 'panel', req });
+    const { status, delivery, turnedOff } = await deliverStatement({ loaded, channel, source: 'panel', req });
 
     await logAudit(req, {
       action: 'SEND_STATEMENT',
@@ -166,7 +167,7 @@ export const sendClientStatement = async (req, res, next) => {
 
     res.status(status === 'failed' ? 502 : 200).json({
       success: status !== 'failed',
-      message: deliveryMessage(channel, status),
+      message: deliveryMessage(channel, status, turnedOff),
       data: { status, delivery },
     });
   } catch (error) {
