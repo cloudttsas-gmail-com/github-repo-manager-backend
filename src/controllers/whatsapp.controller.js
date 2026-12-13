@@ -923,6 +923,22 @@ export const createDefaultTemplates = async (req, res, next) => {
   }
 };
 
+// Default templates being created after a connection; tests wait for them with settleTemplateJobs
+const templateJobs = new Set();
+
+const startDefaultTemplates = (company) => {
+  const job = ensureDefaultTemplates(company)
+    .then((results) => {
+      const failed = results.filter((r) => r.result === 'error').length;
+      console.log(`[WHATSAPP CONNECT] Default templates for project ${company._id}: ${results.length - failed} ok, ${failed} failed`);
+    })
+    .catch((error) => console.error(`[WHATSAPP CONNECT] Default templates not created for project ${company._id}:`, error.message))
+    .finally(() => templateJobs.delete(job));
+  templateJobs.add(job);
+};
+
+export const settleTemplateJobs = () => Promise.allSettled([...templateJobs]);
+
 export const connect = async (req, res, next) => {
   try {
     const { code, wabaId: passedWabaId, phoneNumberId: passedPhoneNumberId } = req.body;
@@ -952,16 +968,11 @@ export const connect = async (req, res, next) => {
     };
     await company.save();
 
-    // The notices need their templates in the new account; Meta reviews them (up to 24 hours)
-    let templates = [];
-    try {
-      templates = await ensureDefaultTemplates(company);
-    } catch (templateError) {
-      console.error('[WHATSAPP CONNECT] Default templates not created:', templateError.message);
-      templates = [{ result: 'error', error: templateError.message }];
-    }
+    // The number is saved: answer now. The default templates take one Meta call each (more than the
+    // app's 30-second wait), so they are created in the background; Meta reviews them (up to 24 hours)
+    startDefaultTemplates(company);
 
-    res.status(200).json({ success: true, data: { wabaId, phoneNumberId, displayPhoneNumber, verifiedName, mode, templates } });
+    res.status(200).json({ success: true, data: { wabaId, phoneNumberId, displayPhoneNumber, verifiedName, mode, templates: 'creating' } });
   } catch (error) {
     next(error);
   }

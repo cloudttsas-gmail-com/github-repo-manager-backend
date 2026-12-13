@@ -6,6 +6,7 @@ import User from '../src/models/User.js';
 import Tenant from '../src/models/Tenant.js';
 import Company from '../src/models/Company.js';
 import { whatsappService } from '../src/services/whatsapp.service.js';
+import { settleTemplateJobs } from '../src/controllers/whatsapp.controller.js';
 import { generateAccessToken } from '../src/utils/jwt.js';
 import Client from '../src/models/Client.js';
 import Conversation from '../src/models/Conversation.js';
@@ -320,6 +321,38 @@ describe('WhatsApp uses the active project, never another one or another tenant'
     expect(company.integrations.whatsappPin).toBe(JSON.parse(register.body).pin);
     const listed = await as(request(app).get(`/api/companies/${second._id}`));
     expect(JSON.stringify(listed.body)).not.toContain('whatsappPin');
+  });
+
+  it('answers as soon as the number is saved and creates the default templates in the background', async () => {
+    await as(request(app).post(`/api/whatsapp/disconnect?companyId=${second._id}`)).send({});
+    // Meta takes its time with the templates: the connection must not wait for them
+    let releaseTemplates;
+    const templatesListed = new Promise((resolve) => { releaseTemplates = resolve; });
+    const listSpy = jest.spyOn(whatsappService, 'getTemplates').mockImplementation(() => templatesListed.then(() => []));
+    const createSpy = jest.spyOn(whatsappService, 'createTemplate').mockResolvedValue({ id: 'tpl-test', status: 'PENDING' });
+    try {
+      const { res } = await connectWith(undefined);
+      expect(res.statusCode).toBe(200);
+      expect(res.body.data.templates).toBe('creating');
+      expect((await Company.findById(second._id)).integrations.whatsappPhoneId).toBe(`phone-new-${stamp}`);
+      expect(createSpy).not.toHaveBeenCalled();
+
+      // The background job still talks to Meta (sample document upload): mocked too
+      const savedAppId = process.env.META_APP_ID;
+      process.env.META_APP_ID = 'app-test';
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ id: 'upload-session', h: 'sample-handle' }) });
+      try {
+        releaseTemplates();
+        await settleTemplateJobs();
+        expect(createSpy).toHaveBeenCalled();
+      } finally {
+        fetchSpy.mockRestore();
+        process.env.META_APP_ID = savedAppId;
+      }
+    } finally {
+      listSpy.mockRestore();
+      createSpy.mockRestore();
+    }
   });
 
   it('a new number that Meta does not register is not saved as connected', async () => {
