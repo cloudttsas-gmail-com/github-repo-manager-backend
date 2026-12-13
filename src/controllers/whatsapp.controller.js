@@ -128,8 +128,21 @@ const processWebhookChange = async (value) => {
     await recordChatStatus(status);
     await recordCampaignStatus(status);
     await recordPlatformStatus(status);
-    console.log(`[WHATSAPP WEBHOOK] status ${status.status}`);
+    console.log(describeWebhookStatus(status));
   }
+};
+
+/** The log line of a Meta status; a failure carries Meta's code and reason (never the buyer's number). */
+export const describeWebhookStatus = (status = {}) => {
+  const line = `[WHATSAPP WEBHOOK] status ${status.status}`;
+  if (status.status !== 'failed') return line;
+  const error = status.errors?.[0];
+  if (!error) return `${line} ${status.id}: Meta did not say why`;
+  const reason = [error.title || error.message, error.error_data?.details]
+    .filter(Boolean)
+    .map((part) => String(part).replace(/\.$/, ''))
+    .join('. ');
+  return `${line} ${status.id}: (#${error.code}) ${reason}.`;
 };
 
 // A chat message never steps back (a late «delivered» after «read»)
