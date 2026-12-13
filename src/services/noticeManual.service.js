@@ -87,6 +87,7 @@ export const listHeldNotices = async (company, notice, now = new Date()) => {
     const rendered = renderTemplateMessage({ templateName, templateParams: params }, templates);
     items.push({
       id: String(doc._id),
+      clientId: doc.clientId ? String(doc.clientId) : null,
       phone: prepared.phone,
       name: prepared.name,
       template: templateName,
