@@ -27,6 +27,7 @@ import { applyMarketingOptOut } from '../services/tenantMessages.service.js';
 import crypto from 'crypto';
 import { listNoticeSwitches, setNoticeEnabled } from '../services/noticeSwitches.service.js';
 import { heldCounts, listHeldNotices, sendHeldNotices } from '../services/noticeManual.service.js';
+import { CLIENT_NOTICES, exclusionOptions, setClientExclusion } from '../services/clientNoticeExclusions.service.js';
 import { logAudit } from '../utils/auditLogger.js';
 
 /**
@@ -858,7 +859,7 @@ export const getNoticeSwitches = async (req, res, next) => {
   try {
     const company = await activeCompany(req);
     const held = await heldCounts(company);
-    res.json({ success: true, data: { projectName: company.name, switches: listNoticeSwitches(company).map((s) => ({ ...s, held: held[s.notice] || 0 })) } });
+    res.json({ success: true, data: { projectName: company.name, switches: listNoticeSwitches(company).map((s) => ({ ...s, held: held[s.notice] || 0, clientExcludable: CLIENT_NOTICES.includes(s.notice) })) } });
   } catch (error) {
     next(error);
   }
@@ -878,6 +879,34 @@ export const updateNoticeSwitch = async (req, res, next) => {
       details: { notice: result.notice, template: result.template, label: result.label, project: company.name },
     });
     res.json({ success: true, message: req.body.enabled ? 'Aviso encendido en este proyecto' : 'Aviso apagado en este proyecto', data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** GET /client-exclusions/options: the notices a buyer can be left out of, with their labels. */
+export const getClientExclusionOptions = async (req, res) => {
+  res.json({ success: true, data: { options: exclusionOptions(), modes: { auto: 'No le sale solo', manual: 'No aparece en Enviar manualmente', both: 'Ni automático ni manual' } } });
+};
+
+/**
+ * PUT /client-exclusions { clientIds, notice, mode, reason }: leaves buyers of the project out of a
+ * notice (mode auto | manual | both) or puts them back (mode null). One buyer or many. Audited.
+ */
+export const updateClientExclusion = async (req, res, next) => {
+  try {
+    const company = await activeCompany(req);
+    const { clientIds, notice, reason } = req.body || {};
+    const mode = req.body?.mode ?? null;
+    const actor = { accountId: req.user.accountId, name: req.user.fullName || req.user.name || req.user.email };
+    const result = await setClientExclusion({ tenantId: company.tenantId, companyId: company._id, clientIds, notice, mode, reason, actor });
+    await logAudit(req, {
+      action: mode ? 'WHATSAPP_CLIENT_EXCLUDED' : 'WHATSAPP_CLIENT_INCLUDED',
+      module: 'WHATSAPP',
+      targetId: String(company._id),
+      details: { notice, mode, reason: mode ? String(reason).trim() : undefined, clients: result.changed, clientIds: (clientIds || []).slice(0, 50), project: company.name },
+    });
+    res.json({ success: true, message: mode ? `${result.changed} ${result.changed === 1 ? 'comprador excluido' : 'compradores excluidos'}` : `${result.changed} ${result.changed === 1 ? 'comprador vuelve' : 'compradores vuelven'} a recibir el aviso`, data: result });
   } catch (error) {
     next(error);
   }

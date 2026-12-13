@@ -8,6 +8,7 @@ import { isAppliedToQuotas } from './paymentApplication.service.js';
 import { buildStatementSummary, bogotaDay } from './statementSummary.service.js';
 import { withPromiseStates } from './collectionActions.service.js';
 import { weeklyWhatsAppContacts } from './contactPolicy.service.js';
+import { isClientExcludedFromCampaigns } from './clientNoticeExclusions.service.js';
 import { ARREARS_RANGES } from './arrears.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -32,6 +33,7 @@ export const EXCLUSION_REASONS = {
   pending_payment: 'Tiene un comprobante por revisar',
   open_promise: 'Tiene un acuerdo de pago vigente',
   weekly_limit: 'Ya llegó al límite de mensajes de la semana',
+  client_excluded: 'El equipo lo excluyó de los avisos de WhatsApp',
 };
 
 /** A Colombian mobile (3XX XXX XXXX) as +57…, or null: sends go to WhatsApp, never to landlines. */
@@ -114,7 +116,7 @@ export const loadClientSummaries = async ({ tenantId, companyId, clientIds, sell
   });
 
   const clients = await Client.find({ _id: { $in: [...byClient.keys()].map(toId) }, tenantId, companyId })
-    .select('name idNumber phone behavior contactConsent').lean();
+    .select('name idNumber phone behavior contactConsent noticeExclusions').lean();
   return clients.flatMap((client) => {
     const list = byClient.get(String(client._id));
     const main = mainSummary(list.map((item) => item.summary));
@@ -132,7 +134,7 @@ export const loadClientSummaries = async ({ tenantId, companyId, clientIds, sell
  * Returns { matched, recipients: [{ client, contract, summary, phone }], excluded: { reason: count },
  * reasons: Map clientId → reason, matchedIds: Set }.
  */
-export const buildAudience = async ({ tenantId, companyId, filters, exclusions = {}, category = 'UTILITY', policy, document, contacts }, now = new Date()) => {
+export const buildAudience = async ({ tenantId, companyId, filters, exclusions = {}, category = 'UTILITY', policy, document, contacts, clientExclusions = true }, now = new Date()) => {
   const rows = await loadClientSummaries({ tenantId, companyId, clientIds: filters.clientIds, sellerId: filters.sellerId }, now);
 
   let matched = rows.filter((row) => matchesMora(row.summary, filters.mora));
@@ -209,6 +211,7 @@ export const buildAudience = async ({ tenantId, companyId, filters, exclusions =
     if (!phone) reason = 'no_phone';
     else if (phones.has(phone)) reason = 'duplicate_phone';
     else if (consent === 'baja' || optedOutPhones.has(phone)) reason = 'opted_out';
+    else if (clientExclusions && isClientExcludedFromCampaigns(row.client)) reason = 'client_excluded';
     else if (category === 'MARKETING' && consent !== 'autorizado') reason = 'no_consent';
     else if (hasReceipt && !hasReceipt.has(id)) reason = 'no_document';
     else if (inReview.has(id)) reason = 'pending_payment';

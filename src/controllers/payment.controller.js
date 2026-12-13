@@ -223,6 +223,7 @@ const sendPaymentNotifications = async (req, quotaId, companyId) => {
       await sendCompanyNotice({
         company,
         to: clientPhone,
+        clientId: fullQuota.contract.client._id,
         notice: 'pago_recibido',
         values: {
           clientName: fullQuota.contract.client.name,

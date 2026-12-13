@@ -19,6 +19,8 @@ import {
   updateNoticeSwitch,
   getHeldNotices,
   sendHeldNoticesNow,
+  getClientExclusionOptions,
+  updateClientExclusion,
 } from '../controllers/whatsapp.controller.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
@@ -58,6 +60,9 @@ router.put('/notices/:notice', canConfigure, companyMiddleware, updateNoticeSwit
 // What a turned-off notice would have sent, and sending it by hand to the numbers picked
 router.get('/notices/:notice/held', canConfigure, companyMiddleware, getHeldNotices);
 router.post('/notices/:notice/held/send', canConfigure, companyMiddleware, sendHeldNoticesNow);
+// Buyers the team leaves out of notices (automatic, manual or both), apart from the buyer's opt-out
+router.get('/client-exclusions/options', canFollowUp, getClientExclusionOptions);
+router.put('/client-exclusions', canFollowUp, companyMiddleware, updateClientExclusion);
 router.post('/disconnect', canConfigure, companyMiddleware, disconnect);
 router.get('/conversations', canFollowUp, companyMiddleware, getConversations);
 router.get('/templates', canFollowUp, companyMiddleware, getTemplates);
