@@ -1,6 +1,17 @@
 import CommissionPlan from '../models/CommissionPlan.js';
 import AppError from '../utils/AppError.js';
 
+/**
+ * Only the newest active plan generates commissions, so a project keeps one active plan: turning one
+ * on turns the others off instead of leaving plans that look active but are ignored.
+ */
+const deactivateOtherPlans = (plan) => (plan.isActive
+  ? CommissionPlan.updateMany(
+    { tenantId: plan.tenantId, companyId: plan.companyId, _id: { $ne: plan._id }, isActive: true },
+    { isActive: false },
+  )
+  : null);
+
 const VALID_KEYS = ['INITIAL_QUOTA', 'QUOTA_NUMBER'];
 
 const validatePlanBody = ({ name, baseType, baseValue, tiers, milestones }) => {
@@ -114,6 +125,7 @@ export const createCommissionPlan = async (req, res, next) => {
       companyId,
       ...sanitizePlan(req.body),
     });
+    await deactivateOtherPlans(plan);
 
     // Retroactively sync contracts with sellers under this new plan
     try {
@@ -157,6 +169,7 @@ export const updateCommissionPlan = async (req, res, next) => {
     plan.milestones = updated.milestones;
     plan.isActive = updated.isActive;
     await plan.save();
+    await deactivateOtherPlans(plan);
 
     // Retroactively re-sync commissions
     try {

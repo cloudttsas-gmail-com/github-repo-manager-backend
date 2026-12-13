@@ -937,6 +937,14 @@ export const sellLot = async (req, res, next) => {
       await Quota.insertMany(quotas);
     }
 
+    // 4.1 A separation that covers the whole initial quota already meets that milestone: release it now
+    try {
+      const { evaluateCommissionMilestones } = await import('../services/commission.service.js');
+      await evaluateCommissionMilestones({ contractId: contract._id, tenantId, companyId });
+    } catch (commissionError) {
+      console.error('[SELL_LOT][COMMISSION] Error al evaluar los logros de la comisión:', commissionError);
+    }
+
     // Automatically register client to the portal and send welcome credentials email
     try {
       const { registerPortalUserForClient, sendPaymentPlanEmail } = await import('../utils/clientAuthHelper.js');
