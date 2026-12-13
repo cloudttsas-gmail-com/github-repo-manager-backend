@@ -1,41 +1,31 @@
 import mongoose from 'mongoose';
-import Contract, { NOT_TERMINATED } from '../models/Contract.js';
+import Contract, { NOT_TERMINATED, CONTRACT_TERMINATED } from '../models/Contract.js';
 import Lot from '../models/Lot.js';
 import User from '../models/User.js';
 import Company from '../models/Company.js';
-import Quota from '../models/Quota.js';
+import Quota, { UNPAID_QUOTA_STATUSES } from '../models/Quota.js';
 import Client from '../models/Client.js';
 import Commission from '../models/Commission.js';
-import AppError from '../utils/AppError.js';
 import { overdueByContract } from '../services/arrears.service.js';
-import { overdueCutoff } from '../utils/businessDays.js';
+import { graceEndDay } from '../utils/businessDays.js';
 import { graceRules } from '../services/businessCalendar.service.js';
+import { bogotaRange, bogotaYmd, lastBogotaMonths, nextBogotaMonths } from '../utils/dates.js';
+import { quotaPaidAmount, quotaPendingAmount } from '../services/statementSummary.service.js';
+import {
+  collectionLedger, collectedBetween, collectedByBank, portfolioFigures, dueBetween, unpaidOfDueBetween, pesos,
+} from '../services/collections.service.js';
 
 /**
- * Helper to compute date ranges
+ * The period of a report in Bogotá days (both ends included), as the inclusive bounds the queries
+ * use. Sales, advisor and financial reports share it, so a day or a month is the same everywhere.
  */
 const getDateRange = (period, customStart, customEnd) => {
-  const now = new Date();
-  let startPeriod;
-  let endPeriod;
-
-  if (period === 'previous_month') {
-    startPeriod = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    endPeriod = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
-  } else if (period === 'last_quarter') {
-    startPeriod = new Date(now.getFullYear(), now.getMonth() - 3, 1);
-    endPeriod = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
-  } else if (period === 'custom' && customStart && customEnd) {
-    startPeriod = new Date(customStart);
-    endPeriod = new Date(customEnd);
-    endPeriod.setHours(23, 59, 59, 999);
-  } else {
-    // Current month default
-    startPeriod = new Date(now.getFullYear(), now.getMonth(), 1);
-    endPeriod = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
-  }
-
-  return { startPeriod, endPeriod };
+  const { start, lastInstant } = bogotaRange({
+    period,
+    from: period === 'custom' || !period ? customStart : undefined,
+    to: period === 'custom' || !period ? customEnd : undefined,
+  });
+  return { startPeriod: start, endPeriod: lastInstant };
 };
 
 /**
@@ -250,62 +240,30 @@ export const getSalesReport = async (req, res, next) => {
 export const getCashFlowProjection = async (req, res, next) => {
   try {
     const { tenantId, companyId } = req.user;
-    const { months = 6 } = req.query;
-
+    const months = Math.min(Math.max(parseInt(req.query.months, 10) || 6, 1), 24);
     const now = new Date();
-    // Start from the beginning of the current month
-    const startOfCurrentMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const endProjection = new Date(now.getFullYear(), now.getMonth() + parseInt(months), 0, 23, 59, 59);
+    const periods = nextBogotaMonths(months, now);
 
-    const projection = await Quota.aggregate([
-      {
-        $match: {
-          tenantId: new mongoose.Types.ObjectId(tenantId),
-          companyId: new mongoose.Types.ObjectId(companyId),
-          status: { $in: ['pendiente', 'mora'] },
-          dueDate: { $gte: startOfCurrentMonth, $lte: endProjection }
-        }
-      },
-      {
-        $group: {
-          _id: {
-            year: { $year: '$dueDate' },
-            month: { $month: '$dueDate' }
-          },
-          expectedAmount: { $sum: '$value' },
-          count: { $sum: 1 }
-        }
-      },
-      {
-        $project: {
-          _id: 0,
-          year: '$_id.year',
-          month: '$_id.month',
-          expectedAmount: 1,
-          count: 1
-        }
-      },
-      { $sort: { year: 1, month: 1 } }
-    ]);
+    // What is still unpaid (value minus what was paid) of the unpaid quotas due in each Bogotá month,
+    // from the 1st of this one; earlier arrears are in the overdue figures, not here
+    const quotas = await Quota.find({
+      tenantId,
+      companyId,
+      status: { $in: UNPAID_QUOTA_STATUSES },
+      dueDate: { $gte: periods[0].start, $lt: periods[periods.length - 1].end },
+    }).select('value amountPaid status dueDate').lean();
 
-    // Fill missing months with 0 to ensure the chart looks continuous
-    const formattedProjection = [];
-    for (let i = 0; i < parseInt(months); i++) {
-      const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
-      const year = d.getFullYear();
-      const month = d.getMonth() + 1; // JS months are 0-11, MongoDB 1-12
-
-      const existingMonth = projection.find(p => p.year === year && p.month === month);
-      
-      formattedProjection.push({
-        year,
-        month,
-        monthName: d.toLocaleString('es-ES', { month: 'short' }).toUpperCase(),
-        label: `${d.toLocaleString('es-ES', { month: 'short' })} ${year.toString().slice(-2)}`,
-        expectedAmount: existingMonth ? existingMonth.expectedAmount : 0,
-        count: existingMonth ? existingMonth.count : 0
-      });
-    }
+    const formattedProjection = periods.map((month) => {
+      const inMonth = quotas.filter((q) => q.dueDate >= month.start && q.dueDate < month.end && quotaPendingAmount(q) > 0);
+      return {
+        year: month.year,
+        month: month.month,
+        monthName: month.short,
+        label: `${month.short.toLowerCase()} ${String(month.year).slice(-2)}`,
+        expectedAmount: pesos(inMonth.reduce((sum, q) => sum + quotaPendingAmount(q), 0)),
+        count: inMonth.length,
+      };
+    });
 
     res.status(200).json({
       success: true,
@@ -326,23 +284,25 @@ export const getAdvancedReports = async (req, res, next) => {
     const now = new Date();
     const { startDate, endDate } = req.query;
 
-    let startInterval = startDate ? new Date(startDate) : new Date(now.getFullYear(), now.getMonth(), 1);
-    let endInterval = endDate ? new Date(endDate) : new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+    // The interval in Bogotá days, both ends included; by default from the 1st of this month to today
+    const today = bogotaYmd(now);
+    const { start: startInterval, end: intervalEnd, lastInstant: endInterval } = bogotaRange({
+      from: startDate || `${today.slice(0, 8)}01`,
+      to: endDate || today,
+    }, now);
+
+    // Every money figure follows the single rule of collections.service.js
+    const ledger = await collectionLedger({ tenantId, companyId });
+    const { entries, quotas } = ledger;
+    const portfolio = portfolioFigures(ledger, now);
 
     // ==========================================
-    // 1. CARTERA POR EDADES & AL DIA
+    // 1. CARTERA POR EDADES, AL DÍA Y SALDO
     // ==========================================
-    const unpaidQuotas = await Quota.find({
-      tenantId,
-      companyId,
-      status: { $in: ['pendiente', 'mora'] }
-    });
-
     // Overdue by contract, with the same ranges and rule as Inicio and Cartera: each contract
     // falls in the range of its oldest overdue quota and carries all its overdue money
-    const companyContractIds = (await Contract.find({ tenantId, companyId }).select('_id').lean()).map((c) => c._id);
-    const overdue = await overdueByContract({ contract: { $in: companyContractIds } }, now, { companyId });
-    const rangeFigures = (key) => ({ amount: overdue.ranges[key].amount, count: overdue.ranges[key].contracts });
+    const overdue = await overdueByContract({ contract: { $in: ledger.contracts.map((c) => c._id) } }, now, { companyId });
+    const rangeFigures = (key) => ({ amount: pesos(overdue.ranges[key].amount), count: overdue.ranges[key].contracts });
     const aging = {
       bucket30: rangeFigures('MORA_1_30'),
       bucket60: rangeFigures('MORA_31_60'),
@@ -350,152 +310,65 @@ export const getAdvancedReports = async (req, res, next) => {
       bucketOver90: rangeFigures('MORA_90_PLUS'),
     };
 
-    // Not yet due: the unpaid balance of quotas whose due date has not passed
-    const cutoff = overdueCutoff(now, graceRules(companyId));
-    const carteraAlDia = { amount: 0, count: 0 };
-    unpaidQuotas.forEach((q) => {
-      if (q.dueDate && q.dueDate >= cutoff) {
-        carteraAlDia.amount += q.value - (q.amountPaid || 0);
-        carteraAlDia.count += 1;
-      }
-    });
+    // Not yet due: what is still unpaid of the quotas whose due date has not passed (count: quotas)
+    const carteraAlDia = { amount: pesos(portfolio.upcoming), count: portfolio.upcomingQuotas };
 
-    // ==========================================
-    // 1B. RECAUDOS (All time, Today, Interval)
-    // ==========================================
-    const paidQuotasAllTime = await Quota.find({
-      tenantId,
-      companyId,
-      status: 'pagado'
-    });
-    const totalCollected = paidQuotasAllTime.reduce((sum, q) => sum + (q.amountPaid || q.value), 0);
-
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
-    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
-    const paidQuotasToday = await Quota.find({
-      tenantId,
-      companyId,
-      status: 'pagado',
-      paymentDate: { $gte: startOfToday, $lte: endOfToday }
-    });
-    const collectedToday = paidQuotasToday.reduce((sum, q) => sum + (q.amountPaid || q.value), 0);
-
-    const paidQuotasInterval = await Quota.find({
-      tenantId,
-      companyId,
-      status: 'pagado',
-      paymentDate: { $gte: startInterval, $lte: endInterval }
-    });
-    const collectedInterval = paidQuotasInterval.reduce((sum, q) => sum + (q.amountPaid || q.value), 0);
-
-    const recaudos = {
-      totalCollected,
-      collectedToday,
-      collectedInterval,
-      startInterval,
-      endInterval
+    // The balance of the contracts in force, split as in Inicio and Cartera
+    const saldo = {
+      total: pesos(portfolio.balance),
+      vencido: pesos(portfolio.overdue),
+      porVencer: pesos(portfolio.upcoming),
+      sinPlan: pesos(portfolio.unscheduled),
+      contratosPlanIncompleto: portfolio.incompletePlans,
     };
 
     // ==========================================
-    // 1C. RECAUDOS POR MEDIO DE PAGO & PORCENTAJE DE NO PAGO (En el período)
+    // 1B. RECAUDOS (histórico, hoy, intervalo)
     // ==========================================
-    const bankBreakdownAgg = await Quota.aggregate([
-      {
-        $match: {
-          tenantId: new mongoose.Types.ObjectId(tenantId),
-          companyId: new mongoose.Types.ObjectId(companyId),
-          status: 'pagado',
-          paymentDate: { $gte: startInterval, $lte: endInterval },
-        },
-      },
-      {
-        $group: {
-          _id: { $ifNull: ['$paymentBank', 'Efectivo / No especificado'] },
-          totalAmount: { $sum: { $ifNull: ['$amountPaid', '$value'] } },
-          count: { $sum: 1 },
-        },
-      },
-      { $sort: { totalAmount: -1 } },
-    ]);
-
-    // Expected in period
-    const expectedInPeriodQuotas = await Quota.find({
-      tenantId,
-      companyId,
-      dueDate: { $gte: startInterval, $lte: endInterval },
-    });
-    const expectedInPeriod = expectedInPeriodQuotas.reduce((sum, q) => sum + q.value, 0);
-    const nonPaymentRate = expectedInPeriod > 0
-      ? Math.max(0, Math.round(((expectedInPeriod - collectedInterval) / expectedInPeriod) * 100))
-      : 0;
+    const todayRange = bogotaRange({ from: today, to: today }, now);
+    const collectedInterval = collectedBetween(entries, startInterval, intervalEnd);
+    const recaudos = {
+      // What the contracts in force paid, as Inicio and Cartera show it (Siigo included)
+      totalCollected: pesos(portfolio.paid),
+      collectedToday: pesos(collectedBetween(entries, todayRange.start, todayRange.end)),
+      collectedInterval: pesos(collectedInterval),
+      startInterval,
+      endInterval,
+    };
 
     // ==========================================
-    // 2. ESPERADO VS RECAUDADO POR MES (Expected vs. Real Revenue)
+    // 1C. RECAUDOS POR MEDIO DE PAGO Y PORCENTAJE DE NO PAGO (en el período)
     // ==========================================
-    // We look at the last 6 months
-    const comparison = [];
-    for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const startOfMonth = new Date(d.getFullYear(), d.getMonth(), 1);
-      const endOfMonth = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59);
+    const bankBreakdown = collectedByBank(entries, startInterval, intervalEnd)
+      .map((b) => ({ bank: b.bank, amount: pesos(b.amount), count: b.count }));
 
-      // Expected: quotas with dueDate in this month
-      const expectedQuotas = await Quota.find({
-        tenantId,
-        companyId,
-        dueDate: { $gte: startOfMonth, $lte: endOfMonth }
-      });
-      const expectedAmount = expectedQuotas.reduce((sum, q) => sum + q.value, 0);
+    // Goal of the period: what fell due in it; non-payment: what of that is still unpaid
+    const expectedInPeriod = dueBetween(quotas, startInterval, intervalEnd);
+    const unpaidOfPeriod = unpaidOfDueBetween(quotas, startInterval, intervalEnd);
+    const nonPaymentRate = expectedInPeriod > 0 ? Math.round((unpaidOfPeriod / expectedInPeriod) * 100) : 0;
 
-      // Real: quotas with paymentDate in this month and status is 'pagado'
-      const realQuotas = await Quota.find({
-        tenantId,
-        companyId,
-        status: 'pagado',
-        paymentDate: { $gte: startOfMonth, $lte: endOfMonth }
-      });
-      const realAmount = realQuotas.reduce((sum, q) => sum + (q.amountPaid || q.value), 0);
-
-      comparison.push({
-        year: d.getFullYear(),
-        month: d.getMonth() + 1,
-        monthName: d.toLocaleString('es-ES', { month: 'short' }).replace('.', '').toUpperCase(),
-        label: `${d.toLocaleString('es-ES', { month: 'short' }).replace('.', '').toUpperCase()} ${d.getFullYear()}`,
-        expectedAmount,
-        realAmount
-      });
-    }
+    // ==========================================
+    // 2. META VS RECAUDADO POR MES (últimos 6 meses de Bogotá)
+    // ==========================================
+    const comparison = lastBogotaMonths(6, now).map((month) => ({
+      year: month.year,
+      month: month.month,
+      monthName: month.short,
+      label: `${month.short} ${month.year}`,
+      expectedAmount: pesos(dueBetween(quotas, month.start, month.end)),
+      realAmount: pesos(collectedBetween(entries, month.start, month.end)),
+    }));
 
     // ==========================================
     // 3. RANKING DE CLIENTES (Morosos vs. Cumplidos)
     // ==========================================
-    // A. Clientes más morosos (Most Delinquent)
-    const delinquentContractsAggregate = await Quota.aggregate([
-      {
-        $match: {
-          tenantId: new mongoose.Types.ObjectId(tenantId),
-          companyId: new mongoose.Types.ObjectId(companyId),
-          status: { $in: ['pendiente', 'mora'] },
-          dueDate: { $lt: now }
-        }
-      },
-      {
-        $group: {
-          _id: '$contract',
-          lateAmount: { $sum: { $subtract: ['$value', { $ifNull: ['$amountPaid', 0] }] } },
-          lateQuotasCount: { $sum: 1 }
-        }
-      },
-      { $sort: { lateAmount: -1 } },
-      { $limit: 10 }
-    ]);
-
+    // A. Most delinquent: the overdue contracts with the most money, with the same rule as Cartera
     const delinquentClients = [];
-    for (const item of delinquentContractsAggregate) {
-      const contract = await Contract.findById(item._id)
+    for (const item of overdue.byContract.slice(0, 10)) {
+      const contract = await Contract.findById(item.contract)
         .populate({ path: 'client', select: 'name idNumber phone email' })
         .populate({ path: 'lot', select: 'lotNumber stage manzana nomenclatura propertyType tower floor' });
-      
+
       if (contract && contract.client) {
         delinquentClients.push({
           clientId: contract.client._id,
@@ -503,61 +376,33 @@ export const getAdvancedReports = async (req, res, next) => {
           clientDocument: contract.client.idNumber,
           lotNumber: contract.lot ? contract.lot.lotNumber : 'N/A',
           lotStage: contract.lot ? contract.lot.stage : 'N/A',
-          lateAmount: item.lateAmount,
-          lateQuotasCount: item.lateQuotasCount
+          lateAmount: pesos(item.amount),
+          lateQuotasCount: item.quotas,
+          daysLate: item.days,
         });
       }
     }
 
-    // B. Clientes con mejor comportamiento (Best paying clients)
-    // We look at contracts that have paid quotas
-    const behaviorContractsAggregate = await Quota.aggregate([
-      {
-        $match: {
-          tenantId: new mongoose.Types.ObjectId(tenantId),
-          companyId: new mongoose.Types.ObjectId(companyId)
-        }
-      },
-      {
-        $group: {
-          _id: '$contract',
-          totalQuotasCount: { $sum: 1 },
-          paidQuotasCount: { $sum: { $cond: [{ $eq: ['$status', 'pagado'] }, 1, 0] } },
-          onTimePaidCount: {
-            $sum: {
-              $cond: [
-                {
-                  $and: [
-                    { $eq: ['$status', 'pagado'] },
-                    { $lte: ['$paymentDate', '$dueDate'] }
-                  ]
-                },
-                1,
-                0
-              ]
-            }
-          },
-          totalPaidAmount: { $sum: { $cond: [{ $eq: ['$status', 'pagado'] }, { $ifNull: ['$amountPaid', '$value'] }, 0] } }
-        }
-      },
-      {
-        $project: {
-          totalQuotasCount: 1,
-          paidQuotasCount: 1,
-          onTimePaidCount: 1,
-          totalPaidAmount: 1,
-          onTimeRate: {
-            $cond: [
-              { $gt: ['$paidQuotasCount', 0] },
-              { $multiply: [{ $divide: ['$onTimePaidCount', '$paidQuotasCount'] }, 100] },
-              0
-            ]
-          }
-        }
-      },
-      { $sort: { onTimeRate: -1, totalPaidAmount: -1 } },
-      { $limit: 10 }
-    ]);
+    // B. Best behavior: contracts in force with paid quotas, by the share paid on time (by the end of
+    // the grace day, the same calendar as the arrears) and then by the money paid
+    const behaviorContractsAggregate = [];
+    for (const contract of ledger.contracts) {
+      if (contract.status === CONTRACT_TERMINATED) continue;
+      const contractQuotas = ledger.quotasByContract.get(String(contract._id)) || [];
+      const rules = graceRules(companyId);
+      const paidQuotas = contractQuotas.filter((q) => q.status === 'pagado');
+      if (paidQuotas.length === 0) continue;
+      const onTimePaidCount = paidQuotas.filter((q) => q.paymentDate && q.dueDate
+        && bogotaYmd(q.paymentDate) <= graceEndDay(q.dueDate, rules)).length;
+      behaviorContractsAggregate.push({
+        _id: contract._id,
+        paidQuotasCount: paidQuotas.length,
+        onTimeRate: (onTimePaidCount / paidQuotas.length) * 100,
+        totalPaidAmount: pesos(contractQuotas.reduce((sum, q) => sum + quotaPaidAmount(q), 0)),
+      });
+    }
+    behaviorContractsAggregate.sort((x, y) => y.onTimeRate - x.onTimeRate || y.totalPaidAmount - x.totalPaidAmount);
+    behaviorContractsAggregate.splice(10);
 
     const bestClients = [];
     for (const item of behaviorContractsAggregate) {
@@ -585,14 +430,11 @@ export const getAdvancedReports = async (req, res, next) => {
       data: {
         aging,
         carteraAlDia,
+        saldo,
         recaudos,
-        expectedInPeriod,
+        expectedInPeriod: pesos(expectedInPeriod),
         nonPaymentRate,
-        bankBreakdown: bankBreakdownAgg.map((b) => ({
-          bank: b._id,
-          amount: b.totalAmount,
-          count: b.count,
-        })),
+        bankBreakdown,
         comparison,
         delinquentClients,
         bestClients,
@@ -728,22 +570,8 @@ export const getAdvisorReport = async (req, res, next) => {
     const { tenantId, companyId, role, userId } = req.user;
     const { from, to } = req.query;
 
-    const now = new Date();
-    const startPeriod = from ? new Date(from) : new Date(now.getFullYear(), now.getMonth(), 1);
-    let endPeriod = to ? new Date(to) : new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
-
-    if (Number.isNaN(startPeriod.getTime())) {
-      return next(new AppError('Fecha inicial inválida', 400));
-    }
-    if (Number.isNaN(endPeriod.getTime())) {
-      return next(new AppError('Fecha final inválida', 400));
-    }
-    if (endPeriod < startPeriod) {
-      return next(new AppError('La fecha final no puede ser anterior a la inicial', 400));
-    }
-    // Include the whole "to" day
-    endPeriod = new Date(endPeriod);
-    endPeriod.setHours(23, 59, 59, 999);
+    // The period in Bogotá days, both ends included (default: this month)
+    const { start: startPeriod, end: periodEnd, lastInstant: endPeriod } = bogotaRange({ from, to });
 
     const contractMatch = {
       tenantId: new mongoose.Types.ObjectId(tenantId),
@@ -772,48 +600,37 @@ export const getAdvisorReport = async (req, res, next) => {
 
     const sellerIds = contractAgg.map((c) => c._id).filter(Boolean);
 
-    // 2. Collection per advisor over the same contracts (only payments within the period)
-    const quotaAgg = await Quota.aggregate([
-      {
-        $match: {
-          tenantId: new mongoose.Types.ObjectId(tenantId),
-          companyId: new mongoose.Types.ObjectId(companyId),
-          paymentDate: { $gte: startPeriod, $lte: endPeriod },
-        },
-      },
-      {
-        $lookup: {
-          from: 'contracts',
-          localField: 'contract',
-          foreignField: '_id',
-          as: 'contractData',
-        },
-      },
-      { $unwind: '$contractData' },
-      { $match: { 'contractData.sellerId': { $in: sellerIds } } },
-      {
-        $group: {
-          _id: '$contractData.sellerId',
-          recaudo: {
-            $sum: {
-              $cond: [{ $eq: ['$status', 'pagado'] }, { $ifNull: ['$amountPaid', '$value'] }, 0],
-            },
-          },
-          recaudoInicial: {
-            $sum: {
-              $cond: [
-                { $and: [{ $eq: ['$status', 'pagado'] }, { $eq: ['$type', 'inicial'] }] },
-                { $ifNull: ['$amountPaid', '$value'] },
-                0,
-              ],
-            },
-          },
-          valorInicialTotal: {
-            $sum: { $cond: [{ $eq: ['$type', 'inicial'] }, '$value', 0] },
-          },
-        },
-      },
-    ]);
+    // 2. Collection per advisor in the period (the ledger: money by payment date) over all the
+    // advisor's contracts, and the initial quotas of the sales of the period
+    const ledger = await collectionLedger({
+      tenantId,
+      companyId,
+      ...(contractMatch.sellerId ? { sellerId: contractMatch.sellerId } : {}),
+    });
+    const sellerOfContract = new Map(ledger.contracts.map((c) => [String(c._id), c.sellerId ? String(c.sellerId) : null]));
+    const soldInPeriod = new Set((await Contract.find(contractMatch).select('_id').lean()).map((c) => String(c._id)));
+    const quotaAggMap = new Map();
+    const rowOf = (sellerId) => {
+      if (!quotaAggMap.has(sellerId)) quotaAggMap.set(sellerId, { _id: sellerId, recaudo: 0, recaudoInicial: 0, valorInicialTotal: 0 });
+      return quotaAggMap.get(sellerId);
+    };
+    for (const entry of ledger.entries) {
+      if (!entry.date || entry.date < startPeriod || entry.date >= periodEnd) continue;
+      const sellerId = sellerOfContract.get(String(entry.contract));
+      if (!sellerId || !sellerIds.some((id) => String(id) === sellerId)) continue;
+      const row = rowOf(sellerId);
+      row.recaudo += entry.amount;
+      if (entry.quotaType === 'inicial') row.recaudoInicial += entry.amount;
+    }
+    for (const [contractId, contractQuotas] of ledger.quotasByContract) {
+      if (!soldInPeriod.has(contractId)) continue;
+      const sellerId = sellerOfContract.get(contractId);
+      if (!sellerId) continue;
+      rowOf(sellerId).valorInicialTotal += contractQuotas
+        .filter((q) => q.type === 'inicial' && q.status !== 'anulada')
+        .reduce((sum, q) => sum + (q.value || 0), 0);
+    }
+    const quotaAgg = [...quotaAggMap.values()];
 
     const quotaBySeller = new Map(quotaAgg.map((q) => [q._id?.toString(), q]));
 

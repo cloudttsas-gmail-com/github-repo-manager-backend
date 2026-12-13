@@ -105,3 +105,19 @@ export const daysLate = (dueDate, now = new Date(), rules = {}) => {
   const days = Math.round((dayToUtc(toDay(now)) - dayToUtc(graceEndDay(dueDate, rules))) / DAY_MS);
   return Math.max(0, days);
 };
+
+/**
+ * The non-business days between two Bogotá days (YYYY-MM-DD, both included) with how many days
+ * each one's grace runs past it (`graceEndDay` minus the day). Lets a database query count days in
+ * arrears as `daysLate` does: a due day found here moves forward by its shift, any other stays.
+ */
+export const graceShiftTable = (fromYmd, toYmd, rules = {}) => {
+  const days = [];
+  const shifts = [];
+  for (let day = fromYmd; day <= toYmd; day = shiftDay(day, 1)) {
+    if (isBusinessDay(day, rules)) continue;
+    days.push(day);
+    shifts.push(Math.round((dayToUtc(graceEndDay(day, rules)) - dayToUtc(day)) / DAY_MS));
+  }
+  return { days, shifts };
+};

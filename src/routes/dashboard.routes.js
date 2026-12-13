@@ -2,7 +2,6 @@ import express from 'express';
 import Contract, { NOT_TERMINATED } from '../models/Contract.js';
 import User from '../models/User.js';
 import Lot from '../models/Lot.js';
-import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import Escalation from '../models/Escalation.js';
 import Message from '../models/Message.js';
@@ -13,32 +12,18 @@ import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { companyMiddleware } from '../middleware/company.js';
 import mongoose from 'mongoose';
+import { bogotaMonth, lastBogotaMonths } from '../utils/dates.js';
+import { collectionLedger, collectedBetween, portfolioFigures, dueBetween, pesos } from '../services/collections.service.js';
 import { buildPendingItems } from '../services/pending.service.js';
 
 const router = express.Router();
 
-const MONTH_NAMES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
-
-/** Start of the Bogotá month `offset` months away from the one `now` falls in. */
-const startOfBogotaMonth = (now = new Date(), offset = 0) => {
-  const [year, month] = now.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' }).split('-').map(Number);
-  const index = year * 12 + (month - 1) + offset;
-  const y = Math.floor(index / 12);
-  const m = (index % 12) + 1;
-  return { start: new Date(`${y}-${String(m).padStart(2, '0')}-01T00:00:00-05:00`), monthIndex: m - 1 };
-};
-
-/** The contracts a dashboard reads: the company's, or only the seller's own. */
-const dashboardContractIds = async (baseMatch) => (await Contract.find(baseMatch).select('_id').lean()).map((c) => c._id);
-
-/** Money collected (approved payments) between two dates, by payment date. */
-const collectedBetween = async (contractIds, from, to) => {
-  const [row] = await PaymentAttempt.aggregate([
-    { $match: { contractId: { $in: contractIds }, status: 'APROBADO', fechaPago: { $gte: from, $lt: to } } },
-    { $group: { _id: null, total: { $sum: { $subtract: [{ $ifNull: ['$amount', 0] }, { $ifNull: ['$unappliedAmount', 0] }] } } } },
-  ]);
-  return row?.total || 0;
-};
+/** The money scope of a dashboard: the project, or the seller's own contracts. */
+const ledgerScope = ({ tenantId, companyId, role, userId }) => ({
+  tenantId,
+  companyId,
+  ...(['vendedor', 'ejecutivo_comercial', 'agent'].includes(role) ? { sellerId: userId } : {}),
+});
 
 router.use(protect);
 router.use(tenantMiddleware);
@@ -54,8 +39,9 @@ router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DA
     }
 
     const now = new Date();
-    const startOfMonth = startOfBogotaMonth(now).start;
-    const endOfMonth = new Date(startOfBogotaMonth(now, 1).start.getTime() - 1);
+    const currentMonth = bogotaMonth(now);
+    const startOfMonth = currentMonth.start;
+    const endOfMonth = new Date(currentMonth.end.getTime() - 1);
 
     // 1. Top Advisor of the month
     const topAdvisorAggregate = await Contract.aggregate([
@@ -93,56 +79,14 @@ router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DA
     const portfolioMatch = { ...baseMatch, status: NOT_TERMINATED };
     const totalClientsCount = await Contract.distinct('client', portfolioMatch).then((clients) => clients.length);
 
-    // Calculate Portfolio / Project Stats
-    const stats = await Contract.aggregate([
-      { $match: portfolioMatch },
-      {
-        $lookup: {
-          from: 'quotas',
-          localField: '_id',
-          foreignField: 'contract',
-          as: 'quotas',
-        },
-      },
-      {
-        $addFields: {
-          paidInQuotas: {
-            $sum: {
-              $map: {
-                input: '$quotas',
-                as: 'pq',
-                // Partial payments count too; a paid quota without amountPaid counts its value
-                in: {
-                  $cond: [
-                    { $and: [{ $eq: ['$$pq.status', 'pagado'] }, { $lte: [{ $ifNull: ['$$pq.amountPaid', 0] }, 0] }] },
-                    { $ifNull: ['$$pq.value', 0] },
-                    { $ifNull: ['$$pq.amountPaid', 0] },
-                  ],
-                },
-              },
-            },
-          },
-          siigoTotal: { $add: ['$recaudadoSiigo2024', '$recaudadoSiigo2025'] },
-        },
-      },
-      {
-        $addFields: {
-          realPaid: '$paidInQuotas',
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          valorTotalCartera: { $sum: '$totalValue' },
-          totalRecaudado: { $sum: '$realPaid' },
-        },
-      },
-    ]);
-
-    const result = stats[0] || { valorTotalCartera: 0, totalRecaudado: 0 };
-    const totalPendiente = Math.max(0, result.valorTotalCartera - result.totalRecaudado);
-    const porcentajeRecaudo = result.valorTotalCartera > 0 
-      ? Math.round((result.totalRecaudado / result.valorTotalCartera) * 100) 
+    // Portfolio figures with the single rule (collections.service.js): paid includes partial payments
+    // and Siigo's previous years; the balance splits into overdue, not yet due and unscheduled
+    const ledger = await collectionLedger(ledgerScope(req.user));
+    const portfolio = portfolioFigures(ledger, now);
+    const result = { valorTotalCartera: portfolio.totalValue, totalRecaudado: portfolio.paid };
+    const totalPendiente = portfolio.balance;
+    const porcentajeRecaudo = result.valorTotalCartera > 0
+      ? Math.round((result.totalRecaudado / result.valorTotalCartera) * 100)
       : 0;
 
     const totalSalesCount = await Contract.countDocuments(portfolioMatch);
@@ -171,13 +115,12 @@ router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DA
     const salesThisMonth = salesThisMonthAgg[0] || { ventas: 0, valorVendido: 0 };
 
     // Overdue, collected this month and operation figures
-    const contractIds = await dashboardContractIds(baseMatch);
+    // The contracts the dashboard reads (the project's, or the seller's own), terminated ones included
+    const contractIds = ledger.contracts.map((c) => c._id);
     const overdue = await overdueByContract({ contract: { $in: contractIds } }, now, { companyId });
-    const previousMonthStart = startOfBogotaMonth(now, -1).start;
-    const [mesActual, mesAnterior] = await Promise.all([
-      collectedBetween(contractIds, startOfMonth, new Date(endOfMonth.getTime() + 1)),
-      collectedBetween(contractIds, previousMonthStart, startOfMonth),
-    ]);
+    const previousMonth = bogotaMonth(now, -1);
+    const mesActual = collectedBetween(ledger.entries, currentMonth.start, currentMonth.end);
+    const mesAnterior = collectedBetween(ledger.entries, previousMonth.start, previousMonth.end);
     const companyScope = { tenantId, companyId };
     const [comprobantesPendientes, clientesEscalados, whatsappEnviadosMes, llamadasAIMes] = await Promise.all([
       PaymentAttempt.countDocuments({ contractId: { $in: contractIds }, status: 'PENDIENTE' }),
@@ -251,6 +194,11 @@ router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DA
           totalRecaudado: Math.round(result.totalRecaudado),
           totalPendiente: Math.round(totalPendiente),
           porcentajeRecaudo,
+          // The balance split: overdue, not yet due and with no quota behind it (plan to complete)
+          saldoVencido: pesos(portfolio.overdue),
+          saldoPorVencer: pesos(portfolio.upcoming),
+          saldoSinPlan: pesos(portfolio.unscheduled),
+          contratosPlanIncompleto: portfolio.incompletePlans,
         },
         mora: {
           totalContratosActivos: totalSalesCount,
@@ -309,26 +257,14 @@ router.get('/pending', companyMiddleware, async (req, res, next) => {
 // Collected per month (approved payments) against what fell due that month, last 6 months
 router.get('/recaudo-mensual', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DASHBOARD), async (req, res) => {
   try {
-    const { tenantId, companyId, role, userId } = req.user;
-    const baseMatch = { tenantId, companyId };
-    if (role === 'vendedor' || role === 'ejecutivo_comercial' || role === 'agent') {
-      baseMatch.sellerId = userId;
-    }
-    const contractIds = await dashboardContractIds(baseMatch);
-    const now = new Date();
-    const data = [];
-    for (let offset = -5; offset <= 0; offset += 1) {
-      const { start, monthIndex } = startOfBogotaMonth(now, offset);
-      const end = startOfBogotaMonth(now, offset + 1).start;
-      const [recaudado, [due]] = await Promise.all([
-        collectedBetween(contractIds, start, end),
-        Quota.aggregate([
-          { $match: { contract: { $in: contractIds }, dueDate: { $gte: start, $lt: end }, status: { $ne: QUOTA_CANCELLED } } },
-          { $group: { _id: null, total: { $sum: { $ifNull: ['$value', 0] } } } },
-        ]),
-      ]);
-      data.push({ mes: MONTH_NAMES[monthIndex], recaudado: Math.round(recaudado), meta: Math.round(due?.total || 0) });
-    }
+    // Collected (the ledger, by payment date) and the goal (what fell due, cancelled quotas aside)
+    // per Bogotá month: the same rule as the financial report
+    const { entries, quotas } = await collectionLedger(ledgerScope(req.user));
+    const data = lastBogotaMonths(6).map((month) => ({
+      mes: month.name,
+      recaudado: pesos(collectedBetween(entries, month.start, month.end)),
+      meta: pesos(dueBetween(quotas, month.start, month.end)),
+    }));
     res.json({ success: true, data: { data } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

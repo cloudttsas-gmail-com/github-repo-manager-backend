@@ -3,6 +3,7 @@ import Lot from '../models/Lot.js';
 import Client from '../models/Client.js';
 import Contract, { NOT_TERMINATED, LEGAL_STAGES } from '../models/Contract.js';
 import Quota from '../models/Quota.js';
+import PaymentAttempt from '../models/PaymentAttempt.js';
 import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { checkLotExpirations } from '../utils/lotExpiration.js';
@@ -951,6 +952,9 @@ export const sellLot = async (req, res, next) => {
     }
 
 
+    // When the buyer separated the unit, the separation money came in that day
+    const separatedAt = lot.status === 'separado' ? lot.reservedAt : null;
+
     // 3. Mark Lot as Sold
     lot.status = 'vendido';
     if (effectiveSellerId) lot.sellerId = effectiveSellerId;
@@ -966,7 +970,31 @@ export const sellLot = async (req, res, next) => {
     }));
 
     if (quotas.length > 0) {
-      await Quota.insertMany(quotas);
+      const created = await Quota.insertMany(quotas);
+      // The separation discounted from the initial quota is money received: it is recorded as an
+      // approved payment, so Inicio, the reports and Siigo count it on the day it came in
+      const separationQuota = created.find((q) => q.number === 0 && q.type === 'inicial' && (q.amountPaid || 0) > 0);
+      if (separationQuota) {
+        await PaymentAttempt.create({
+          tenantId,
+          companyId,
+          contractId: contract._id,
+          clientId: client._id,
+          quotas: [{ quotaId: separationQuota._id, amount: separationQuota.amountPaid }],
+          amount: separationQuota.amountPaid,
+          paymentType: 'TOTAL',
+          quotaValue: separationQuota.value,
+          banco: 'Registrada en la venta',
+          paymentMethod: 'Separación',
+          fechaPago: separatedAt || separationQuota.paymentDate || saleDate,
+          observations: 'Abono de separación del lote descontado de la cuota inicial',
+          status: 'APROBADO',
+          appliedToQuotas: true,
+          approvedBy: userId,
+          approvedAt: new Date(),
+          source: 'sale',
+        });
+      }
     }
 
     // Automatically register client to the portal and send welcome credentials email
