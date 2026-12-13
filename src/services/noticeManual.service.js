@@ -6,6 +6,16 @@ import { NOTICE_SWITCHES, switchKeyOf } from './noticeSwitches.service.js';
 import { prepareDelivery, resetRoundTemplates } from './automaticNotices.service.js';
 import { isWithinContactHours, nextContactWindow, resolveContactPolicy } from './contactPolicy.service.js';
 import { renderTemplateMessage } from '../utils/whatsappMessage.js';
+import Client from '../models/Client.js';
+import { isClientExcluded } from './clientNoticeExclusions.service.js';
+
+/** The buyers of these held notices the team left out of the manual sends of the notice, by id. */
+const manuallyExcluded = async (docs, notice) => {
+  const ids = [...new Set(docs.map((d) => d.clientId).filter(Boolean).map(String))];
+  if (!ids.length) return new Map();
+  const clients = await Client.find({ _id: { $in: ids }, 'noticeExclusions.0': { $exists: true } }).select('name noticeExclusions').lean();
+  return new Map(clients.filter((c) => isClientExcluded(c, notice, 'manual')).map((c) => [String(c._id), c]));
+};
 
 /**
  * Manual send of the notices a project turned off. While a notice is off, what Operix would have sent
@@ -60,7 +70,12 @@ export const listHeldNotices = async (company, notice, now = new Date()) => {
 
   const items = [];
   let dropped = 0;
+  // Left out by the team: kept (the exclusion may be removed) but not listed
+  const excludedClients = await manuallyExcluded(docs, notice);
+  const excluded = new Map();
   for (const doc of docs) {
+    const out = doc.clientId && excludedClients.get(String(doc.clientId));
+    if (out) { excluded.set(String(out._id), { clientId: String(out._id), name: out.name }); continue; }
     const prepared = await prepareHeld(doc, company, policy, now);
     if (prepared.skipReason) {
       await ScheduledNotice.updateOne({ _id: doc._id, status: 'held' }, { status: 'skipped', skipReason: prepared.skipReason });
@@ -92,6 +107,8 @@ export const listHeldNotices = async (company, notice, now = new Date()) => {
     label: NOTICE_SWITCHES[notice].label,
     items,
     dropped,
+    // Buyers the team excluded from the manual sends of this notice (Clientes › ficha › Avisos de WhatsApp)
+    excluded: [...excluded.values()],
     capped: docs.length === MAX_HELD_LIST,
     contactHours: collection ? { inside, next: next ? next.toLocaleString('es-CO', WINDOW_FORMAT) : null } : null,
   };
@@ -119,7 +136,12 @@ export const sendHeldNotices = async (company, notice, ids, actor, now = new Dat
 
   const found = new Set(docs.map((d) => String(d._id)));
   const results = unique.filter((id) => !found.has(id)).map((id) => ({ id, result: 'missing' }));
+  const excludedClients = await manuallyExcluded(docs, notice);
   for (const doc of docs) {
+    if (doc.clientId && excludedClients.has(String(doc.clientId))) {
+      results.push({ id: String(doc._id), result: 'skipped', reason: 'client_excluded' });
+      continue;
+    }
     // Claimed first, so two people sending at once never send it twice
     const claimed = await ScheduledNotice.findOneAndUpdate({ _id: doc._id, status: 'held' }, { status: 'sending', sentAt: now }, { new: true }).lean();
     if (!claimed) { results.push({ id: String(doc._id), result: 'missing' }); continue; }

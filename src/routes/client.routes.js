@@ -170,6 +170,8 @@ const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}
         email: { $first: '$email' },
         address: { $first: '$address' },
         behavior: { $first: '$behavior' },
+        // «Avisos limitados»: the team excluded the buyer from some WhatsApp notices
+        noticeExclusions: { $first: '$noticeExclusions' },
         createdAt: { $first: '$createdAt' },
         totalValue: { $sum: '$contracts.totalValue' },
         totalPaid: { $sum: '$contracts.realPaid' },

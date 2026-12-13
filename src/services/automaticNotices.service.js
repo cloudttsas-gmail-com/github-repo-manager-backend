@@ -15,6 +15,7 @@ import { daysLate, nonBusinessReason, payByDay } from '../utils/businessDays.js'
 import { graceRules, payByRules } from './businessCalendar.service.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { isNoticeEnabled } from './noticeSwitches.service.js';
+import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.service.js';
 
 /**
  * WhatsApp notices Operix sends to buyers on its own: the payment plan (and its updates), the quota
@@ -227,7 +228,7 @@ const skip = (notice, skipReason) => finishAs(notice, { status: 'skipped', skipR
  */
 export const prepareDelivery = async (notice, company, policy, now) => {
   const client = await Client.findOne({ _id: notice.clientId, tenantId: notice.tenantId, companyId: notice.companyId })
-    .select('name phone contactConsent').lean();
+    .select('name phone contactConsent noticeExclusions').lean();
   if (!client) return { skipReason: 'no_client' };
   const phone = mobilePhone(client.phone);
   if (!phone) return { skipReason: 'no_phone' };
@@ -246,7 +247,7 @@ export const prepareDelivery = async (notice, company, policy, now) => {
     const scope = { tenantId: notice.tenantId, companyId: notice.companyId };
     const contacts = await weeklyWhatsAppContacts({ ...scope, clientIds: [notice.clientId], excludeNoticeId: notice._id }, now);
     const audience = await buildAudience({
-      ...scope, filters: { mora: 'all', clientIds: [String(notice.clientId)] }, exclusions: {}, category: 'UTILITY', policy, contacts,
+      ...scope, filters: { mora: 'all', clientIds: [String(notice.clientId)] }, exclusions: {}, category: 'UTILITY', policy, contacts, clientExclusions: false,
     }, now);
     if (!audience.recipients.length) return { skipReason: audience.reasons.get(String(notice.clientId)) || 'no_longer_matches' };
   }
@@ -274,13 +275,18 @@ export const prepareDelivery = async (notice, company, policy, now) => {
     send = FESTIVO_NOTICE;
     Object.assign(values, { dayKind, payBy: weekdayDate(payByDay(quota.dueDate, payByRules(company._id))) });
   }
-  return { phone, name: client.name, send, values, template: `operix_${send}` };
+  return { phone, name: client.name, send, values, template: `operix_${send}`, client };
 };
 
 /** Checks a claimed notice against current data and sends it, or says why it was left out. */
 const deliver = async (notice, company, policy, now) => {
-  // The project turned it off while it waited: it is kept for a manual send
-  if (!isNoticeEnabled(company, notice.notice)) return finishAs(notice, { status: 'held', sentAt: null });
+  // Turned off in the project, or this buyer left out of its automatic send: kept for a manual send
+  // (checked again when listed), unless the team also left the buyer out of the manual ones
+  const buyer = { noticeExclusions: await clientExclusionsOf(notice.clientId) };
+  if (!isNoticeEnabled(company, notice.notice) || isClientExcluded(buyer, notice.notice, 'auto')) {
+    if (isClientExcluded(buyer, notice.notice, 'manual')) return skip(notice, 'client_excluded');
+    return finishAs(notice, { status: 'held', sentAt: null });
+  }
   const prepared = await prepareDelivery(notice, company, policy, now);
   if (prepared.skipReason) return skip(notice, prepared.skipReason);
   const { phone, send, values, template } = prepared;

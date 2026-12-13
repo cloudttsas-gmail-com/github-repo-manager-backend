@@ -9,6 +9,7 @@ import Quota from '../models/Quota.js';
 import Contract from '../models/Contract.js';
 import { resolvePaymentPlanPolicy, toCalendarDate, dayInMonth, compareCalendar } from './paymentPlanRules.js';
 import { isNoticeEnabled, switchKeyOf } from './noticeSwitches.service.js';
+import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.service.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
 
 /**
@@ -548,10 +549,26 @@ export const sendCompanyNotice = async ({ company, to, notice, values, force = f
     console.log(`[WHATSAPP DISABLED] Would have sent the ${notice} notice of ${company?.name || 'a company'}`);
     return { success: true, provider: 'disabled' };
   }
-  if (!force && !isNoticeEnabled(company, switchKeyOf(notice))) {
-    console.log(`[WHATSAPP NOTICE] ${notice} is turned off in ${company?.name || 'the project'}: held for a manual send`);
-    if (company?._id && to) await holdNotice({ company, to, notice, values, clientId });
-    return { success: false, provider: 'off', skipped: true, held: true, error: 'Este proyecto tiene apagado el envío automático de este aviso de WhatsApp' };
+  if (!force) {
+    const switchedOff = !isNoticeEnabled(company, switchKeyOf(notice));
+    const client = clientId ? { noticeExclusions: await clientExclusionsOf(clientId) } : null;
+    const excluded = isClientExcluded(client, notice, 'auto');
+    if (switchedOff || excluded) {
+      // Kept for a manual send unless the team also left this buyer out of the manual ones
+      const held = !isClientExcluded(client, notice, 'manual') && Boolean(company?._id && to);
+      console.log(`[WHATSAPP NOTICE] ${notice} not sent on its own (${excluded ? 'buyer excluded' : 'turned off'}): ${held ? 'held for a manual send' : 'dropped'}`);
+      if (held) await holdNotice({ company, to, notice, values, clientId });
+      return {
+        success: false,
+        provider: 'off',
+        skipped: true,
+        held,
+        clientExcluded: excluded,
+        error: excluded
+          ? 'Este comprador está excluido del envío automático de este aviso de WhatsApp'
+          : 'Este proyecto tiene apagado el envío automático de este aviso de WhatsApp',
+      };
+    }
   }
   const account = companyWhatsAppAccount(company);
   if (!account) {

@@ -198,6 +198,7 @@ export const registerPortalUserForClient = async (client, tenantId, companyId, p
       await sendCompanyNotice({
         company,
         to: client.phone,
+        clientId: client._id,
         notice: 'bienvenida',
         values: { clientName: client.name, property: await buyerProperty(client, companyId, company), slug: companySlug },
       });
@@ -371,6 +372,7 @@ export const resendWelcomeNotification = async (client, tenantId, companyId) => 
       await sendCompanyNotice({
         company,
         to: client.phone,
+        clientId: client._id,
         notice: 'validar_datos',
         values: { clientName: client.name, property: await buyerProperty(client, companyId, company), validationUrl },
       });

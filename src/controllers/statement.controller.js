@@ -14,6 +14,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { isWithinContactHours, nextContactWindow, resolveContactPolicy } from '../services/contactPolicy.service.js';
 import { sendStatementWorkbook } from '../utils/statementExcel.js';
 import { statementEmail } from '../utils/statementMessages.js';
+import { isClientExcluded } from '../services/clientNoticeExclusions.service.js';
 import { loadStatement, buildStatementSummary, statementTitle, getCompanyOverdueStats, withLateInterest } from '../services/statementSummary.service.js';
 
 const SELLER_ROLES = ['vendedor', 'ejecutivo_comercial', 'agent'];
@@ -66,6 +67,9 @@ const deliverStatement = async ({ loaded, channel, source, req }) => {
   if (channel === 'whatsapp') {
     destination = client?.phone;
     if (!destination) throw new AppError('El cliente no tiene un celular registrado', 400);
+    if (source === 'panel' && isClientExcluded(client, 'estado_cuenta', 'manual')) {
+      throw new AppError('El equipo excluyó a este comprador de los estados de cuenta por WhatsApp (ficha › Avisos de WhatsApp). Envíalo por correo o comparte el enlace.', 409);
+    }
     // From the company's number, with the statement PDF attached
     result = await sendCompanyNotice({
       company,
