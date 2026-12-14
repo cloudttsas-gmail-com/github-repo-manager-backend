@@ -4,11 +4,11 @@ import Contract, { CLOSED_CONTRACT_STATUS } from '../models/Contract.js';
 import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
 import { planCandidates, resolveReminders } from './automaticNotices.service.js';
-import { alertRecipients, overdueQuotasByContract, previewLegalTriggers } from './legalFollowUp.service.js';
+import { overdueQuotasByContract, previewLegalTriggers } from './legalFollowUp.service.js';
 import { isNoticeEnabled } from './noticeSwitches.service.js';
 import { isWithinContactHours, nextContactWindow, resolveContactPolicy } from './contactPolicy.service.js';
 import { mobilePhone } from './campaignAudience.service.js';
-import { money } from './whatsappTemplates.service.js';
+import { companyWhatsAppAccount, money } from './whatsappTemplates.service.js';
 
 /**
  * A project's automatic WhatsApp messages stay paused while the data imported into it is reviewed.
@@ -65,18 +65,28 @@ export const resumeImportReview = async (companyId) => {
 // ---------------------------------------------------------------- review screen
 
 const REMINDER_NOTICES = ['cuota_por_vencer', 'cuota_vencida'];
+// Each list of the review shows at most this many items; `count` keeps the whole number
+const MAX_ITEMS = 50;
 const inForce = { status: { $not: CLOSED_CONTRACT_STATUS } };
 const tenantOf = (company) => company.tenantId?._id || company.tenantId;
 const lotLabel = (lot) => [lot?.manzana && `Mz ${lot.manzana}`, lot?.lotNumber && `Lote ${lot.lotNumber}`].filter(Boolean).join(' - ');
 
+/** Overdue quotas of every contract of the project, computed once and shared by the preview and the checks. */
+export const importReviewOverdue = (company, now = new Date()) => overdueQuotasByContract({ tenantId: tenantOf(company), companyId: company._id }, now);
+
 /**
- * What would go out once the pause is lifted, computed now and writing nothing: the quota reminders
- * not queued yet (only if the project turned them on and the notice is on), the buyers they reach,
- * the contracts that would go to para_requerimiento, the team alerts they bring and the contact window.
+ * What would go out once the pause is lifted, computed now and writing nothing:
+ * - the quota reminders not queued yet, only if the project turned them on, the notice is on and the
+ *   project has its WhatsApp number connected (as planQuotaReminders);
+ * - the buyers they reach;
+ * - the contracts that would go to para_requerimiento and the team alerts they bring (in Operix; by
+ *   WhatsApp too when `whatsapp`);
+ * - the contact window.
  */
-export const importReviewPreview = async (company, now = new Date()) => {
+export const importReviewPreview = async (company, now = new Date(), { overdue } = {}) => {
+  const whatsapp = Boolean(companyWhatsAppAccount(company));
   const reminders = { cuota_por_vencer: 0, cuota_vencida: 0 };
-  if (resolveReminders(company?.reminders).enabled) {
+  if (whatsapp && resolveReminders(company?.reminders).enabled) {
     const candidates = [...(await planCandidates(company, now)).values()]
       .filter((c) => REMINDER_NOTICES.includes(c.notice) && isNoticeEnabled(company, c.notice));
     const queued = new Set(candidates.length
@@ -85,20 +95,14 @@ export const importReviewPreview = async (company, now = new Date()) => {
     for (const candidate of candidates) if (!queued.has(candidate.key)) reminders[candidate.notice] += 1;
   }
 
-  const legal = await previewLegalTriggers(company, now);
-  let team = legal;
-  try {
-    team = legal * (await alertRecipients(company)).length;
-  } catch (error) {
-    console.error('[IMPORT REVIEW] alert recipients could not be counted:', error.message);
-  }
-
+  const legal = await previewLegalTriggers(company, now, { stats: overdue });
   const policy = resolveContactPolicy(company.contactPolicy);
   return {
     reminders,
     buyers: reminders.cuota_por_vencer + reminders.cuota_vencida,
-    legal,
-    team,
+    legal: legal.count,
+    team: legal.team,
+    whatsapp,
     window: { now: isWithinContactHours(now, policy), next: nextContactWindow(now, policy) },
   };
 };
@@ -106,9 +110,10 @@ export const importReviewPreview = async (company, now = new Date()) => {
 /**
  * Data worth a look before the messages go out, over the contracts in force of the project:
  * buyers without a valid mobile, contracts far behind, quotas worth zero and contracts whose quotas
- * do not add up to their value. Each check: { key, label, count, items: [{ clientId, contractId, name, lot, detail }] }.
+ * do not add up to their value. Each check: { key, label, count, items: [{ clientId, contractId, name, lot, detail }] },
+ * with at most MAX_ITEMS items.
  */
-export const importReviewChecks = async (company, now = new Date()) => {
+export const importReviewChecks = async (company, now = new Date(), { overdue } = {}) => {
   const tenantId = tenantOf(company);
   const contracts = await Contract.find({ tenantId, companyId: company._id, ...inForce })
     .select('client lot totalValue')
@@ -134,19 +139,20 @@ export const importReviewChecks = async (company, now = new Date()) => {
   }
 
   const ids = contracts.map((c) => c._id);
-  const overdue = ids.length ? await overdueQuotasByContract({ tenantId, companyId: company._id, contractIds: ids }, now) : new Map();
+  const stats = overdue || (ids.length ? await importReviewOverdue(company, now) : new Map());
   const heavy = contracts
-    .filter((c) => (overdue.get(String(c._id))?.overdueQuotas || 0) > 12)
-    .map((c) => item(c, `${overdue.get(String(c._id)).overdueQuotas} cuotas vencidas`));
+    .filter((c) => (stats.get(String(c._id))?.overdueQuotas || 0) > 12)
+    .map((c) => item(c, `${stats.get(String(c._id)).overdueQuotas} cuotas vencidas`));
 
+  // Only the three fields needed, no sort: the zero quotas are put in order below
   const sums = ids.length ? await Quota.aggregate([
     { $match: { tenantId: new mongoose.Types.ObjectId(String(tenantId)), companyId: company._id, contract: { $in: ids }, status: { $ne: QUOTA_CANCELLED } } },
-    { $sort: { number: 1 } },
+    { $project: { contract: 1, number: 1, value: { $ifNull: ['$value', 0] } } },
     {
       $group: {
         _id: '$contract',
-        total: { $sum: { $ifNull: ['$value', 0] } },
-        zero: { $push: { $cond: [{ $lte: [{ $ifNull: ['$value', 0] }, 0] }, '$number', '$$REMOVE'] } },
+        total: { $sum: '$value' },
+        zero: { $push: { $cond: [{ $lte: ['$value', 0] }, '$number', '$$REMOVE'] } },
       },
     },
   ]) : [];
@@ -156,13 +162,13 @@ export const importReviewChecks = async (company, now = new Date()) => {
   for (const contract of contracts) {
     const row = sumOf.get(String(contract._id));
     if (!row) continue;
-    for (const number of row.zero) zero.push(item(contract, `Cuota ${number}`));
+    for (const number of [...row.zero].sort((a, b) => a - b)) zero.push(item(contract, `Cuota ${number}`));
     if (Math.abs(row.total - (contract.totalValue || 0)) > 1) {
       mismatch.push(item(contract, `Cuotas ${money(row.total)} · contrato ${money(contract.totalValue)}`));
     }
   }
 
-  const check = (key, label, items) => ({ key, label, count: items.length, items });
+  const check = (key, label, items) => ({ key, label, count: items.length, items: items.slice(0, MAX_ITEMS) });
   return [
     check('no_phone', 'Compradores sin celular válido', [...noPhone.values()]),
     check('heavy_arrears', 'Contratos con más de 12 cuotas vencidas', heavy),

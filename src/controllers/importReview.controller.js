@@ -2,7 +2,9 @@ import Company from '../models/Company.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
-import { importReviewChecks, importReviewPreview, resumeImportReview } from '../services/importReview.service.js';
+import {
+  importReviewChecks, importReviewOverdue, importReviewPreview, resumeImportReview,
+} from '../services/importReview.service.js';
 import { kickNotices } from '../services/automaticNotices.service.js';
 
 /** Review of the active project after an import: its automatic messages wait until someone activates them. */
@@ -20,7 +22,8 @@ export const getImportReview = async (req, res, next) => {
     const review = company.importReview;
     if (!review?.pausedAt) return res.json({ success: true, data: { paused: false } });
     const now = new Date();
-    const [preview, checks] = await Promise.all([importReviewPreview(company, now), importReviewChecks(company, now)]);
+    const overdue = await importReviewOverdue(company, now);
+    const [preview, checks] = await Promise.all([importReviewPreview(company, now, { overdue }), importReviewChecks(company, now, { overdue })]);
     res.json({
       success: true,
       data: {

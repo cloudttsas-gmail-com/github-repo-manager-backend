@@ -145,14 +145,20 @@ export const projectTeam = async (company) => {
  * The people told by the alarm in this project today. With a contract, the commercial roles keep
  * only the seller of that contract (whether the role is on «Todos» or the person was picked).
  */
-export const alertRecipients = async (company, contract = null) => {
+export const alertRecipients = async (company, contract = null) => recipientsOfContract(await configuredRecipients(company), contract);
+
+/** The team members the project's settings pick for the alarm, before narrowing them to a contract. */
+export const configuredRecipients = async (company) => {
   const { roles, perRole } = resolveRecipients(company);
   if (!roles.length) return [];
   const team = await projectTeam(company);
+  return team.filter((m) => roles.includes(m.role) && (perRole[m.role] === 'all' || perRole[m.role].includes(String(m._id))));
+};
+
+/** Of the configured recipients, those told about one contract: commercial roles only for their own sale. */
+export const recipientsOfContract = (configured, contract = null) => {
   const sellerId = contract?.sellerId ? String(contract.sellerId) : null;
-  return team
-    .filter((m) => roles.includes(m.role) && (perRole[m.role] === 'all' || perRole[m.role].includes(String(m._id))))
-    .filter((m) => !contract || !OWN_SALES_ONLY_ROLES.includes(m.role) || (sellerId && String(m._id) === sellerId));
+  return configured.filter((m) => !contract || !OWN_SALES_ONLY_ROLES.includes(m.role) || (sellerId && String(m._id) === sellerId));
 };
 
 // ---------------------------------------------------------------- overdue
@@ -325,19 +331,31 @@ export const evaluateLegalFollowUp = async ({ company, contractIds, now = new Da
 };
 
 /**
- * How many contracts in force would go to para_requerimiento today: they meet the rule, have no
- * stage and no hold. Writes nothing and ignores the pause (the review after an import previews with it).
+ * What the round would do today, writing nothing and ignoring the pause (the review after an import
+ * previews with it): `count`, the contracts in force that meet the rule with no stage and no hold, and
+ * `team`, the alerts they bring, each contract told to its own recipients as sendLegalRequirementAlert
+ * does. `stats` (overdueQuotasByContract of the whole project) can be passed to avoid computing it again.
  */
-export const previewLegalTriggers = async (company, now = new Date()) => {
+export const previewLegalTriggers = async (company, now = new Date(), { stats } = {}) => {
+  const none = { count: 0, team: 0 };
   const rule = resolveLegalRule(company);
-  if (!rule.enabled) return 0;
+  if (!rule.enabled) return none;
   const tenantId = company.tenantId?._id || company.tenantId;
-  const stats = await overdueQuotasByContract({ tenantId, companyId: company._id }, now);
-  const behind = [...stats.entries()].filter(([, figures]) => meetsRule(figures, rule)).map(([id]) => toId(id));
-  if (!behind.length) return 0;
-  return Contract.countDocuments({
+  const figures = stats || await overdueQuotasByContract({ tenantId, companyId: company._id }, now);
+  const behind = [...figures.entries()].filter(([, row]) => meetsRule(row, rule)).map(([id]) => toId(id));
+  if (!behind.length) return none;
+  const contracts = await Contract.find({
     _id: { $in: behind }, tenantId, companyId: company._id, ...inForce, ...noStage, 'legalFollowUp.holdUntilCurrent': { $ne: true },
-  });
+  }).select('sellerId').lean();
+  if (!contracts.length) return none;
+  let team = contracts.length;
+  try {
+    const configured = await configuredRecipients(company);
+    team = contracts.reduce((sum, contract) => sum + recipientsOfContract(configured, contract).length, 0);
+  } catch (error) {
+    console.error('[LEGAL FOLLOW-UP] alert recipients could not be counted:', error.message);
+  }
+  return { count: contracts.length, team };
 };
 
 /** «Evaluar ahora» (and imported projects): every contract of the project, today. */

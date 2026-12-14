@@ -24,9 +24,9 @@ import { deliver, planQuotaReminders, processScheduledNotices } from '../src/ser
 import { deliverStatement } from '../src/controllers/statement.controller.js';
 import { sendTeamAccess } from '../src/services/teamAccess.service.js';
 import { buildStatementSummary } from '../src/services/statementSummary.service.js';
-import { evaluateLegalFollowUp, runLegalRequirementRound } from '../src/services/legalFollowUp.service.js';
+import { alertRecipients, evaluateLegalFollowUp, runLegalRequirementRound } from '../src/services/legalFollowUp.service.js';
 import {
-  isImportReviewPaused, pauseForImport, resumeImportReview, IMPORT_REVIEW_SKIP,
+  isImportReviewPaused, pauseForImport, resumeImportReview, importReviewPreview, IMPORT_REVIEW_SKIP,
 } from '../src/services/importReview.service.js';
 
 const stamp = Date.now();
@@ -342,6 +342,44 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
 
       expect(await ScheduledNotice.countDocuments({ companyId: project._id })).toBe(notices);
       expect((await Contract.findById(behind.contract._id).lean()).legalFollowUp?.stage ?? null).toBeNull();
+    });
+
+    it('counts each team alert as the real alert sends it: sellers only for their own sale', async () => {
+      const project = await newProject();
+      const sellers = [];
+      for (const tag of ['seller-one', 'seller-two']) {
+        const account = await UserAccount.create({ email: `${tag}.${stamp}@importreview.test`, passwordHash: password, fullName: `Asesor ${tag}`, phone: '3001112233', status: 'active' });
+        const user = await User.create({ accountId: account._id, tenantId: org.tenantId, role: 'vendedor', status: 'active' });
+        await UserCompany.create({ userId: user._id, companyId: project._id, tenantId: org.tenantId, role: 'vendedor' });
+        sellers.push(user);
+      }
+      const buyer = await sale(project, [[1, '2026-08-03'], [2, '2026-09-03'], [3, '2026-10-03']]);
+      await Quota.updateMany({ contract: buyer.contract._id }, { status: 'mora' });
+      await Contract.updateOne({ _id: buyer.contract._id }, { sellerId: sellers[0]._id });
+      const company = await Company.findById(project._id);
+
+      const everyone = await alertRecipients(company);
+      expect(everyone.filter((m) => m.role === 'vendedor')).toHaveLength(2);
+      const preview = await importReviewPreview(company, NOW);
+      expect(preview.legal).toBe(1);
+      expect(preview.team).toBe(everyone.length - 1);
+      expect(preview.team).toBe((await alertRecipients(company, await Contract.findById(buyer.contract._id).lean())).length);
+    });
+
+    it('previews no reminders without a connected WhatsApp number', async () => {
+      const project = await newProject({ reminders: { enabled: true, daysBefore: 3 }, integrations: {} });
+      await sale(project, [[1, '2026-11-19']]);
+      await sale(project, [[1, '2026-09-03'], [2, '2026-10-03'], [3, '2026-11-03']]);
+      const preview = await importReviewPreview(await Company.findById(project._id), NOW);
+      expect(preview.whatsapp).toBe(false);
+      expect(preview.reminders).toEqual({ cuota_por_vencer: 0, cuota_vencida: 0 });
+      expect(preview.buyers).toBe(0);
+
+      // The same project with its number connected would send them
+      await Company.updateOne({ _id: project._id }, { integrations: { whatsappConnectedAt: new Date(), whatsappAccessToken: 'token', whatsappPhoneId: `rphone${stamp}x${seq}` } });
+      const connected = await importReviewPreview(await Company.findById(project._id), NOW);
+      expect(connected.whatsapp).toBe(true);
+      expect(connected.reminders).toEqual({ cuota_por_vencer: 1, cuota_vencida: 1 });
     });
 
     it('lists the suspicious data', async () => {
