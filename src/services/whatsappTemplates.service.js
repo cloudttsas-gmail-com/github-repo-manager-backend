@@ -12,6 +12,7 @@ import { resolvePaymentPlanPolicy, toCalendarDate, dayInMonth, compareCalendar }
 import { isNoticeEnabled, switchKeyOf } from './noticeSwitches.service.js';
 import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.service.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
+import { isImportReviewPaused } from './importReview.service.js';
 
 /**
  * WhatsApp notices of each company to its buyers.
@@ -551,6 +552,16 @@ export const sendCompanyNotice = async ({ company, to, notice, values, force = f
     return { success: true, provider: 'disabled' };
   }
   if (!force) {
+    // Paused while imported data is reviewed: never held (nothing to send by hand later), except the access code
+    if (notice !== 'codigo' && await isImportReviewPaused(company)) {
+      return {
+        success: false,
+        provider: 'paused',
+        skipped: true,
+        paused: true,
+        error: 'Los mensajes automáticos de este proyecto están en pausa mientras se revisan los datos importados',
+      };
+    }
     const switchedOff = !isNoticeEnabled(company, switchKeyOf(notice));
     const client = clientId ? { noticeExclusions: await clientExclusionsOf(clientId) } : null;
     const excluded = isClientExcluded(client, notice, 'auto');

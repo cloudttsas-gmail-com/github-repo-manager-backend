@@ -135,6 +135,12 @@ const companySchema = new mongoose.Schema({
     }, { _id: false }),
     default: undefined,
   },
+  // Automatic WhatsApp messages are paused while imported data is reviewed (importReview.service.js); missing = not paused
+  importReview: {
+    pausedAt: Date,
+    by: { accountId: mongoose.Schema.Types.Mixed, name: String, email: String, role: String, ip: String },
+    file: String,
+  },
   // Quota reminders Operix sends on its own by WhatsApp (operix_cuota_por_vencer / operix_cuota_vencida); off until the project turns them on
   reminders: {
     enabled: { type: Boolean, default: false },

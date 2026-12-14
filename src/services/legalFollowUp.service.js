@@ -13,6 +13,7 @@ import { bogotaDay } from './statementSummary.service.js';
 import { companyWhatsAppAccount, sendCompanyNotice, propertyName } from './whatsappTemplates.service.js';
 import { roleName } from './deadlineNotice.service.js';
 import { graceRules } from './businessCalendar.service.js';
+import { isImportReviewPaused } from './importReview.service.js';
 
 /**
  * «Alarma: para requerimiento». A contract that falls behind the project rule (3 overdue quotas by
@@ -256,6 +257,8 @@ const noStage = { $or: [{ 'legalFollowUp.stage': null }, { 'legalFollowUp.stage'
  */
 export const evaluateLegalFollowUp = async ({ company, contractIds, now = new Date() }) => {
   const result = { evaluated: 0, triggered: 0, cleared: 0, released: 0, alerts: [] };
+  // Paused while imported data is reviewed: no contract changes stage
+  if (await isImportReviewPaused(company)) return { ...result, paused: true };
   const rule = resolveLegalRule(company);
   const tenantId = company.tenantId?._id || company.tenantId;
   const scope = { tenantId, companyId: company._id, ...inForce };

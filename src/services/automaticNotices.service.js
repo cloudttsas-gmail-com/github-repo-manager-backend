@@ -15,6 +15,7 @@ import { daysLate, nonBusinessReason, payByDay } from '../utils/businessDays.js'
 import { graceRules, payByRules } from './businessCalendar.service.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { isNoticeEnabled } from './noticeSwitches.service.js';
+import { isImportReviewPaused, IMPORT_REVIEW_SKIP } from './importReview.service.js';
 import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.service.js';
 import { RECIPIENT_NOT_ALLOWED } from '../utils/recipientAllowlist.js';
 
@@ -172,6 +173,7 @@ export const pickQuotaReminder = ({ quotas, companyId, daysBefore, now = new Dat
  * One reminder per contract and run, chosen by pickQuotaReminder. Returns how many were queued.
  */
 export const planQuotaReminders = async (company, now = new Date()) => {
+  if (await isImportReviewPaused(company)) return 0;
   const reminders = resolveReminders(company?.reminders);
   if (!reminders.enabled || !companyWhatsAppAccount(company)) return 0;
   const oldest = new Date(now.getTime() - PLANNER_LOOKBACK_DAYS * DAY_MS);
@@ -317,6 +319,9 @@ export const deliver = async (notice, company, policy, now) => {
     // A person decided to send it: the project switch and the buyer's automatic exclusion do not
     // stop it, the manual exclusion does (and the opt-out, weekly limit… below)
     if (isClientExcluded(buyer, notice.notice, 'manual')) return skip(notice, 'client_excluded');
+  } else if (await isImportReviewPaused(company)) {
+    // Paused while imported data is reviewed: left out, never held
+    return skip(notice, IMPORT_REVIEW_SKIP);
   } else if (!isNoticeEnabled(company, notice.notice) || isClientExcluded(buyer, notice.notice, 'auto')) {
     // Turned off in the project, or this buyer left out of its automatic send: kept for a manual send
     // (checked again when listed), unless the team also left the buyer out of the manual ones
