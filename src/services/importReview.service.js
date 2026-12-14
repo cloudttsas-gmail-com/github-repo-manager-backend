@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import Company from '../models/Company.js';
+import Campaign from '../models/Campaign.js';
 import Contract, { CLOSED_CONTRACT_STATUS } from '../models/Contract.js';
 import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
@@ -18,6 +19,8 @@ import { companyWhatsAppAccount, money } from './whatsappTemplates.service.js';
 
 // skipReason of an automatic notice left out because its project was paused
 export const IMPORT_REVIEW_SKIP = 'import_review';
+// Notice of a scheduled send (Campaign) whose time came while its project was paused
+export const CAMPAIGN_HELD_NOTICE = 'Retenida: revisión de datos importados';
 
 // A document or an object with `_id` gives its id; an object without one (not a saved project) gives none
 const idOf = (companyOrId) => {
@@ -59,6 +62,8 @@ export const resumeImportReview = async (companyId) => {
     { $unset: { importReview: 1, legalRequirementRunDay: 1 } },
     { new: false, projection: { importReview: 1 } },
   ).lean();
+  // The held sends go out on the next round of the queue
+  if (before) await Campaign.updateMany({ companyId, status: 'scheduled', notice: CAMPAIGN_HELD_NOTICE }, { $set: { notice: null } });
   return { resumed: Boolean(before), review: before?.importReview || null };
 };
 
@@ -79,6 +84,7 @@ export const importReviewOverdue = (company, now = new Date()) => overdueQuotasB
  * - the quota reminders not queued yet, only if the project turned them on, the notice is on and the
  *   project has its WhatsApp number connected (as planQuotaReminders);
  * - the buyers they reach;
+ * - the scheduled sends held now and those due later;
  * - the contracts that would go to para_requerimiento and the team alerts they bring (in Operix; by
  *   WhatsApp too when `whatsapp`);
  * - the contact window.
@@ -96,6 +102,12 @@ export const importReviewPreview = async (company, now = new Date(), { overdue }
   }
 
   const legal = await previewLegalTriggers(company, now, { stats: overdue });
+  // Scheduled sends (not «Enviar ahora»): held now, and those whose time comes during the review
+  const scheduled = { companyId: company._id, status: 'scheduled', sendNow: { $ne: true } };
+  const [held, upcoming] = await Promise.all([
+    Campaign.countDocuments({ ...scheduled, scheduledAt: { $lte: now } }),
+    Campaign.countDocuments({ ...scheduled, scheduledAt: { $gt: now } }),
+  ]);
   const policy = resolveContactPolicy(company.contactPolicy);
   return {
     reminders,
@@ -103,6 +115,7 @@ export const importReviewPreview = async (company, now = new Date(), { overdue }
     legal: legal.count,
     team: legal.team,
     whatsapp,
+    campaigns: { held, upcoming },
     window: { now: isWithinContactHours(now, policy), next: nextContactWindow(now, policy) },
   };
 };

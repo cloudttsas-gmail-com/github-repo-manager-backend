@@ -5,7 +5,8 @@ import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import {
   importReviewChecks, importReviewOverdue, importReviewPreview, resumeImportReview,
 } from '../services/importReview.service.js';
-import { kickNotices } from '../services/automaticNotices.service.js';
+import { kickNotices, planProjectReminders } from '../services/automaticNotices.service.js';
+import { kickCampaigns } from '../services/campaignSender.service.js';
 
 /** Review of the active project after an import: its automatic messages wait until someone activates them. */
 
@@ -50,7 +51,13 @@ export const resumeReview = async (req, res, next) => {
         details: { pausedAt: review?.pausedAt, pausedBy: review?.by?.name, file: review?.file },
       });
     }
-    kickNotices();
+    if (resumed) {
+      // Today's reminders are queued now instead of at the next hourly round, and the held sends go on
+      planProjectReminders(company._id);
+      kickCampaigns();
+    } else {
+      kickNotices();
+    }
     res.json({ success: true, data: { resumed } });
   } catch (error) { next(error); }
 };

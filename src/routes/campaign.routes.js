@@ -206,7 +206,7 @@ router.post('/', canSend, async (req, res, next) => {
     const campaign = await Campaign.create({
       tenantId, companyId, name,
       template: { name: template.name, language: template.language, category: template.category },
-      filters, exclusions, excluded: audience.excluded, scheduledAt,
+      filters, exclusions, excluded: audience.excluded, scheduledAt, sendNow: !req.body?.scheduledAt,
       estimatedCostUsd: estimateCostUsd(template.category, audience.recipients.length),
       createdBy: userId, createdByName: userName,
     });

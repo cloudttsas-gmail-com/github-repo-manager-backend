@@ -14,6 +14,10 @@ import Quota from '../src/models/Quota.js';
 import Lot from '../src/models/Lot.js';
 import ScheduledNotice from '../src/models/ScheduledNotice.js';
 import AuditLog from '../src/models/AuditLog.js';
+import Campaign from '../src/models/Campaign.js';
+import CampaignRecipient from '../src/models/CampaignRecipient.js';
+import { processCampaigns } from '../src/services/campaignSender.service.js';
+import { isWithinContactHours, resolveContactPolicy } from '../src/services/contactPolicy.service.js';
 import { generateAccessToken } from '../src/utils/jwt.js';
 import { PERMISSIONS, ROLE_PERMISSIONS } from '../src/config/permissions.js';
 import { bogotaDay } from '../src/services/statementSummary.service.js';
@@ -26,7 +30,7 @@ import { sendTeamAccess } from '../src/services/teamAccess.service.js';
 import { buildStatementSummary } from '../src/services/statementSummary.service.js';
 import { alertRecipients, evaluateLegalFollowUp, runLegalRequirementRound } from '../src/services/legalFollowUp.service.js';
 import {
-  isImportReviewPaused, pauseForImport, resumeImportReview, importReviewPreview, IMPORT_REVIEW_SKIP,
+  isImportReviewPaused, pauseForImport, resumeImportReview, importReviewPreview, IMPORT_REVIEW_SKIP, CAMPAIGN_HELD_NOTICE,
 } from '../src/services/importReview.service.js';
 
 const stamp = Date.now();
@@ -114,6 +118,8 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
     if (original.allowed === undefined) delete process.env.WHATSAPP_ALLOWED_RECIPIENTS; else process.env.WHATSAPP_ALLOWED_RECIPIENTS = original.allowed;
     const tenantIds = [org?.tenantId].filter(Boolean);
     await ScheduledNotice.deleteMany({ tenantId: { $in: tenantIds } });
+    await CampaignRecipient.deleteMany({ tenantId: { $in: tenantIds } });
+    await Campaign.deleteMany({ tenantId: { $in: tenantIds } });
     await AuditLog.deleteMany({ tenantId: { $in: tenantIds } });
     await Client.deleteMany({ tenantId: { $in: tenantIds } });
     await Contract.deleteMany({ tenantId: { $in: tenantIds } });
@@ -458,5 +464,111 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
       expect(await AuditLog.countDocuments({ companyId: project._id, action: 'IMPORT_REVIEW_RESUME' })).toBe(1);
       expect(await reviewOf(project)).toEqual({ paused: false });
     });
+  });
+
+  describe('scheduled campaigns during the review', () => {
+    const TEMPLATE = { name: 'aviso_general', language: 'es', status: 'APPROVED', category: 'UTILITY', components: [{ type: 'BODY', text: 'Hola {{nombre_comprador}}' }] };
+    // A moment inside the default contact hours, after now (the campaigns are due at creation)
+    let at = new Date(Date.now() + 60 * 1000);
+    while (!isWithinContactHours(at, resolveContactPolicy())) at = new Date(at.getTime() + 60 * 60 * 1000);
+    const atNow = () => at;
+    let getTemplates;
+
+    beforeAll(() => {
+      getTemplates = whatsappService.getTemplates;
+      whatsappService.getTemplates = async () => [TEMPLATE];
+    });
+    afterAll(() => { whatsappService.getTemplates = getTemplates; });
+
+    const campaignFor = async (project, buyer, extra = {}) => {
+      const campaign = await Campaign.create({
+        tenantId: org.tenantId, companyId: project._id, name: `Envío ${seq}`,
+        template: { name: TEMPLATE.name, language: 'es', category: 'UTILITY' }, filters: { mora: 'all' },
+        scheduledAt: new Date(Date.now() - 60 * 1000), createdBy: new mongoose.Types.ObjectId(), ...extra,
+      });
+      await CampaignRecipient.create({
+        tenantId: org.tenantId, companyId: project._id, campaignId: campaign._id, clientId: buyer.client._id, contractId: buyer.contract._id, phone: `+57${buyer.client.phone}`,
+      });
+      return campaign;
+    };
+    // A round can be skipped while another one (started by a route) is still running: retry until it shows
+    const roundUntil = async (done) => {
+      for (let round = 0; round < 40; round += 1) {
+        await processCampaigns(atNow);
+        if (await done()) return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    const campaignOf = (campaign) => Campaign.findById(campaign._id).lean();
+
+    it('holds a scheduled campaign while paused and sends it after resume', async () => {
+      const project = await newProject();
+      const buyer = await sale(project, [[1, '2027-01-10']]);
+      await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
+      const campaign = await campaignFor(project, buyer);
+
+      await roundUntil(async () => (await campaignOf(campaign)).notice === CAMPAIGN_HELD_NOTICE);
+      const held = await campaignOf(campaign);
+      expect(held).toMatchObject({ status: 'scheduled', notice: CAMPAIGN_HELD_NOTICE });
+      expect(held.scheduledAt.getTime()).toBe(campaign.scheduledAt.getTime());
+      expect(sent).toHaveLength(0);
+
+      await resumeImportReview(project._id);
+      expect((await campaignOf(campaign)).notice ?? null).toBeNull();
+      await roundUntil(async () => (await campaignOf(campaign)).status === 'sent');
+      expect((await campaignOf(campaign)).status).toBe('sent');
+      expect(sent).toHaveLength(1);
+    });
+
+    it('send-now campaigns are not held', async () => {
+      const project = await newProject();
+      const buyer = await sale(project, [[1, '2027-01-10']]);
+      await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
+      const campaign = await campaignFor(project, buyer, { sendNow: true });
+
+      await roundUntil(async () => (await campaignOf(campaign)).status === 'sent');
+      const done = await campaignOf(campaign);
+      expect(done.status).toBe('sent');
+      expect(done.notice ?? null).toBeNull();
+      expect(sent).toHaveLength(1);
+    });
+
+    it('preview counts held and upcoming campaigns', async () => {
+      const project = await newProject();
+      const buyer = await sale(project, [[1, '2027-01-10']]);
+      await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
+      await campaignFor(project, buyer);
+      await campaignFor(project, buyer, { scheduledAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000) });
+      // Neither a send-now one nor a cancelled one counts
+      await campaignFor(project, buyer, { sendNow: true });
+      await campaignFor(project, buyer, { status: 'cancelled' });
+
+      const res = await request(app).get(`/api/import-review?companyId=${project._id}`).set('Authorization', `Bearer ${org.token}`);
+      expect(res.body.data.preview.campaigns).toEqual({ held: 1, upcoming: 1 });
+    });
+  });
+
+  it('plans the reminders right away when the review is activated', async () => {
+    const today = bogotaDay(new Date());
+    const shift = (n) => {
+      const date = new Date(`${today}T12:00:00Z`);
+      date.setUTCDate(date.getUTCDate() + n);
+      return date.toISOString().slice(0, 10);
+    };
+    let soon = 2;
+    while (!isBusinessDay(shift(soon))) soon += 1;
+    const project = await newProject({ reminders: { enabled: true, daysBefore: 5 } });
+    const buyer = await sale(project, [[1, shift(soon)]]);
+    await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
+
+    const res = await request(app).post(`/api/import-review/resume?companyId=${project._id}`).set('Authorization', `Bearer ${org.token}`);
+    expect(res.body.data.resumed).toBe(true);
+    // Planned in the background, without waiting for the hourly round
+    let planned = 0;
+    for (let tries = 0; tries < 60 && !planned; tries += 1) {
+      planned = await ScheduledNotice.countDocuments({ quotaId: buyer.quotas[0]._id, notice: 'cuota_por_vencer' });
+      if (!planned) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(planned).toBe(1);
   });
 });

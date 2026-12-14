@@ -421,6 +421,22 @@ export const startNoticeWorker = () => {
   timer.unref?.();
 };
 
+/**
+ * Plans one project's reminders right away, in the background (after «Activar» in the review after an
+ * import), then sends what is due. Errors are only logged. Returns the work, for whoever wants to wait.
+ */
+export const planProjectReminders = (companyId, now = () => new Date()) => new Promise((resolve) => { setImmediate(resolve); })
+  .then(async () => {
+    if (process.env.ENABLE_NOTIFICATIONS !== 'true') return 0;
+    const company = await Company.findById(companyId);
+    return company ? await planQuotaReminders(company, now()) : 0;
+  })
+  .catch((error) => {
+    console.error('[NOTICES] reminders could not be planned for a project:', error.message);
+    return 0;
+  })
+  .finally(() => kickNotices());
+
 /** Sends right away what was just queued, if the project is inside its hours. Never in tests. */
 export const kickNotices = () => {
   if (process.env.NODE_ENV === 'test' || !timer) return;

@@ -8,6 +8,7 @@ import { companyWhatsAppAccount } from './whatsappTemplates.service.js';
 import { campaignTemplates, lastPayments, recipientValues, sendComponents } from './campaignTemplates.service.js';
 import { buildAudience } from './campaignAudience.service.js';
 import { isWithinContactHours, nextContactWindow, resolveContactPolicy, weeklyWhatsAppContacts } from './contactPolicy.service.js';
+import { CAMPAIGN_HELD_NOTICE, isImportReviewPaused } from './importReview.service.js';
 
 const BATCH = 25;
 // Messages a send may take in one round, so a big send never holds back the others
@@ -156,6 +157,13 @@ export const processCampaigns = async (now = () => new Date()) => {
     );
     const due = await Campaign.find({ status: { $in: ['scheduled', 'sending'] }, scheduledAt: { $lte: now() } }).sort({ scheduledAt: 1 }).lean();
     for (const campaign of due) {
+      // A scheduled send waits while the project's imported data is reviewed; «Enviar ahora» never does
+      if (campaign.status === 'scheduled' && !campaign.sendNow && await isImportReviewPaused(campaign.companyId)) {
+        if (campaign.notice !== CAMPAIGN_HELD_NOTICE) {
+          await Campaign.updateOne({ _id: campaign._id, status: 'scheduled' }, { notice: CAMPAIGN_HELD_NOTICE });
+        }
+        continue;
+      }
       const company = await Company.findById(campaign.companyId).select('contactPolicy').lean();
       const policy = resolveContactPolicy(company?.contactPolicy);
       if (!isWithinContactHours(now(), policy)) {
@@ -164,7 +172,7 @@ export const processCampaigns = async (now = () => new Date()) => {
         continue;
       }
       if (campaign.status === 'scheduled') {
-        const started = await Campaign.findOneAndUpdate({ _id: campaign._id, status: 'scheduled' }, { status: 'sending', startedAt: new Date() }, { new: true }).lean();
+        const started = await Campaign.findOneAndUpdate({ _id: campaign._id, status: 'scheduled' }, { status: 'sending', startedAt: new Date(), notice: null }, { new: true }).lean();
         if (!started) continue;
       }
       try {
