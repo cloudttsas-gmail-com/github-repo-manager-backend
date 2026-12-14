@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import Tenant from '../models/Tenant.js';
@@ -677,14 +678,26 @@ export const refreshTokenHandler = async (req, res, next) => {
       return next(new AppError('Tu cuenta no está activa. Inicia sesión de nuevo.', 401));
     }
 
-    // Find the most recent active membership
-    const membership = await User.findOne({
-      accountId: account._id,
-      status: 'active',
-    }).sort({ updatedAt: -1 });
-
+    // The session's inmobiliaria (sent by the app) keeps a multi-team account in the team it was
+    // working in; without it, or without an active access there, the most recent membership is used
+    const { tenantId } = req.body || {};
+    let membership = null;
+    if (typeof tenantId === 'string' && mongoose.isValidObjectId(tenantId)) {
+      membership = await User.findOne({ accountId: account._id, tenantId, status: 'active' })
+        .populate('tenantId', MEMBERSHIP_TENANT_FIELDS);
+    }
     if (!membership) {
+      membership = await User.findOne({
+        accountId: account._id,
+        status: 'active',
+      }).sort({ updatedAt: -1 }).populate('tenantId', MEMBERSHIP_TENANT_FIELDS);
+    }
+
+    if (!membership || !membership.tenantId) {
       return next(new AppError('No tienes un acceso activo', 401));
+    }
+    if (membership.tenantId.status === 'suspended') {
+      return next(new AppError('Esta inmobiliaria está suspendida', 403));
     }
 
     const payload = await buildTokenPayload(account, membership);
@@ -695,7 +708,7 @@ export const refreshTokenHandler = async (req, res, next) => {
 
     res.json({
       success: true,
-      data: { accessToken },
+      data: { user: buildUserResponse(account, membership), accessToken },
     });
   } catch (error) {
     clearTokenCookies(res);
