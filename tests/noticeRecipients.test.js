@@ -221,6 +221,23 @@ describe('Notice recipients', () => {
       expect(res.rows[0].quota.id).toBe(String(quotas[1]._id));
     });
 
+    it('lists a contract between overdue steps under cuota_por_vencer, as the planner picks it', async () => {
+      await newProject();
+      // 25 days late: past the window of step 15 and before step 30, the planner sends the upcoming reminder
+      const gap = await person('Quique Entre Pasos');
+      const { quotas } = await sale(gap, '1', [[1, '2026-10-23'], [2, '2026-11-20']]);
+      // 11 days late: inside the window of step 8, the planner sends cuota_vencida instead
+      const onStep = await person('Rita En Paso');
+      await sale(onStep, '2', [[1, '2026-11-06'], [2, '2026-11-20']]);
+
+      const res = await list('cuota_por_vencer', { days: 5 });
+      expect(res.rows.map((r) => r.name)).toEqual(['Quique Entre Pasos']);
+      expect(res.rows[0]).toMatchObject({ quota: { id: String(quotas[1]._id) }, daysOverdue: 25 });
+      expect((await list('cuota_por_vencer', { days: 2 })).rows).toHaveLength(0);
+      // Both still appear under cuota_vencida, for a manual send
+      expect((await list('cuota_vencida')).rows.map((r) => r.name).sort()).toEqual(['Quique Entre Pasos', 'Rita En Paso']);
+    });
+
     it('skips a quota due today or in grace to find the next one in the window', async () => {
       await newProject();
       const today = await person('Nora Hoy');

@@ -128,22 +128,52 @@ export const queueRejectedPaymentNotice = async (attempt) => {
 };
 
 /**
+ * The reminder the planner picks today for ONE contract, from its quotas and the date only (not from
+ * what was already sent): the oldest overdue quota on its step (`cuota_vencida`, with `step`), or else
+ * the quota whose day to pay (`payByDay`) comes first within `daysBefore` days (`cuota_por_vencer`,
+ * with `due`), or null. Quotas paid, cancelled, without balance, older than PLANNER_LOOKBACK_DAYS or
+ * past the fetch margin are ignored, as the planner never loads them.
+ * Returns { notice, key, quota, order, step } | { notice, key, quota, order, due } | null.
+ */
+export const pickQuotaReminder = ({ quotas, companyId, daysBefore, now = new Date() }) => {
+  const today = bogotaDay(now);
+  const lastDay = bogotaDay(new Date(now.getTime() + daysBefore * DAY_MS));
+  const oldest = new Date(now.getTime() - PLANNER_LOOKBACK_DAYS * DAY_MS);
+  // A run of non-business days (a Saturday holiday, Sunday and a Monday holiday) moves the day to pay
+  // a few days before the due date: look a week more and let payByDay decide
+  const newest = new Date(now.getTime() + (daysBefore + 1 + NON_BUSINESS_MARGIN_DAYS) * DAY_MS);
+  let picked = null;
+  for (const quota of quotas || []) {
+    if (!quota.dueDate || SETTLED_QUOTA_STATUSES.includes(quota.status) || quotaPendingAmount(quota) <= 0) continue;
+    const dueAt = new Date(quota.dueDate);
+    if (dueAt < oldest || dueAt > newest) continue;
+    const due = bogotaDay(quota.dueDate);
+    const payBy = payByDay(due, payByRules(companyId));
+    const late = daysLate(quota.dueDate, now, graceRules(companyId));
+    let reminder = null;
+    if (late >= 1) {
+      const step = [...OVERDUE_STEPS].reverse().find((s) => s <= late);
+      if (step && late - step < STEP_WINDOW_DAYS) reminder = { notice: 'cuota_vencida', key: `cuota_vencida:${quota._id}:${step}`, order: -late, step };
+    } else if (due > today && payBy >= today && payBy <= lastDay) {
+      reminder = { notice: 'cuota_por_vencer', key: `cuota_por_vencer:${quota._id}:${due}`, order: daysBetween(today, payBy), due };
+    }
+    if (reminder && (!picked || reminder.order < picked.order)) picked = { ...reminder, quota };
+  }
+  return picked;
+};
+
+/**
  * Queues today's quota reminders of a project that turned them on: the quotas due in the next
  * `daysBefore` days (`operix_cuota_por_vencer`) and the overdue ones on their step (`operix_cuota_vencida`).
  * A quota due on a Sunday or a holiday counts those days from the day the buyer is asked to pay by
  * (the last business day before, `payByDay`), so the reminder arrives while there is still a contact
  * window: with «1 day before» and a Monday holiday it goes out on Friday instead of being lost.
- * One reminder per contract and run: its oldest overdue quota, or else the next one to fall due.
- * Returns how many were queued.
+ * One reminder per contract and run, chosen by pickQuotaReminder. Returns how many were queued.
  */
 export const planQuotaReminders = async (company, now = new Date()) => {
   const reminders = resolveReminders(company?.reminders);
   if (!reminders.enabled || !companyWhatsAppAccount(company)) return 0;
-  const today = bogotaDay(now);
-  const lastDay = bogotaDay(new Date(now.getTime() + reminders.daysBefore * DAY_MS));
   const oldest = new Date(now.getTime() - PLANNER_LOOKBACK_DAYS * DAY_MS);
-  // A run of non-business days (a Saturday holiday, Sunday and a Monday holiday) moves the day to pay
-  // a few days before the due date: fetch a week more and let payByDay decide
   const newest = new Date(now.getTime() + (reminders.daysBefore + 1 + NON_BUSINESS_MARGIN_DAYS) * DAY_MS);
 
   const quotas = await Quota.find({
@@ -156,23 +186,16 @@ export const planQuotaReminders = async (company, now = new Date()) => {
     .select('client status').lean();
   const contractOf = new Map(contracts.filter((c) => c.client && !CLOSED_CONTRACT.test(c.status || '')).map((c) => [String(c._id), c]));
 
-  const candidates = new Map();
+  const quotasByContract = new Map();
   for (const quota of open) {
-    const contract = contractOf.get(String(quota.contract));
-    if (!contract) continue;
-    const due = bogotaDay(quota.dueDate);
-    const payBy = payByDay(due, payByRules(company._id));
-    const late = daysLate(quota.dueDate, now, graceRules(company._id));
-    let reminder = null;
-    if (late >= 1) {
-      const step = [...OVERDUE_STEPS].reverse().find((s) => s <= late);
-      if (step && late - step < STEP_WINDOW_DAYS) reminder = { notice: 'cuota_vencida', key: `cuota_vencida:${quota._id}:${step}`, order: -late };
-    } else if (due > today && payBy >= today && payBy <= lastDay) {
-      reminder = { notice: 'cuota_por_vencer', key: `cuota_por_vencer:${quota._id}:${due}`, order: daysBetween(today, payBy) };
-    }
-    if (!reminder) continue;
-    const current = candidates.get(String(contract._id));
-    if (!current || reminder.order < current.order) candidates.set(String(contract._id), { ...reminder, quota, contract });
+    if (!contractOf.has(String(quota.contract))) continue;
+    const list = quotasByContract.get(String(quota.contract));
+    if (list) list.push(quota); else quotasByContract.set(String(quota.contract), [quota]);
+  }
+  const candidates = new Map();
+  for (const [contractId, list] of quotasByContract) {
+    const reminder = pickQuotaReminder({ quotas: list, companyId: company._id, daysBefore: reminders.daysBefore, now });
+    if (reminder) candidates.set(contractId, { ...reminder, contract: contractOf.get(contractId) });
   }
 
   let queued = 0;

@@ -4,13 +4,13 @@ import Contract, { CLOSED_CONTRACT_STATUS } from '../models/Contract.js';
 import Quota, { SETTLED_QUOTA_STATUSES } from '../models/Quota.js';
 import StatementDelivery from '../models/StatementDelivery.js';
 import AppError from '../utils/AppError.js';
-import { daysLate, payByDay } from '../utils/businessDays.js';
-import { graceRules, payByRules } from './businessCalendar.service.js';
+import { daysLate } from '../utils/businessDays.js';
+import { graceRules } from './businessCalendar.service.js';
 import { MORA_RANGES, mobilePhone } from './campaignAudience.service.js';
-import { bogotaDay, lotLabel, quotaPendingAmount } from './statementSummary.service.js';
+import { lotLabel, quotaPendingAmount } from './statementSummary.service.js';
 import { exclusionStateOf } from './clientNoticeExclusions.service.js';
 import { listNoticeSwitches } from './noticeSwitches.service.js';
-import { PLANNER_LOOKBACK_DAYS, resolveReminders } from './automaticNotices.service.js';
+import { pickQuotaReminder, resolveReminders } from './automaticNotices.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_PAGE_SIZE = 200;
@@ -61,26 +61,17 @@ const daysAheadOf = (days, company) => {
 };
 
 /**
- * Per active contract: its open quotas read as the automatic planner reads them (planQuotaReminders):
- * the oldest overdue one (daysLate ≥ 1), whether one is overdue inside the planner's lookback, the
- * next one not overdue (shown by the other notices) and the next one due after today (the reminder's).
+ * Per active contract: its open quotas, the oldest overdue one (daysLate ≥ 1) and the next one not
+ * overdue (shown by the notices that are not about one quota).
  */
 const contractState = (quotas, now, companyId) => {
   const rules = graceRules(companyId);
-  const today = bogotaDay(now);
-  const lookback = new Date(now.getTime() - PLANNER_LOOKBACK_DAYS * DAY_MS);
-  const byDueDate = (a, b) => new Date(a.quota.dueDate) - new Date(b.quota.dueDate);
   const open = quotas.filter((q) => !SETTLED_QUOTA_STATUSES.includes(q.status) && quotaPendingAmount(q) > 0)
     .map((q) => ({ quota: q, late: daysLate(q.dueDate, now, rules) }));
   const overdue = open.filter((item) => item.late >= 1).sort((a, b) => b.late - a.late);
-  const inTime = open.filter((item) => item.late < 1 && item.quota.dueDate).sort(byDueDate);
-  return {
-    oldest: overdue[0] || null,
-    // The planner never loads quotas due before its lookback, so they do not stop a reminder
-    recentOverdue: overdue.some((item) => item.quota.dueDate && new Date(item.quota.dueDate) >= lookback),
-    next: inTime[0] || null,
-    upcoming: inTime.find((item) => bogotaDay(item.quota.dueDate) > today) || null,
-  };
+  const next = open.filter((item) => item.late < 1 && item.quota.dueDate)
+    .sort((a, b) => new Date(a.quota.dueDate) - new Date(b.quota.dueDate))[0] || null;
+  return { oldest: overdue[0] || null, next };
 };
 
 const quotaOf = (quota) => (quota ? {
@@ -128,8 +119,8 @@ const matchesSearch = (row, client, search) => {
 /**
  * Who a notice of the project goes to: one row per active contract, with the quota the notice talks
  * about, the automatic switch of the buyer and whether a manual send can reach them.
- * - cuota_por_vencer: contracts without an overdue quota inside the planner's lookback whose next quota
- *   due after today has its day to pay (payByDay) between today and today + `days`, as the planner decides it.
+ * - cuota_por_vencer: contracts for which the planner's own choice (pickQuotaReminder, with `days` days
+ *   ahead) is a cuota_por_vencer reminder; the row carries that quota.
  * - cuota_vencida: contracts with overdue quotas in the `mora` range; the row carries the oldest one.
  * - estado_cuenta and event notices: every active contract.
  * Filters by `search` (name, document or lot), sorts by name and property, then pages in memory.
@@ -159,18 +150,17 @@ export const listNoticeRecipients = async (company, notice, { days, mora, search
     if (list) list.push(q); else quotasByContract.set(String(q.contract), [q]);
   });
 
-  const today = bogotaDay(now);
-  const lastDay = bogotaDay(new Date(now.getTime() + daysAheadOf(days, company) * DAY_MS));
+  const daysBefore = daysAheadOf(days, company);
   const selected = [];
   contracts.forEach((contract) => {
-    const { oldest, recentOverdue, next, upcoming } = contractState(quotasByContract.get(String(contract._id)) || [], now, company._id);
+    const contractQuotas = quotasByContract.get(String(contract._id)) || [];
+    const { oldest, next } = contractState(contractQuotas, now, company._id);
     let quota = oldest?.quota || next?.quota || null;
     if (notice === 'cuota_por_vencer') {
-      if (recentOverdue || !upcoming) return;
-      const due = bogotaDay(upcoming.quota.dueDate);
-      const payBy = payByDay(due, payByRules(company._id));
-      if (!(payBy >= today && payBy <= lastDay)) return;
-      quota = upcoming.quota;
+      // Exactly the reminder the planner would pick today for this contract with `days` days ahead
+      const reminder = pickQuotaReminder({ quotas: contractQuotas, companyId: company._id, daysBefore, now });
+      if (reminder?.notice !== 'cuota_por_vencer') return;
+      quota = reminder.quota;
     } else if (notice === 'cuota_vencida') {
       if (!oldest) return;
       if (range && (oldest.late < range[0] || oldest.late > range[1])) return;
