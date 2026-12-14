@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import request from 'supertest';
 import mongoose from 'mongoose';
+import XLSX from 'xlsx';
 import app from '../src/app.js';
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
@@ -12,13 +13,18 @@ import Contract from '../src/models/Contract.js';
 import Quota from '../src/models/Quota.js';
 import Lot from '../src/models/Lot.js';
 import ScheduledNotice from '../src/models/ScheduledNotice.js';
+import AuditLog from '../src/models/AuditLog.js';
+import { generateAccessToken } from '../src/utils/jwt.js';
+import { PERMISSIONS, ROLE_PERMISSIONS } from '../src/config/permissions.js';
+import { bogotaDay } from '../src/services/statementSummary.service.js';
+import { isBusinessDay } from '../src/utils/businessDays.js';
 import { whatsappService } from '../src/services/whatsapp.service.js';
 import { sendCompanyNotice } from '../src/services/whatsappTemplates.service.js';
 import { deliver, planQuotaReminders, processScheduledNotices } from '../src/services/automaticNotices.service.js';
 import { deliverStatement } from '../src/controllers/statement.controller.js';
 import { sendTeamAccess } from '../src/services/teamAccess.service.js';
 import { buildStatementSummary } from '../src/services/statementSummary.service.js';
-import { evaluateLegalFollowUp } from '../src/services/legalFollowUp.service.js';
+import { evaluateLegalFollowUp, runLegalRequirementRound } from '../src/services/legalFollowUp.service.js';
 import {
   isImportReviewPaused, pauseForImport, resumeImportReview, IMPORT_REVIEW_SKIP,
 } from '../src/services/importReview.service.js';
@@ -31,6 +37,24 @@ const second = { accountId: new mongoose.Types.ObjectId(), name: 'Pedro Paz', em
 // Tuesday 17 Nov 2026, 10:00 in Bogotá
 const NOW = new Date('2026-11-17T15:00:00Z');
 const day = (ymd) => new Date(`${ymd}T12:00:00-05:00`);
+
+// A minimal portfolio sheet, as importPortfolioV2.test.js builds it (every buyer here is made up)
+const HEAD = ['', 'ETAPA', 'MANZANA', 'LOTE', 'FECHA CONTRATO (SELECCIONAR)', 'AREA TOTAL', 'ESTADO DEL LOTE', 'CONTRATOS', 'CONTRATO', 'CONTRATO FIRMADO',
+  'NEGOCIACIÓN', 'PRECIO LOTE', 'VALOR TOTAL', 'ASESOR', 'CEDULA ASESOR', 'CEDULA', 'NOMBRE', 'TELEFONO N1', 'NUMERO DE CUOTAS ', 'FECHA INICIO CUOTAS',
+  'VALOR CUOTA', 'DIA DE PAGO', '# CUOTA INICIAL'];
+const sheetRow = (n) => {
+  const values = {
+    ETAPA: 'Etapa IR', MANZANA: 'C', LOTE: String(n), 'FECHA CONTRATO (SELECCIONAR)': '10-01-25', 'AREA TOTAL': 120,
+    NEGOCIACIÓN: 'Crédito directo', CEDULA: `8${String(stamp).slice(-7)}${n}`, NOMBRE: `Comprador Ficticio ${n}`, 'TELEFONO N1': '3000000000',
+    'NUMERO DE CUOTAS ': 6, 'FECHA INICIO CUOTAS': '05-03-25', 'VALOR CUOTA': 1000000, 'DIA DE PAGO': 5,
+  };
+  return HEAD.map((h) => (h in values ? values[h] : ''));
+};
+const sheet = (n) => {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([HEAD, sheetRow(n)]), 'INVENTARIO');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+};
 
 describe('Pause of automatic messages while imported data is reviewed', () => {
   let org;
@@ -46,17 +70,17 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
       ...extra,
     });
   };
-  const sale = async (project, quotas) => {
+  const sale = async (project, quotas, { phone, totalValue = 1000000 } = {}) => {
     seq += 1;
     const client = await Client.create({
-      tenantId: org.tenantId, companyId: project._id, name: `Comprador ${seq}`, idNumber: `IR${stamp}${seq}`, phone: `31${String(stamp).slice(-5)}${String(seq).padStart(3, '0')}`,
+      tenantId: org.tenantId, companyId: project._id, name: `Comprador ${seq}`, idNumber: `IR${stamp}${seq}`, phone: phone ?? `31${String(stamp).slice(-5)}${String(seq).padStart(3, '0')}`,
     });
     const lot = await Lot.create({ tenantId: org.tenantId, companyId: project._id, lotNumber: String(seq), manzana: 'R' });
     const contract = await Contract.create({
-      tenantId: org.tenantId, companyId: project._id, client: client._id, lot: lot._id, totalValue: 1000000, contractDate: day('2026-01-10'),
+      tenantId: org.tenantId, companyId: project._id, client: client._id, lot: lot._id, totalValue, contractDate: day('2026-01-10'),
     });
-    const created = await Promise.all(quotas.map(([number, due]) => Quota.create({
-      tenantId: org.tenantId, companyId: project._id, contract: contract._id, number, type: 'normal', value: 300000, status: 'pendiente', dueDate: day(due),
+    const created = await Promise.all(quotas.map(([number, due, value = 300000]) => Quota.create({
+      tenantId: org.tenantId, companyId: project._id, contract: contract._id, number, type: 'normal', value, status: 'pendiente', dueDate: day(due),
     })));
     return { client, contract, quotas: created };
   };
@@ -66,7 +90,7 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
       name: 'Owner review', fullName: 'Owner review', email: `owner.${stamp}@importreview.test`, password, confirmPassword: password,
       tenantName: `Tenant review ${stamp}`, companyName: `Company review ${stamp}`,
     });
-    org = { companyId: String(res.body.data.company._id), tenantId: String(res.body.data.company.tenantId) };
+    org = { companyId: String(res.body.data.company._id), tenantId: String(res.body.data.company.tenantId), token: res.body.data.accessToken };
 
     original.sendTemplateMessage = whatsappService.sendTemplateMessage;
     original.getTemplates = whatsappService.getTemplates;
@@ -90,6 +114,7 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
     if (original.allowed === undefined) delete process.env.WHATSAPP_ALLOWED_RECIPIENTS; else process.env.WHATSAPP_ALLOWED_RECIPIENTS = original.allowed;
     const tenantIds = [org?.tenantId].filter(Boolean);
     await ScheduledNotice.deleteMany({ tenantId: { $in: tenantIds } });
+    await AuditLog.deleteMany({ tenantId: { $in: tenantIds } });
     await Client.deleteMany({ tenantId: { $in: tenantIds } });
     await Contract.deleteMany({ tenantId: { $in: tenantIds } });
     await Quota.deleteMany({ tenantId: { $in: tenantIds } });
@@ -254,5 +279,146 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
     expect(two.resumed).toBe(false);
     expect(await isImportReviewPaused(project._id)).toBe(false);
     expect((await Company.findById(project._id).lean()).importReview).toBeUndefined();
+  });
+
+  it('resume lets the legal round run again the same day', async () => {
+    const project = await newProject();
+    const buyer = await sale(project, [[1, '2026-08-03'], [2, '2026-09-03'], [3, '2026-10-03']]);
+    await Quota.updateMany({ contract: buyer.contract._id }, { status: 'mora' });
+    await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
+
+    // The round of the day claims the project while it is paused: nothing moves
+    await runLegalRequirementRound(NOW);
+    expect((await Company.findById(project._id).lean()).legalRequirementRunDay).toBe(bogotaDay(NOW));
+    expect((await Contract.findById(buyer.contract._id).lean()).legalFollowUp?.stage ?? null).toBeNull();
+
+    // «Activar» gives the day back: the next round, the same day, evaluates the project
+    await resumeImportReview(project._id);
+    expect((await Company.findById(project._id).lean()).legalRequirementRunDay).toBeUndefined();
+    await runLegalRequirementRound(NOW);
+    expect((await Contract.findById(buyer.contract._id).lean()).legalFollowUp.stage).toBe('para_requerimiento');
+  });
+
+  describe('review screen and import', () => {
+    const asOwner = (req) => req.set('Authorization', `Bearer ${org.token}`);
+    const member = async (role, tag, project) => {
+      const account = await UserAccount.create({ email: `${tag}.${stamp}@importreview.test`, passwordHash: password, fullName: `Miembro ${tag}`, status: 'active' });
+      const user = await User.create({ accountId: account._id, tenantId: org.tenantId, role, status: 'active' });
+      await UserCompany.create({ userId: user._id, companyId: project._id, tenantId: org.tenantId, role });
+      return generateAccessToken({ accountId: account._id, userId: user._id, tenantId: org.tenantId, role, companies: [String(project._id)] });
+    };
+    const reviewOf = async (project, token = org.token) => {
+      const res = await request(app).get(`/api/import-review?companyId=${project._id}`).set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(200);
+      return res.body.data;
+    };
+
+    it('previews what would go out without writing anything', async () => {
+      // The screen works with the real clock: dates relative to today, the upcoming one on a business day
+      const today = bogotaDay(new Date());
+      const shift = (n) => {
+        const date = new Date(`${today}T12:00:00Z`);
+        date.setUTCDate(date.getUTCDate() + n);
+        return date.toISOString().slice(0, 10);
+      };
+      let soon = 2;
+      while (!isBusinessDay(shift(soon))) soon += 1;
+      const project = await newProject({ reminders: { enabled: true, daysBefore: 5 } });
+      await sale(project, [[1, shift(soon)]]);
+      // Overdue 11 days (step 8 of cuota_vencida), 45 and 75 (past their step window): 3 overdue quotas
+      const behind = await sale(project, [[1, shift(-75)], [2, shift(-45)], [3, shift(-11)]]);
+      await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
+      const notices = await ScheduledNotice.countDocuments({ companyId: project._id });
+
+      const review = await reviewOf(project);
+      expect(review.paused).toBe(true);
+      expect(review.file).toBe('cartera.xlsx');
+      expect(review.by).toEqual({ name: 'Laura Gómez', role: 'cartera' });
+      expect(review.preview.reminders.cuota_por_vencer).toBe(1);
+      expect(review.preview.reminders.cuota_vencida).toBe(1);
+      expect(review.preview.buyers).toBe(2);
+      expect(review.preview.legal).toBe(1);
+      expect(typeof review.preview.window.now).toBe('boolean');
+
+      expect(await ScheduledNotice.countDocuments({ companyId: project._id })).toBe(notices);
+      expect((await Contract.findById(behind.contract._id).lean()).legalFollowUp?.stage ?? null).toBeNull();
+    });
+
+    it('lists the suspicious data', async () => {
+      const project = await newProject();
+      const noPhone = await sale(project, [[1, '2027-01-10']], { phone: '12345', totalValue: 300000 });
+      const months = ['2025-10', '2025-11', '2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10'];
+      const heavy = await sale(project, months.map((m, i) => [i + 1, `${m}-03`, 100000]), { totalValue: 1300000 });
+      const zero = await sale(project, [[1, '2027-01-10', 300000], [2, '2027-02-10', 0]], { totalValue: 300000 });
+      const mismatch = await sale(project, [[1, '2027-01-10', 300000]], { totalValue: 1000000 });
+      await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
+
+      const { checks } = await reviewOf(project);
+      expect(checks.map((c) => c.key)).toEqual(['no_phone', 'heavy_arrears', 'zero_quota', 'sum_mismatch']);
+      const byKey = Object.fromEntries(checks.map((c) => [c.key, c]));
+      expect(byKey.no_phone.label).toBe('Compradores sin celular válido');
+      expect(byKey.no_phone.count).toBe(1);
+      expect(byKey.no_phone.items[0].clientId).toBe(String(noPhone.client._id));
+      expect(byKey.heavy_arrears.count).toBe(1);
+      expect(byKey.heavy_arrears.items[0]).toMatchObject({ contractId: String(heavy.contract._id), detail: '13 cuotas vencidas' });
+      expect(byKey.heavy_arrears.items[0].lot).toMatch(/^Mz R - Lote \d+$/);
+      expect(byKey.zero_quota.count).toBe(1);
+      expect(byKey.zero_quota.items[0]).toMatchObject({ contractId: String(zero.contract._id), detail: 'Cuota 2' });
+      expect(byKey.sum_mismatch.count).toBe(1);
+      expect(byKey.sum_mismatch.items[0].contractId).toBe(String(mismatch.contract._id));
+    });
+
+    it('pauses on a real import unless asked not to', async () => {
+      const upload = (project, n, query = '') => asOwner(request(app).post(`/api/import/excel?companyId=${project._id}${query}`)).attach('file', sheet(n), 'cartera.xlsx');
+
+      const dry = await newProject();
+      const dryRes = await upload(dry, 1, '&dryRun=true');
+      expect(dryRes.status).toBe(200);
+      expect(await isImportReviewPaused(dry._id)).toBe(false);
+
+      const optOut = await newProject();
+      const optOutRes = await upload(optOut, 2, '&pauseNotices=false');
+      expect(optOutRes.status).toBe(200);
+      expect(optOutRes.body.importReview).toBe(false);
+      expect(await isImportReviewPaused(optOut._id)).toBe(false);
+
+      const project = await newProject();
+      const res = await upload(project, 3);
+      expect(res.status).toBe(200);
+      expect(res.body.importReview).toBe(true);
+      const saved = await Company.findById(project._id).lean();
+      expect(saved.importReview.pausedAt).toBeInstanceOf(Date);
+      expect(saved.importReview.file).toBe('cartera.xlsx');
+      expect(await AuditLog.countDocuments({ companyId: project._id, action: 'IMPORT_REVIEW_PAUSE' })).toBe(1);
+      expect(await AuditLog.countDocuments({ companyId: { $in: [dry._id, optOut._id] }, action: 'IMPORT_REVIEW_PAUSE' })).toBe(0);
+    });
+
+    it('only follow-up can resume', async () => {
+      const project = await newProject();
+      await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
+      const resume = (token) => request(app).post(`/api/import-review/resume?companyId=${project._id}`).set('Authorization', `Bearer ${token}`);
+
+      // Every role has CARTERA_FOLLOWUP today: one is taken away for this test only
+      const kept = ROLE_PERMISSIONS.vendedor;
+      ROLE_PERMISSIONS.vendedor = kept.filter((p) => p !== PERMISSIONS.CARTERA_FOLLOWUP);
+      try {
+        const seller = await member('vendedor', 'seller-review', project);
+        expect((await resume(seller)).status).toBe(403);
+        const review = await reviewOf(project, seller);
+        expect(review.paused).toBe(true);
+        expect(review.canResume).toBe(false);
+      } finally {
+        ROLE_PERMISSIONS.vendedor = kept;
+      }
+
+      expect((await reviewOf(project)).canResume).toBe(true);
+      const one = await resume(org.token);
+      expect(one.status).toBe(200);
+      expect(one.body.data.resumed).toBe(true);
+      const two = await resume(org.token);
+      expect(two.body.data.resumed).toBe(false);
+      expect(await AuditLog.countDocuments({ companyId: project._id, action: 'IMPORT_REVIEW_RESUME' })).toBe(1);
+      expect(await reviewOf(project)).toEqual({ paused: false });
+    });
   });
 });

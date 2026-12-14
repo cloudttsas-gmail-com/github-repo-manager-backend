@@ -1,5 +1,14 @@
 import mongoose from 'mongoose';
 import Company from '../models/Company.js';
+import Contract, { CLOSED_CONTRACT_STATUS } from '../models/Contract.js';
+import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
+import ScheduledNotice from '../models/ScheduledNotice.js';
+import { planCandidates, resolveReminders } from './automaticNotices.service.js';
+import { alertRecipients, overdueQuotasByContract, previewLegalTriggers } from './legalFollowUp.service.js';
+import { isNoticeEnabled } from './noticeSwitches.service.js';
+import { isWithinContactHours, nextContactWindow, resolveContactPolicy } from './contactPolicy.service.js';
+import { mobilePhone } from './campaignAudience.service.js';
+import { money } from './whatsappTemplates.service.js';
 
 /**
  * A project's automatic WhatsApp messages stay paused while the data imported into it is reviewed.
@@ -39,12 +48,125 @@ export const pauseForImport = async (companyId, { actor, file } = {}) => {
   return { paused: true, already: result.modifiedCount === 0 };
 };
 
-/** Lifts the pause atomically. `resumed` is false when it was not paused any more; `review` is what was lifted. */
+/**
+ * Lifts the pause atomically. `resumed` is false when it was not paused any more; `review` is what was
+ * lifted. The day of the legal round is given back too: the round may have claimed it while paused,
+ * and the contracts behind must move to para_requerimiento the same day, not the next one.
+ */
 export const resumeImportReview = async (companyId) => {
   const before = await Company.findOneAndUpdate(
     { _id: companyId, 'importReview.pausedAt': { $exists: true } },
-    { $unset: { importReview: 1 } },
+    { $unset: { importReview: 1, legalRequirementRunDay: 1 } },
     { new: false, projection: { importReview: 1 } },
   ).lean();
   return { resumed: Boolean(before), review: before?.importReview || null };
+};
+
+// ---------------------------------------------------------------- review screen
+
+const REMINDER_NOTICES = ['cuota_por_vencer', 'cuota_vencida'];
+const inForce = { status: { $not: CLOSED_CONTRACT_STATUS } };
+const tenantOf = (company) => company.tenantId?._id || company.tenantId;
+const lotLabel = (lot) => [lot?.manzana && `Mz ${lot.manzana}`, lot?.lotNumber && `Lote ${lot.lotNumber}`].filter(Boolean).join(' - ');
+
+/**
+ * What would go out once the pause is lifted, computed now and writing nothing: the quota reminders
+ * not queued yet (only if the project turned them on and the notice is on), the buyers they reach,
+ * the contracts that would go to para_requerimiento, the team alerts they bring and the contact window.
+ */
+export const importReviewPreview = async (company, now = new Date()) => {
+  const reminders = { cuota_por_vencer: 0, cuota_vencida: 0 };
+  if (resolveReminders(company?.reminders).enabled) {
+    const candidates = [...(await planCandidates(company, now)).values()]
+      .filter((c) => REMINDER_NOTICES.includes(c.notice) && isNoticeEnabled(company, c.notice));
+    const queued = new Set(candidates.length
+      ? await ScheduledNotice.distinct('key', { companyId: company._id, key: { $in: candidates.map((c) => c.key) } })
+      : []);
+    for (const candidate of candidates) if (!queued.has(candidate.key)) reminders[candidate.notice] += 1;
+  }
+
+  const legal = await previewLegalTriggers(company, now);
+  let team = legal;
+  try {
+    team = legal * (await alertRecipients(company)).length;
+  } catch (error) {
+    console.error('[IMPORT REVIEW] alert recipients could not be counted:', error.message);
+  }
+
+  const policy = resolveContactPolicy(company.contactPolicy);
+  return {
+    reminders,
+    buyers: reminders.cuota_por_vencer + reminders.cuota_vencida,
+    legal,
+    team,
+    window: { now: isWithinContactHours(now, policy), next: nextContactWindow(now, policy) },
+  };
+};
+
+/**
+ * Data worth a look before the messages go out, over the contracts in force of the project:
+ * buyers without a valid mobile, contracts far behind, quotas worth zero and contracts whose quotas
+ * do not add up to their value. Each check: { key, label, count, items: [{ clientId, contractId, name, lot, detail }] }.
+ */
+export const importReviewChecks = async (company, now = new Date()) => {
+  const tenantId = tenantOf(company);
+  const contracts = await Contract.find({ tenantId, companyId: company._id, ...inForce })
+    .select('client lot totalValue')
+    .populate('client', 'name phone')
+    .populate('lot', 'manzana lotNumber')
+    .lean();
+  const item = (contract, detail) => ({
+    clientId: contract.client?._id ? String(contract.client._id) : null,
+    contractId: String(contract._id),
+    name: contract.client?.name || '',
+    lot: lotLabel(contract.lot),
+    detail,
+  });
+
+  // One entry per buyer, with all their lots
+  const noPhone = new Map();
+  for (const contract of contracts) {
+    if (!contract.client || mobilePhone(contract.client.phone)) continue;
+    const id = String(contract.client._id);
+    const known = noPhone.get(id);
+    if (known) known.lot = [known.lot, lotLabel(contract.lot)].filter(Boolean).join(', ');
+    else noPhone.set(id, item(contract, contract.client.phone ? `Número «${contract.client.phone}»` : 'Sin número'));
+  }
+
+  const ids = contracts.map((c) => c._id);
+  const overdue = ids.length ? await overdueQuotasByContract({ tenantId, companyId: company._id, contractIds: ids }, now) : new Map();
+  const heavy = contracts
+    .filter((c) => (overdue.get(String(c._id))?.overdueQuotas || 0) > 12)
+    .map((c) => item(c, `${overdue.get(String(c._id)).overdueQuotas} cuotas vencidas`));
+
+  const sums = ids.length ? await Quota.aggregate([
+    { $match: { tenantId: new mongoose.Types.ObjectId(String(tenantId)), companyId: company._id, contract: { $in: ids }, status: { $ne: QUOTA_CANCELLED } } },
+    { $sort: { number: 1 } },
+    {
+      $group: {
+        _id: '$contract',
+        total: { $sum: { $ifNull: ['$value', 0] } },
+        zero: { $push: { $cond: [{ $lte: [{ $ifNull: ['$value', 0] }, 0] }, '$number', '$$REMOVE'] } },
+      },
+    },
+  ]) : [];
+  const sumOf = new Map(sums.map((row) => [String(row._id), row]));
+  const zero = [];
+  const mismatch = [];
+  for (const contract of contracts) {
+    const row = sumOf.get(String(contract._id));
+    if (!row) continue;
+    for (const number of row.zero) zero.push(item(contract, `Cuota ${number}`));
+    if (Math.abs(row.total - (contract.totalValue || 0)) > 1) {
+      mismatch.push(item(contract, `Cuotas ${money(row.total)} · contrato ${money(contract.totalValue)}`));
+    }
+  }
+
+  const check = (key, label, items) => ({ key, label, count: items.length, items });
+  return [
+    check('no_phone', 'Compradores sin celular válido', [...noPhone.values()]),
+    check('heavy_arrears', 'Contratos con más de 12 cuotas vencidas', heavy),
+    check('zero_quota', 'Cuotas con valor cero', zero),
+    check('sum_mismatch', 'Contratos cuyas cuotas no suman el valor del contrato', mismatch),
+  ];
 };

@@ -324,6 +324,22 @@ export const evaluateLegalFollowUp = async ({ company, contractIds, now = new Da
   return result;
 };
 
+/**
+ * How many contracts in force would go to para_requerimiento today: they meet the rule, have no
+ * stage and no hold. Writes nothing and ignores the pause (the review after an import previews with it).
+ */
+export const previewLegalTriggers = async (company, now = new Date()) => {
+  const rule = resolveLegalRule(company);
+  if (!rule.enabled) return 0;
+  const tenantId = company.tenantId?._id || company.tenantId;
+  const stats = await overdueQuotasByContract({ tenantId, companyId: company._id }, now);
+  const behind = [...stats.entries()].filter(([, figures]) => meetsRule(figures, rule)).map(([id]) => toId(id));
+  if (!behind.length) return 0;
+  return Contract.countDocuments({
+    _id: { $in: behind }, tenantId, companyId: company._id, ...inForce, ...noStage, 'legalFollowUp.holdUntilCurrent': { $ne: true },
+  });
+};
+
 /** «Evaluar ahora» (and imported projects): every contract of the project, today. */
 export const evaluateProject = async ({ tenantId, companyId, now = new Date() }) => {
   const company = await Company.findOne({ _id: companyId, tenantId });

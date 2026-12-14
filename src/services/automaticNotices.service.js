@@ -165,17 +165,12 @@ export const pickQuotaReminder = ({ quotas, companyId, daysBefore, now = new Dat
 };
 
 /**
- * Queues today's quota reminders of a project that turned them on: the quotas due in the next
- * `daysBefore` days (`operix_cuota_por_vencer`) and the overdue ones on their step (`operix_cuota_vencida`).
- * A quota due on a Sunday or a holiday counts those days from the day the buyer is asked to pay by
- * (the last business day before, `payByDay`), so the reminder arrives while there is still a contact
- * window: with «1 day before» and a Monday holiday it goes out on Friday instead of being lost.
- * One reminder per contract and run, chosen by pickQuotaReminder. Returns how many were queued.
+ * Today's reminder of each contract of the project, chosen by pickQuotaReminder, without queueing
+ * anything: Map(contractId → { notice, key, quota, contract }). Neither the switches nor the pause are
+ * checked here: planQuotaReminders does, and the review after an import previews with it while paused.
  */
-export const planQuotaReminders = async (company, now = new Date()) => {
-  if (await isImportReviewPaused(company)) return 0;
+export const planCandidates = async (company, now = new Date()) => {
   const reminders = resolveReminders(company?.reminders);
-  if (!reminders.enabled || !companyWhatsAppAccount(company)) return 0;
   const oldest = new Date(now.getTime() - PLANNER_LOOKBACK_DAYS * DAY_MS);
   const newest = new Date(now.getTime() + (reminders.daysBefore + 1 + NON_BUSINESS_MARGIN_DAYS) * DAY_MS);
 
@@ -183,7 +178,7 @@ export const planQuotaReminders = async (company, now = new Date()) => {
     tenantId: company.tenantId, companyId: company._id, status: { $nin: SETTLED_QUOTA_STATUSES }, dueDate: { $gte: oldest, $lte: newest },
   }).select('contract number type value amountPaid dueDate status').lean();
   const open = quotas.filter((q) => quotaPendingAmount(q) > 0);
-  if (!open.length) return 0;
+  if (!open.length) return new Map();
 
   const contracts = await Contract.find({ _id: { $in: [...new Set(open.map((q) => String(q.contract)))] }, companyId: company._id })
     .select('client status').lean();
@@ -200,6 +195,22 @@ export const planQuotaReminders = async (company, now = new Date()) => {
     const reminder = pickQuotaReminder({ quotas: list, companyId: company._id, daysBefore: reminders.daysBefore, now });
     if (reminder) candidates.set(contractId, { ...reminder, contract: contractOf.get(contractId) });
   }
+  return candidates;
+};
+
+/**
+ * Queues today's quota reminders of a project that turned them on: the quotas due in the next
+ * `daysBefore` days (`operix_cuota_por_vencer`) and the overdue ones on their step (`operix_cuota_vencida`).
+ * A quota due on a Sunday or a holiday counts those days from the day the buyer is asked to pay by
+ * (the last business day before, `payByDay`), so the reminder arrives while there is still a contact
+ * window: with «1 day before» and a Monday holiday it goes out on Friday instead of being lost.
+ * One reminder per contract and run, chosen by pickQuotaReminder. Returns how many were queued.
+ */
+export const planQuotaReminders = async (company, now = new Date()) => {
+  if (await isImportReviewPaused(company)) return 0;
+  const reminders = resolveReminders(company?.reminders);
+  if (!reminders.enabled || !companyWhatsAppAccount(company)) return 0;
+  const candidates = await planCandidates(company, now);
 
   let queued = 0;
   for (const { notice, key, quota, contract } of candidates.values()) {
