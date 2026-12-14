@@ -57,6 +57,7 @@ export const sendConsolidatedPaymentNotifications = async (req, paidQuotaIds, co
       await sendCompanyNotice({
         company,
         to: client.phone,
+        clientId: client._id,
         notice: 'pago_recibido',
         values: {
           clientName: client.name,

@@ -34,6 +34,20 @@ export const uploadDocument = multer({
   },
 });
 
+// Supports of money movements (refunds to the buyer): PDF or a photo (JPG, PNG)
+export const SUPPORT_FILE_TYPES = ['application/pdf', 'image/jpeg', 'image/png'];
+export const uploadSupportFile = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (SUPPORT_FILE_TYPES.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new AppError('Solo se permiten archivos PDF o imágenes JPG o PNG', 400), false);
+    }
+  },
+});
+
 // Media header of a WhatsApp template: the formats and sizes Meta accepts (images up to 5 MB, checked in the service)
 export const TEMPLATE_MEDIA_TYPES = {
   'image/jpeg': 'IMAGE',

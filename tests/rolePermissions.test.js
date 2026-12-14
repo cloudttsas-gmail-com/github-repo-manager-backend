@@ -39,6 +39,8 @@ const EXPECTED = {
   [P.CLIENTES_EXPORT]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],
   [P.CLIENTES_DELETE]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera'],
   [P.CONTRATOS_LEGAL]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador'],
+  // «Terminar contrato» (11 dic 2026): who frees lots; never sellers
+  [P.CONTRATOS_TERMINATE]: [...ADMINS, 'gerente'],
   // Pagos
   [P.PAGOS_VIEW]: TEAM,
   [P.PAGOS_APPROVE]: [...ADMINS, 'gerente', 'jefe_cartera', 'auxiliar_cartera', 'contador', 'auxiliar_contable'],

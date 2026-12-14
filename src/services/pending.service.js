@@ -1,15 +1,18 @@
 import mongoose from 'mongoose';
 import Client from '../models/Client.js';
 import Commission from '../models/Commission.js';
-import Contract from '../models/Contract.js';
+import Contract, { CLOSED_CONTRACT_STATUS } from '../models/Contract.js';
 import Conversation from '../models/Conversation.js';
 import Lot from '../models/Lot.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
-import Quota from '../models/Quota.js';
+import Quota, { SETTLED_QUOTA_STATUSES } from '../models/Quota.js';
 import { hasPermission, PERMISSIONS } from '../config/permissions.js';
 import { overdueCutoff } from '../utils/businessDays.js';
 import { openPromises, SELLER_ROLES, sellerClientIds } from './collectionActions.service.js';
 import { unseenDeadlineChanges } from './paymentPlan.service.js';
+import { unseenLegalAlerts } from './legalFollowUp.service.js';
+import { unseenRefundAlerts } from './contractRefund.service.js';
+import { graceRules } from './businessCalendar.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RESERVATION_WARNING_DAYS = 3;
@@ -20,8 +23,8 @@ const overdueContracts = async ({ tenantId, companyId, clientIds }, now) => {
   const match = {
     tenantId: toId(tenantId),
     companyId: toId(companyId),
-    status: { $ne: 'pagado' },
-    dueDate: { $lt: overdueCutoff(now) },
+    status: { $nin: SETTLED_QUOTA_STATUSES },
+    dueDate: { $lt: overdueCutoff(now, graceRules(companyId)) },
   };
   // A seller's clients count with all their contracts, as the clients list shows them
   if (clientIds) match.contract = { $in: (await Contract.find({ tenantId, companyId, client: { $in: clientIds } }).distinct('_id')).map(toId) };
@@ -38,7 +41,7 @@ const overdueContracts = async ({ tenantId, companyId, clientIds }, now) => {
 
 /** Contracts that never got their payment plan (cancelled ones aside) */
 export const contractsWithoutPlan = async ({ tenantId, companyId }) => Contract.aggregate([
-  { $match: { tenantId: toId(tenantId), companyId: toId(companyId), status: { $not: /cancel|anulad|desist/i } } },
+  { $match: { tenantId: toId(tenantId), companyId: toId(companyId), status: { $not: CLOSED_CONTRACT_STATUS } } },
   { $lookup: { from: 'quotas', localField: '_id', foreignField: 'contract', as: 'quotas', pipeline: [{ $limit: 1 }, { $project: { _id: 1 } }] } },
   { $match: { quotas: { $size: 0 } } },
   { $project: { client: 1, createdAt: 1 } },
@@ -170,6 +173,15 @@ export const buildPendingItems = async ({ tenantId, companyId, role, userId }, n
   if (can(PERMISSIONS.CONTRATOS_LEGAL) && userId) {
     tasks.push(unseenDeadlineChanges({ tenantId, companyId, userId })
       .then((result) => items.push({ key: 'deadline_changes_authorized', ...result })));
+  }
+
+  // «Alarma: para requerimiento»: contracts that went to requerimiento and told me, until I open the list
+  if (userId) {
+    tasks.push(unseenLegalAlerts({ tenantId, companyId, userId })
+      .then((result) => items.push({ key: 'legal_requirement_alerts', ...result })));
+    // Refunds of terminated contracts whose deadline is near or passed, until I open the list
+    tasks.push(unseenRefundAlerts({ tenantId, companyId, userId })
+      .then((result) => items.push({ key: 'refund_alerts', ...result })));
   }
 
   await Promise.all(tasks);

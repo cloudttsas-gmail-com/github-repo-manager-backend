@@ -44,6 +44,13 @@ const userAccountSchema = new mongoose.Schema({
     default: 'user',
   },
   lastLogin: Date,
+  // A profile created without access (an advisor loaded from the import with name and cédula only):
+  // its email is an internal placeholder and its password random; it cannot sign in until the team
+  // adds its email and WhatsApp and Operix sends it the link to create its password
+  noAccess: {
+    type: Boolean,
+    default: undefined,
+  },
   // One-time link to create the password (the welcome of a new inmobiliaria): only the hash is kept
   passwordSetup: {
     type: new mongoose.Schema({ tokenHash: String, expiresAt: Date }, { _id: false }),

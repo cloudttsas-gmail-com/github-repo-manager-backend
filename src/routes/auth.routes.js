@@ -39,9 +39,10 @@ router.post('/client-password/reset', resetClientPassword);
 router.get('/password-setup/:token', checkPasswordSetup);
 router.post('/password-setup', validate(passwordSetupValidation), completePasswordSetup);
 router.post('/confirm-email', confirmEmailChange);
+// Only clears the session cookies, so it also works once the access token has expired
+router.post('/logout', logout);
 
 // Protected auth routes
-router.post('/logout', protect, logout);
 router.get('/me', protect, getMe);
 router.get('/client-projects', protect, getClientProjects);
 router.post('/switch-client', protect, switchClient);

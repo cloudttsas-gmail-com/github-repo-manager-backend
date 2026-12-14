@@ -14,7 +14,8 @@ import { logAudit } from '../utils/auditLogger.js';
 import { isWithinContactHours, nextContactWindow, resolveContactPolicy } from '../services/contactPolicy.service.js';
 import { sendStatementWorkbook } from '../utils/statementExcel.js';
 import { statementEmail } from '../utils/statementMessages.js';
-import { loadStatement, buildStatementSummary, statementTitle, getCompanyOverdueStats } from '../services/statementSummary.service.js';
+import { isClientExcluded } from '../services/clientNoticeExclusions.service.js';
+import { loadStatement, buildStatementSummary, statementTitle, getCompanyOverdueStats, withLateInterest } from '../services/statementSummary.service.js';
 
 const SELLER_ROLES = ['vendedor', 'ejecutivo_comercial', 'agent'];
 const SEND_WINDOW_MS = 10 * 60 * 1000;
@@ -29,7 +30,13 @@ const snapshotOf = (summary) => ({
   daysOverdue: summary.daysOverdue,
 });
 
-const recordDelivery = async ({ loaded, channel, source, status = 'done', destination, error, req }) => {
+/** Who sent it: the actor given (manual batch send) or the user of the request. */
+const sentByOf = ({ actor, req }) => {
+  if (actor) return { userId: actor.accountId, name: actor.name, email: actor.email, role: actor.role, ip: actor.ip };
+  return req?.user ? { userId: req.user.userId || req.user.accountId, name: req.user.fullName } : undefined;
+};
+
+const recordDelivery = async ({ loaded, channel, source, status = 'done', destination, error, req, actor, at }) => {
   try {
     return await StatementDelivery.create({
       tenantId: loaded.contract.tenantId,
@@ -41,8 +48,10 @@ const recordDelivery = async ({ loaded, channel, source, status = 'done', destin
       status,
       destination,
       error,
-      sentBy: req?.user ? { userId: req.user.userId || req.user.accountId, name: req.user.fullName } : undefined,
+      sentBy: sentByOf({ actor, req }),
       snapshot: snapshotOf(loaded.summary),
+      // The time of the send when the caller fixes it (manual batch send), so «sent today» matches it
+      ...(at ? { createdAt: at } : {}),
     });
   } catch (err) {
     console.error('[STATEMENT_DELIVERY] Could not record:', err.message);
@@ -52,13 +61,17 @@ const recordDelivery = async ({ loaded, channel, source, status = 'done', destin
 
 /**
  * Sends the statement to the client's registered phone or email (never one
- * typed at send time) and records the attempt.
+ * typed at send time) and records the attempt. `actor` (who sent it), `now` and `force` (send by
+ * WhatsApp even with statements turned off in the project; nothing is held) are given by the manual
+ * batch send (noticeBatch.service.js); the routes use the user of `req` and the clock.
+ * `uncertain` comes back when a WhatsApp send failed in a way that may have reached the buyer.
  */
-const deliverStatement = async ({ loaded, channel, source, req }) => {
+export const deliverStatement = async ({ loaded, channel, source, req, actor, now, force = false }) => {
   const { client, company, summary } = loaded;
+  const at = now || new Date();
   // Sent by the inmobiliaria without the buyer asking, it shows balance and arrears: a collection
   // contact under Ley 2300. A statement the buyer requests (portal, public link) is exempt (art. 8).
-  if (source === 'panel') assertPanelContactAllowed(client, company);
+  if (source === 'panel') assertPanelContactAllowed(client, company, at);
   const agency = await agencyName(company, 'tu inmobiliaria');
 
   let destination;
@@ -66,15 +79,21 @@ const deliverStatement = async ({ loaded, channel, source, req }) => {
   if (channel === 'whatsapp') {
     destination = client?.phone;
     if (!destination) throw new AppError('El cliente no tiene un celular registrado', 400);
+    if (source === 'panel' && isClientExcluded(client, 'estado_cuenta', 'manual')) {
+      throw new AppError('El equipo excluyó a este comprador de los estados de cuenta por WhatsApp (ficha › Avisos de WhatsApp). Envíalo por correo o comparte el enlace.', 409);
+    }
     // From the company's number, with the statement PDF attached
     result = await sendCompanyNotice({
       company,
       to: destination,
       notice: 'estado_cuenta',
+      force,
+      // Sent from the panel by a person: the import review pause never stops it
+      manual: source === 'panel',
       values: {
         clientName: client.name,
         property: propertyName(loaded.contract.lot, company?.propertyType),
-        date: shortDate(new Date()),
+        date: shortDate(at),
         paid: money(summary.totalPaid),
         balance: money(summary.balance),
         nextDue: summary.nextQuota?.dueDate ? shortDate(summary.nextQuota.dueDate) : '(sin cuotas pendientes)',
@@ -95,12 +114,15 @@ const deliverStatement = async ({ loaded, channel, source, req }) => {
   if (result?.success === false) status = 'failed';
   else if (result?.provider === 'disabled') status = 'disabled';
 
-  const delivery = await recordDelivery({ loaded, channel, source, status, destination, error: result?.error, req });
-  return { status, delivery };
+  const delivery = await recordDelivery({ loaded, channel, source, status, destination, error: result?.error, req, actor, at: now });
+  return {
+    status, delivery, turnedOff: result?.provider === 'off', ...(result?.code ? { code: result.code } : {}), ...(result?.uncertain ? { uncertain: true } : {}),
+  };
 };
 
-const deliveryMessage = (channel, status) => {
+const deliveryMessage = (channel, status, turnedOff = false) => {
   const where = channel === 'whatsapp' ? 'WhatsApp' : 'correo';
+  if (turnedOff) return 'Este proyecto tiene apagado el envío automático de estados de cuenta por WhatsApp: quedó en Plantillas WA › «Enviar manualmente». También puedes enviarlo por correo o compartir el enlace.';
   if (status === 'disabled') return `Los avisos están apagados en este ambiente: el estado de cuenta no salió por ${where}, pero quedó registrado.`;
   if (status === 'failed') return `No pudimos enviar el estado de cuenta por ${where}. Intenta de nuevo.`;
   return `Estado de cuenta enviado por ${where}.`;
@@ -155,7 +177,7 @@ export const sendClientStatement = async (req, res, next) => {
     if (!loaded) return next(new AppError('Contrato no encontrado', 404));
 
     const channel = req.body?.channel;
-    const { status, delivery } = await deliverStatement({ loaded, channel, source: 'panel', req });
+    const { status, delivery, turnedOff } = await deliverStatement({ loaded, channel, source: 'panel', req });
 
     await logAudit(req, {
       action: 'SEND_STATEMENT',
@@ -166,7 +188,7 @@ export const sendClientStatement = async (req, res, next) => {
 
     res.status(status === 'failed' ? 502 : 200).json({
       success: status !== 'failed',
-      message: deliveryMessage(channel, status),
+      message: deliveryMessage(channel, status, turnedOff),
       data: { status, delivery },
     });
   } catch (error) {
@@ -328,11 +350,10 @@ export const getPublicStatement = async (req, res, next) => {
     const contracts = await Contract.find({ client: client._id, companyId: company._id, tenantId: company.tenantId }).populate('lot');
     const quotas = await Quota.find({ contract: { $in: contracts.map((c) => c._id) }, companyId: company._id });
 
-    const summaries = contracts.map((contract) => buildStatementSummary(
-      contract,
-      quotas.filter((q) => String(q.contract) === String(contract._id)),
-      { apiUrl, projectName: company.name },
-    ));
+    const summaries = await Promise.all(contracts.map((contract) => {
+      const own = quotas.filter((q) => String(q.contract) === String(contract._id));
+      return withLateInterest(buildStatementSummary(contract, own, { apiUrl, projectName: company.name }), contract, own);
+    }));
 
     await Promise.all(contracts.map((contract, i) => recordDelivery({
       loaded: { contract, client, summary: summaries[i] },

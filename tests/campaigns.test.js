@@ -285,6 +285,8 @@ describe('Sends (/api/campaigns)', () => {
     expect(created.statusCode).toBe(201);
     expect(created.body.data.recipients).toBe(1);
     const id = created.body.data._id;
+    // Without a date it is «Enviar ahora»: never held by the review after an import
+    expect((await Campaign.findById(id).lean()).sendNow).toBe(true);
 
     // A Wednesday morning after the scheduled time, inside the default hours
     const scheduledAt = new Date(created.body.data.scheduledAt);
@@ -345,6 +347,7 @@ describe('Sends (/api/campaigns)', () => {
     const created = await request(app).post(`/api/campaigns?${q()}`).set('Authorization', `Bearer ${a.token}`)
       .send({ name: 'Próximas', template: { name: 'recordatorio_mora', language: 'es' }, filters: { mora: 'al_dia' }, scheduledAt: daysFromNow(10).toISOString() });
     expect(created.statusCode).toBe(201);
+    expect((await Campaign.findById(created.body.data._id).lean()).sendNow).toBe(false);
     const cancel = await request(app).post(`/api/campaigns/${created.body.data._id}/cancel?${q()}`).set('Authorization', `Bearer ${a.token}`);
     expect(cancel.body.data.notSent).toBe(1);
     const again = await request(app).post(`/api/campaigns/${created.body.data._id}/cancel?${q()}`).set('Authorization', `Bearer ${a.token}`);

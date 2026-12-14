@@ -101,4 +101,21 @@ describe('Superadmin project picker', () => {
     expect(res.statusCode).toBe(400);
     expect(await Company.countDocuments({ tenantId: ctx.platformTenantId, name: `Sin ${stamp}` })).toBe(0);
   });
+
+  it('the superadmin saves the data of a project of another tenant (Configuración › Inmobiliaria y proyecto)', async () => {
+    const res = await request(app).put(`/api/companies/${ctx.otherCompanyId}`)
+      .set('Authorization', `Bearer ${ctx.superadmin}`)
+      .send({ name: `Marbella ${stamp}`, address: 'Vereda Betania' });
+    expect(res.statusCode).toBe(200);
+    const saved = await Company.findById(ctx.otherCompanyId).lean();
+    expect(saved.name).toBe(`Marbella ${stamp}`);
+    expect(String(saved.tenantId)).toBe(String(ctx.otherTenantId));
+  });
+
+  it('a tenant admin still cannot save a project of another tenant', async () => {
+    const res = await request(app).put(`/api/companies/${ctx.platformCompanyId}`)
+      .set('Authorization', `Bearer ${ctx.tenantAdmin}`)
+      .send({ name: 'x' });
+    expect([403, 404]).toContain(res.statusCode);
+  });
 });

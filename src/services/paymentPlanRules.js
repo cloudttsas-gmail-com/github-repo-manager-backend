@@ -16,6 +16,9 @@ export const INITIAL_QUOTA_MODES = ['free', 'fixed'];
 
 /** Days the seller can give for the initial quota at the sale, besides the project's own policy */
 export const ALLOWED_INITIAL_DEADLINE_DAYS = [15, 30];
+// Saturday for the buyers: a payment day (art. 829 Código de Comercio), pay by Friday, or pay on Monday
+export const SATURDAY_PAYMENT_MODES = ['payDay', 'payByFriday', 'payOnMonday'];
+export const DEFAULT_SATURDAY_PAYMENT = 'payDay';
 
 export const DEFAULT_PAYMENT_PLAN_POLICY = Object.freeze({
   initialDeadlineDays: 30,
@@ -25,6 +28,8 @@ export const DEFAULT_PAYMENT_PLAN_POLICY = Object.freeze({
   initialQuotaMode: 'free',
   allowInitialModeOverride: false,
   maxOrdinaryQuotas: null,
+  // Whether Saturday is a payment day for the buyers (businessCalendar.service.js)
+  saturdayPayment: DEFAULT_SATURDAY_PAYMENT,
 });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -110,6 +115,10 @@ export const validatePaymentPlanPolicy = (input = {}) => {
   policy.maxOrdinaryQuotas = current.maxOrdinaryQuotas === '' || current.maxOrdinaryQuotas === null
     ? null
     : intInRange(current.maxOrdinaryQuotas, 1, 600, 'El número máximo de cuotas ordinarias debe estar entre 1 y 600');
+  if (!SATURDAY_PAYMENT_MODES.includes(current.saturdayPayment)) {
+    throw new AppError('Indica si el sábado es día de pago: sí, a más tardar el viernes o hasta el lunes', 400);
+  }
+  policy.saturdayPayment = current.saturdayPayment;
   return policy;
 };
 

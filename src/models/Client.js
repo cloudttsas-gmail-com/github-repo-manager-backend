@@ -69,6 +69,19 @@ const clientSchema = new mongoose.Schema({
     source: { type: String, enum: ['panel', 'whatsapp', 'portal', 'importacion'] },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   },
+  // Notices the team decided this buyer does not get (clientNoticeExclusions.service.js). Not an
+  // opt-out: the buyer did not ask for it and it can be removed without CONFIG_TENANT
+  noticeExclusions: {
+    type: [{
+      _id: false,
+      notice: String,
+      mode: { type: String, enum: ['auto', 'manual', 'both'] },
+      reason: String,
+      by: { accountId: mongoose.Schema.Types.ObjectId, name: String, email: String, role: String, ip: String },
+      at: Date,
+    }],
+    default: undefined,
+  },
   excelRowId: Number,
 }, { timestamps: true });
 

@@ -29,6 +29,7 @@ import bonusRoutes from './routes/bonus.routes.js';
 import paymentScheduleRoutes from './routes/paymentSchedule.routes.js';
 import paymentPlanRoutes from './routes/paymentPlan.routes.js';
 import contractRoutes from './routes/contract.routes.js';
+import contractTemplateRoutes from './routes/contractTemplate.routes.js';
 import collectionActionRoutes from './routes/collectionAction.routes.js';
 import campaignRoutes from './routes/campaign.routes.js';
 import platformWhatsappRoutes from './routes/platformWhatsapp.routes.js';
@@ -36,6 +37,9 @@ import platformMessagesRoutes from './routes/platformMessages.routes.js';
 import platformPlansRoutes from './routes/platformPlans.routes.js';
 import platformSuperadminsRoutes from './routes/platformSuperadmins.routes.js';
 import interestRoutes from './routes/interest.routes.js';
+import legalRequirementRoutes from './routes/legalRequirement.routes.js';
+import importReviewRoutes from './routes/importReview.routes.js';
+import contractClausesRoutes from './routes/contractClauses.routes.js';
 import aiAgentToolRoutes from './routes/ai.routes.js';
 import knowledgeRoutes from './routes/knowledge.routes.js';
 import escalationRoutes from './routes/escalation.routes.js';
@@ -195,6 +199,7 @@ app.use('/api/commissions', commissionRoutes);
 app.use('/api/payment-schedule', paymentScheduleRoutes);
 app.use('/api/payment-plan', paymentPlanRoutes);
 app.use('/api/contracts', contractRoutes);
+app.use('/api/contract-templates', contractTemplateRoutes);
 app.use('/api/collection-actions', collectionActionRoutes);
 app.use('/api/campaigns', campaignRoutes);
 app.use('/api/platform/whatsapp', platformWhatsappRoutes);
@@ -202,6 +207,9 @@ app.use('/api/platform/messages', platformMessagesRoutes);
 app.use('/api/platform/plans', platformPlansRoutes);
 app.use('/api/platform/superadmins', platformSuperadminsRoutes);
 app.use('/api/interest', interestRoutes);
+app.use('/api/legal-requirement', legalRequirementRoutes);
+app.use('/api/import-review', importReviewRoutes);
+app.use('/api/contract-clauses', contractClausesRoutes);
 
 // 404 handler
 app.use((req, res) => {

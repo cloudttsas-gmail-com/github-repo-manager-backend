@@ -1,9 +1,11 @@
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 
-// A buyer without an email gets `<document>@portal.com` because the account needs one;
-// it is internal and never shown as the buyer's email
-const PLACEHOLDER_EMAIL = /@portal\.com$/i;
+// A buyer without an email gets `<document>@portal.com` because the account needs one, and a team
+// profile without access (teamProfile.js) gets one at NO_ACCESS_EMAIL_DOMAIN; both are internal and
+// never shown as the person's email
+export const NO_ACCESS_EMAIL_DOMAIN = 'sin-acceso.operix.invalid';
+const PLACEHOLDER_EMAIL = /@(portal\.com|sin-acceso\.operix\.invalid)$/i;
 
 export const isPlaceholderEmail = (email) => PLACEHOLDER_EMAIL.test(String(email || ''));
 

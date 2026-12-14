@@ -1,4 +1,5 @@
 import AuditLog from '../models/AuditLog.js';
+import { clientIpOf } from './actor.js';
 
 /**
  * Utility to log critical operations in the system
@@ -8,12 +9,13 @@ import AuditLog from '../models/AuditLog.js';
  * @param {String} options.module - Module name (e.g. 'LOTS')
  * @param {String} options.targetId - ID of the affected resource
  * @param {Object} options.details - Additional details
+ * @param {Object} [options.session] - Mongo session, to write the entry inside a transaction
  */
-export const logAudit = async (req, { action, module, targetId, details }) => {
+export const logAudit = async (req, { action, module, targetId, details, session }) => {
   try {
     if (!req.user) return;
 
-    await AuditLog.create({
+    const doc = {
       userId: req.user.accountId || req.user._id,
       userFullName: req.user.fullName || 'Unknown',
       userEmail: req.user.email,
@@ -24,9 +26,11 @@ export const logAudit = async (req, { action, module, targetId, details }) => {
       companyId: req.user.companyId,
       targetId,
       details,
-      ip: req.ip,
+      ip: clientIpOf(req),
       userAgent: req.get('User-Agent'),
-    });
+    };
+    if (session) await AuditLog.create([doc], { session });
+    else await AuditLog.create(doc);
   } catch (error) {
     console.error('Audit Log Error:', error);
   }

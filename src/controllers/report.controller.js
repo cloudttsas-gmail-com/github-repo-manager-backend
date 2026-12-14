@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import Contract from '../models/Contract.js';
+import Contract, { NOT_TERMINATED } from '../models/Contract.js';
 import Lot from '../models/Lot.js';
 import User from '../models/User.js';
 import Company from '../models/Company.js';
@@ -9,6 +9,7 @@ import Commission from '../models/Commission.js';
 import AppError from '../utils/AppError.js';
 import { overdueByContract } from '../services/arrears.service.js';
 import { overdueCutoff } from '../utils/businessDays.js';
+import { graceRules } from '../services/businessCalendar.service.js';
 
 /**
  * Helper to compute date ranges
@@ -48,10 +49,12 @@ export const getSalesReport = async (req, res, next) => {
 
     const { startPeriod, endPeriod } = getDateRange(period, startDate, endDate);
 
+    // Terminated sales (desistimientos) do not count: their lot went back to the inventory
     const matchQuery = {
       tenantId: new mongoose.Types.ObjectId(tenantId),
       companyId: new mongoose.Types.ObjectId(companyId),
       contractDate: { $gte: startPeriod, $lte: endPeriod },
+      status: NOT_TERMINATED,
     };
 
     // If commercial role, only show personal sales
@@ -80,6 +83,7 @@ export const getSalesReport = async (req, res, next) => {
       tenantId: new mongoose.Types.ObjectId(tenantId),
       companyId: new mongoose.Types.ObjectId(companyId),
       contractDate: { $gte: startPeriod, $lte: endPeriod },
+      status: NOT_TERMINATED,
     };
     if (matchQuery.sellerId) advisorMatch.sellerId = matchQuery.sellerId;
 
@@ -337,7 +341,7 @@ export const getAdvancedReports = async (req, res, next) => {
     // Overdue by contract, with the same ranges and rule as Inicio and Cartera: each contract
     // falls in the range of its oldest overdue quota and carries all its overdue money
     const companyContractIds = (await Contract.find({ tenantId, companyId }).select('_id').lean()).map((c) => c._id);
-    const overdue = await overdueByContract({ contract: { $in: companyContractIds } }, now);
+    const overdue = await overdueByContract({ contract: { $in: companyContractIds } }, now, { companyId });
     const rangeFigures = (key) => ({ amount: overdue.ranges[key].amount, count: overdue.ranges[key].contracts });
     const aging = {
       bucket30: rangeFigures('MORA_1_30'),
@@ -347,7 +351,7 @@ export const getAdvancedReports = async (req, res, next) => {
     };
 
     // Not yet due: the unpaid balance of quotas whose due date has not passed
-    const cutoff = overdueCutoff(now);
+    const cutoff = overdueCutoff(now, graceRules(companyId));
     const carteraAlDia = { amount: 0, count: 0 };
     unpaidQuotas.forEach((q) => {
       if (q.dueDate && q.dueDate >= cutoff) {
@@ -611,7 +615,8 @@ export const getLotsReport = async (req, res, next) => {
       .populate('reservationBy', 'name idNumber')
       .sort({ stage: 1, manzana: 1, lotNumber: 1 });
 
-    const contracts = await Contract.find({ tenantId, companyId })
+    // The sale in force of each lot (a terminated contract is history, not the lot's buyer)
+    const contracts = await Contract.find({ tenantId, companyId, status: NOT_TERMINATED })
       .populate('client', 'name idNumber phone')
       .populate('lot', 'nomenclature stage manzana lotNumber status')
       .populate({ path: 'sellerId', select: 'accountId', populate: { path: 'accountId', select: 'fullName' } });
@@ -744,6 +749,7 @@ export const getAdvisorReport = async (req, res, next) => {
       tenantId: new mongoose.Types.ObjectId(tenantId),
       companyId: new mongoose.Types.ObjectId(companyId),
       contractDate: { $gte: startPeriod, $lte: endPeriod },
+      status: NOT_TERMINATED,
     };
     // Seller roles only see their own rows (personal report)
     if (['ejecutivo_comercial', 'vendedor', 'agent'].includes(role)) {
@@ -829,7 +835,10 @@ export const getAdvisorReport = async (req, res, next) => {
       {
         $group: {
           _id: '$sellerId',
-          comisionGenerada: { $sum: '$installments.amount' },
+          // Installments cancelled by a terminated contract were never earned
+          comisionGenerada: {
+            $sum: { $cond: [{ $eq: ['$installments.status', 'CANCELLED'] }, 0, '$installments.amount'] },
+          },
           comisionDisponible: {
             $sum: { $cond: [{ $eq: ['$installments.status', 'AVAILABLE'] }, '$installments.amount', 0] },
           },

@@ -32,6 +32,8 @@ const campaignSchema = new mongoose.Schema({
   estimatedCostUsd: Number,
   // Why it is waiting, when something outside Operix holds it (Meta paused the template)
   notice: String,
+  // «Enviar ahora» (no date picked): never held by the review after an import. Missing = scheduled
+  sendNow: { type: Boolean, default: false },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   createdByName: String,
 }, { timestamps: true });

@@ -3,19 +3,37 @@ export const roundMoney = (value) => {
   return Math.round(Number(value) / 1000) * 1000;
 };
 
+/**
+ * A number read from a spreadsheet cell, never rounded. A numeric cell passes through untouched
+ * (29999999.4 stays 29999999.4). Text is read the Colombian way: dots and commas between groups of
+ * three digits are thousands separators («$ 1.250.000», «1,250,000»), and a comma or dot followed by
+ * one or two final digits is the decimal mark («29.999.999,4», «12,5», «29999999.4»).
+ */
 export const parseNumStringWithLocalization = (val) => {
-  if (typeof val === 'number') return val;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
   if (val === null || val === undefined || val === '') return 0;
 
-  // Limpiamos signo de peso, espacios, puntos y comas
-  // Los puntos y comas se tratan como separadores de miles/visuales según instrucciones
-  let s = val.toString().trim()
-    .replace(/[$\s]/g, '')
-    .replace(/\./g, '')
-    .replace(/,/g, '');
+  let s = val.toString().trim().replace(/[$\s]/g, '');
+  const negative = /^-/.test(s);
+  s = s.replace(/^-/, '');
 
-  const result = parseFloat(s);
-  return isNaN(result) ? 0 : result;
+  // A separator followed by one or two digits at the end is the decimal mark
+  const decimal = s.match(/^([\d.,]*?)[.,](\d{1,2})$/);
+  let integerPart = s;
+  let fraction = '';
+  if (decimal) {
+    [, integerPart, fraction] = decimal;
+  }
+  integerPart = integerPart.replace(/[.,]/g, '');
+  if (!/^\d*$/.test(integerPart) || (!integerPart && !fraction)) {
+    // Text around the number («100 m2»): the leading number with every separator dropped, as before
+    const legacy = parseFloat(s.replace(/[.,]/g, ''));
+    return isNaN(legacy) ? 0 : (negative ? -legacy : legacy);
+  }
+
+  const result = parseFloat(`${integerPart || '0'}${fraction ? `.${fraction}` : ''}`);
+  if (isNaN(result)) return 0;
+  return negative ? -result : result;
 };
 
 /**

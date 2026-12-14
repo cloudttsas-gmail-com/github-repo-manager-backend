@@ -6,6 +6,7 @@ import {
   changeUserEmail,
   deleteUser,
   changeUserPassword,
+  resendAccess,
   updateProfile,
   changeMyPassword,
   requestMyEmailChange,
@@ -44,6 +45,8 @@ router.put('/update/:id', checkPermission(PERMISSIONS.EQUIPO_MANAGE), updateUser
 // Only Operix's team changes the email someone signs in with
 router.put('/update/:id/email', restrictTo('superadmin'), changeUserEmail);
 router.put('/change-password/:id', checkPermission(PERMISSIONS.EQUIPO_MANAGE), changeUserPassword);
+// «Reenviar acceso»: a new link to create the password, by email and WhatsApp
+router.post('/:id/resend-access', checkPermission(PERMISSIONS.EQUIPO_MANAGE), resendAccess);
 router.delete('/delete/:id', checkPermission(PERMISSIONS.EQUIPO_DELETE), deleteUser);
 
 // Profile routes (any authenticated user can update their own profile)

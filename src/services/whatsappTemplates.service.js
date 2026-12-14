@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { RECIPIENT_NOT_ALLOWED } from '../utils/recipientAllowlist.js';
 import { GRAPH_API_URL } from '../config/meta.js';
 import { whatsappService } from './whatsapp.service.js';
 import AppError from '../utils/AppError.js';
@@ -8,6 +9,10 @@ import Lot from '../models/Lot.js';
 import Quota from '../models/Quota.js';
 import Contract from '../models/Contract.js';
 import { resolvePaymentPlanPolicy, toCalendarDate, dayInMonth, compareCalendar } from './paymentPlanRules.js';
+import { isNoticeEnabled, switchKeyOf } from './noticeSwitches.service.js';
+import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.service.js';
+import ScheduledNotice from '../models/ScheduledNotice.js';
+import { isImportReviewPaused } from './importReview.service.js';
 
 /**
  * WhatsApp notices of each company to its buyers.
@@ -147,6 +152,25 @@ export const DEFAULT_TEMPLATES = {
       },
     ],
   },
+  // Same reminder when the quota falls due on a Sunday or a holiday: asks to pay by the last business
+  // day before, as finance companies do (planes/2026-12-11-aviso-pago-anticipado.md)
+  operix_cuota_por_vencer_festivo: {
+    category: 'UTILITY',
+    components: ({ agency }) => [
+      body(
+        'Hola {{1}}, esperamos que estés muy bien. Te recordamos que la cuota {{2}} para {{3}}, por {{4}}, vence el {{5}}, que es {{6}}. Como ese día no es hábil, te recomendamos pagar a más tardar el {{7}} para que tu pago quede a tiempo.\n\nSi ya pagaste, no te preocupes: recibirás tu recibo cuando {{8}} confirme el pago.',
+        [EXAMPLE.client, '5', EXAMPLE.propertyInProject, EXAMPLE.money, '21/03/2027', 'domingo', 'sábado 20/03/2027', EXAMPLE.agency],
+      ),
+      footer(agency),
+      {
+        type: 'BUTTONS',
+        buttons: [
+          urlButton('Pagar o reportar un pago', publicPageBase(), 'inmobiliaria-horizonte/payments'),
+          { type: 'QUICK_REPLY', text: 'Ya pagué' },
+        ],
+      },
+    ],
+  },
   operix_cuota_vencida: {
     category: 'UTILITY',
     components: ({ agency, companyPhone }) => [
@@ -212,6 +236,31 @@ export const DEFAULT_TEMPLATES = {
       { type: 'BUTTONS', buttons: [urlButton('Ver el contrato', `${frontendUrl()}/admin/clients/`, 'ejemplo/contracts/ejemplo')] },
     ],
   },
+  // To a team member whose profile the inmobiliaria completed (an advisor loaded without access):
+  // the button opens the one-time link to create the password. No email in the body (marketing for Meta)
+  operix_acceso_equipo: {
+    category: 'UTILITY',
+    components: ({ agency }) => [
+      body(
+        'Hola {{1}}, ya tienes acceso a Operix para el proyecto {{2}} de {{3}}.\n\nToca el botón para crear tu contraseña. El enlace sirve una sola vez y vence en 7 días.',
+        ['Andrés Pérez', EXAMPLE.project, EXAMPLE.agency],
+      ),
+      footer(agency),
+      { type: 'BUTTONS', buttons: [urlButton('Crear mi contraseña', `${frontendUrl()}/admin/create-password/`, 'ejemplo')] },
+    ],
+  },
+  // To the team picked in Configuración › Alarma de requerimiento, never to the buyer
+  operix_alerta_requerimiento: {
+    category: 'UTILITY',
+    components: ({ agency }) => [
+      body(
+        'Hola {{1}}, el contrato de {{2}} ({{3}}) tiene {{4}} y pasa a requerimiento.\n\nRevísalo en Operix.',
+        ['Ana Ruiz', EXAMPLE.client, EXAMPLE.propertyInProject, '3 cuotas vencidas'],
+      ),
+      footer(agency),
+      { type: 'BUTTONS', buttons: [urlButton('Ver el contrato', `${frontendUrl()}/admin/clients/`, 'ejemplo/contracts/ejemplo')] },
+    ],
+  },
   operix_estado_cuenta: {
     category: 'UTILITY',
     documentHeader: true,
@@ -257,6 +306,10 @@ export const TEMPLATE_TRIGGERS = {
     to: 'Comprador',
     when: 'Solo si el proyecto activó los recordatorios automáticos: unos días antes del vencimiento (1, 2, 3, 5 o 7; 3 por defecto). Uno por contrato, dentro del horario de contacto y del límite de un mensaje por semana.',
   },
+  operix_cuota_por_vencer_festivo: {
+    to: 'Comprador',
+    when: 'En lugar del recordatorio «por vencer» cuando la cuota vence en domingo o festivo: le pide al comprador pagar a más tardar el último día hábil anterior. El sábado cuenta, salvo que el proyecto diga en Configuración › Plan de pagos que no es día de pago: entonces también se avisa la cuota que vence en sábado y se pide pagar el viernes. Los días de anticipación se cuentan desde ese día. Mientras Meta no la apruebe, sale el recordatorio de siempre.',
+  },
   operix_cuota_vencida: {
     to: 'Comprador',
     when: 'Solo si el proyecto activó los recordatorios automáticos: a los 1, 8, 15 y 30 días de mora de la cuota más vieja (un paso atrasado más de 7 días se salta). Dentro del horario de contacto y del límite semanal.',
@@ -276,6 +329,14 @@ export const TEMPLATE_TRIGGERS = {
   operix_cambio_plazo: {
     to: 'Equipo: quien autoriza',
     when: 'Cuando alguien cambia el plazo de la cuota inicial de un contrato y elige a esta persona como quien autoriza el cambio.',
+  },
+  operix_acceso_equipo: {
+    to: 'Equipo: asesor sin acceso',
+    when: 'Cuando la inmobiliaria completa el perfil de un asesor que no tenía acceso (le agrega correo y WhatsApp) y con «Reenviar acceso» en Equipo. Lleva el enlace para crear la contraseña (vence en 7 días). El correo sale aparte.',
+  },
+  operix_alerta_requerimiento: {
+    to: 'Equipo: los roles o personas elegidos en la alarma',
+    when: 'Cuando un contrato cumple la regla de la alarma de requerimiento del proyecto (3 cuotas vencidas por defecto) y pasa a «Para requerimiento». Una sola vez por contrato hasta que se ponga al día. Nunca al comprador.',
   },
   operix_estado_cuenta: {
     to: 'Comprador',
@@ -414,6 +475,10 @@ const NOTICES = {
     bodyParams([v.clientName, v.quotaNumber, v.property, v.amount, v.date, v.agency]),
     urlParam(`${v.slug}/payments`),
   ],
+  cuota_por_vencer_festivo: (v) => [
+    bodyParams([v.clientName, v.quotaNumber, v.property, v.amount, v.date, v.dayKind, v.payBy, v.agency]),
+    urlParam(`${v.slug}/payments`),
+  ],
   // The call button carries a fixed number: nothing to fill
   cuota_vencida: (v) => [
     bodyParams([v.clientName, v.quotaNumber, v.property, v.date, v.amount, v.agency]),
@@ -428,6 +493,8 @@ const NOTICES = {
     bodyParams([v.name, v.recordedByName, v.recordedByRole, v.clientName, v.property, v.from, v.to, v.reason]),
     urlParam(`${v.clientId}/contracts/${v.contractId}`),
   ],
+  acceso_equipo: (v) => [bodyParams([v.name, v.project, v.agency]), urlParam(v.token)],
+  alerta_requerimiento: (v) => [bodyParams([v.name, v.clientName, v.property, v.overdue]), urlParam(v.path)],
   estado_cuenta: (v) => [
     documentParam(v.statementUrl, `${v.title || 'Estado de cuenta'}.pdf`),
     bodyParams([v.clientName, v.property, v.agency, v.date, v.paid, v.balance, v.nextDue]),
@@ -440,23 +507,101 @@ const NOTICES = {
  * Fills in the inmobiliaria that signs it and the project the property is in.
  * Same result shape as sendWhatsApp: { success, provider, error } and never throws.
  */
-export const sendCompanyNotice = async ({ company, to, notice, values }) => {
+/** The template and the send parameters of a notice of a project, signed by its inmobiliaria. */
+export const noticeMessage = async (company, notice, values = {}) => {
+  const agency = await agencyName(company);
+  const property = [values.property, values.property && inProject(company, agency)].filter(Boolean).join(' ');
+  return { templateName: `operix_${notice}`, components: NOTICES[notice]({ ...values, agency, property }) };
+};
+
+/** The texts of the body parameters of a notice, in order: what fills {{1}}, {{2}}… */
+export const noticeBodyParams = (components = []) => (components.find((c) => c.type === 'body')?.parameters || []).map((p) => p.text);
+
+/**
+ * Keeps a notice the project turned off, so the team can send it by hand later (Plantillas WA ›
+ * Enviar manualmente). Never throws: a notice that cannot be kept is only logged.
+ */
+const holdNotice = async ({ company, to, notice, values, clientId }) => {
+  try {
+    await ScheduledNotice.create({
+      tenantId: company.tenantId,
+      companyId: company._id,
+      ...(clientId ? { clientId } : {}),
+      notice,
+      key: `held:${notice}:${company._id}:${Date.now()}:${Math.random().toString(36).slice(2)}`,
+      status: 'held',
+      immediate: true,
+      phone: to,
+      values,
+    });
+  } catch (error) {
+    console.error(`[WHATSAPP NOTICE] ${notice} could not be held:`, error.message);
+  }
+};
+
+/**
+ * Sends a notice to a buyer from the company's own number with its approved template.
+ * Fills in the inmobiliaria that signs it and the project the property is in.
+ * A notice the project turned off is not sent: it is held for a manual send (`force` sends it anyway,
+ * which is what the manual send does).
+ * `manual` marks a send a person started right away (statement from the panel, team access, resent welcome):
+ * it is never stopped by the import review pause, but the project switches apply as they always did.
+ * Same result shape as sendWhatsApp: { success, provider, error } and never throws.
+ */
+export const sendCompanyNotice = async ({ company, to, notice, values, force = false, manual = false, clientId = null }) => {
   if (process.env.ENABLE_NOTIFICATIONS !== 'true') {
     console.log(`[WHATSAPP DISABLED] Would have sent the ${notice} notice of ${company?.name || 'a company'}`);
     return { success: true, provider: 'disabled' };
+  }
+  if (!force) {
+    // Paused while imported data is reviewed: never held (nothing to send by hand later); the access code and what a person sends go out
+    if (!manual && notice !== 'codigo' && await isImportReviewPaused(company)) {
+      return {
+        success: false,
+        provider: 'paused',
+        skipped: true,
+        paused: true,
+        error: 'Los mensajes automáticos de este proyecto están en pausa mientras se revisan los datos importados',
+      };
+    }
+    const switchedOff = !isNoticeEnabled(company, switchKeyOf(notice));
+    const client = clientId ? { noticeExclusions: await clientExclusionsOf(clientId) } : null;
+    const excluded = isClientExcluded(client, notice, 'auto');
+    if (switchedOff || excluded) {
+      // Kept for a manual send unless the team also left this buyer out of the manual ones
+      const held = !isClientExcluded(client, notice, 'manual') && Boolean(company?._id && to);
+      console.log(`[WHATSAPP NOTICE] ${notice} not sent on its own (${excluded ? 'buyer excluded' : 'turned off'}): ${held ? 'held for a manual send' : 'dropped'}`);
+      if (held) await holdNotice({ company, to, notice, values, clientId });
+      return {
+        success: false,
+        provider: 'off',
+        skipped: true,
+        held,
+        clientExcluded: excluded,
+        error: excluded
+          ? 'Este comprador está excluido del envío automático de este aviso de WhatsApp'
+          : 'Este proyecto tiene apagado el envío automático de este aviso de WhatsApp',
+      };
+    }
   }
   const account = companyWhatsAppAccount(company);
   if (!account) {
     return { success: false, provider: 'none', error: 'El proyecto no tiene un número de WhatsApp conectado' };
   }
+  let requested = false;
   try {
-    const agency = await agencyName(company);
-    const property = [values.property, values.property && inProject(company, agency)].filter(Boolean).join(' ');
-    const data = await whatsappService.sendTemplateMessage(account, to, `operix_${notice}`, LANGUAGE, NOTICES[notice]({ ...values, agency, property }));
+    const { templateName, components } = await noticeMessage(company, notice, values);
+    requested = true;
+    const data = await whatsappService.sendTemplateMessage(account, to, templateName, LANGUAGE, components);
     return { success: true, provider: 'meta', data };
   } catch (error) {
     console.error(`[WHATSAPP NOTICE] ${notice} was not sent:`, error.message);
-    return { success: false, provider: 'meta', error: error.message };
+    // Only an answer of Meta (error.status) or a number refused before calling it says for sure that
+    // nothing went out; a timeout or a dropped connection may come after Meta took the message
+    const uncertain = requested && !error.status && error.code !== RECIPIENT_NOT_ALLOWED;
+    return {
+      success: false, provider: 'meta', error: error.message, ...(error.code ? { code: error.code } : {}), ...(uncertain ? { uncertain: true } : {}),
+    };
   }
 };
 
@@ -467,6 +612,13 @@ export const money = (value) => `$${Number(value || 0).toLocaleString('es-CO', {
 export const shortDate = (date) => (date
   ? new Date(date).toLocaleDateString('es-CO', { timeZone: 'America/Bogota', day: '2-digit', month: '2-digit', year: 'numeric' })
   : '-');
+
+/** «sábado 19/12/2026» for a Bogotá day (YYYY-MM-DD). */
+export const weekdayDate = (ymd) => {
+  const date = new Date(`${ymd}T12:00:00-05:00`);
+  const weekday = date.toLocaleDateString('es-CO', { timeZone: 'America/Bogota', weekday: 'long' });
+  return `${weekday} ${shortDate(date)}`;
+};
 
 const PROPERTY_NOUNS = { lotes: 'el lote', casas: 'la casa', apartamentos: 'el apartamento', locales: 'el local' };
 
