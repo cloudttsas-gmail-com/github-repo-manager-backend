@@ -16,6 +16,7 @@ import { graceRules, payByRules } from './businessCalendar.service.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { isNoticeEnabled } from './noticeSwitches.service.js';
 import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.service.js';
+import { RECIPIENT_NOT_ALLOWED } from '../utils/recipientAllowlist.js';
 
 /**
  * WhatsApp notices Operix sends to buyers on its own: the payment plan (and its updates), the quota
@@ -303,12 +304,19 @@ export const prepareDelivery = async (notice, company, policy, now) => {
   return { phone, name: client.name, send, values, template: `operix_${send}`, client };
 };
 
-/** Checks a claimed notice against current data and sends it, or says why it was left out. */
-const deliver = async (notice, company, policy, now) => {
-  // Turned off in the project, or this buyer left out of its automatic send: kept for a manual send
-  // (checked again when listed), unless the team also left the buyer out of the manual ones
+/**
+ * Checks a claimed notice against current data and sends it, or says why it was left out. Used by the
+ * queue and by the manual batch send (noticeBatch.service.js).
+ */
+export const deliver = async (notice, company, policy, now) => {
   const buyer = { noticeExclusions: await clientExclusionsOf(notice.clientId) };
-  if (!isNoticeEnabled(company, notice.notice) || isClientExcluded(buyer, notice.notice, 'auto')) {
+  if (notice.manual) {
+    // A person decided to send it: the project switch and the buyer's automatic exclusion do not
+    // stop it, the manual exclusion does (and the opt-out, weekly limit… below)
+    if (isClientExcluded(buyer, notice.notice, 'manual')) return skip(notice, 'client_excluded');
+  } else if (!isNoticeEnabled(company, notice.notice) || isClientExcluded(buyer, notice.notice, 'auto')) {
+    // Turned off in the project, or this buyer left out of its automatic send: kept for a manual send
+    // (checked again when listed), unless the team also left the buyer out of the manual ones
     if (isClientExcluded(buyer, notice.notice, 'manual')) return skip(notice, 'client_excluded');
     return finishAs(notice, { status: 'held', sentAt: null });
   }
@@ -316,6 +324,8 @@ const deliver = async (notice, company, policy, now) => {
   if (prepared.skipReason) return skip(notice, prepared.skipReason);
   const { phone, send, values, template } = prepared;
   const result = await sendCompanyNotice({ company, to: phone, notice: send, values, force: true });
+  // Outside production only some numbers may get messages (WHATSAPP_ALLOWED_RECIPIENTS)
+  if (notice.manual && result.code === RECIPIENT_NOT_ALLOWED) return finishAs(notice, { status: 'skipped', skipReason: RECIPIENT_NOT_ALLOWED, sentAt: null, phone, template });
   if (!result.success) return finishAs(notice, { status: 'failed', error: String(result.error || 'Meta no aceptó el mensaje').slice(0, 500), sentAt: null, phone, template });
   return finishAs(notice, { status: 'sent', sentAt: now, phone, template, waMessageId: result.data?.messages?.[0]?.id });
 };

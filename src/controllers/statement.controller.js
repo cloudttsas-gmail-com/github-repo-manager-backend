@@ -30,7 +30,13 @@ const snapshotOf = (summary) => ({
   daysOverdue: summary.daysOverdue,
 });
 
-const recordDelivery = async ({ loaded, channel, source, status = 'done', destination, error, req }) => {
+/** Who sent it: the actor given (manual batch send) or the user of the request. */
+const sentByOf = ({ actor, req }) => {
+  if (actor) return { userId: actor.accountId, name: actor.name, email: actor.email, role: actor.role, ip: actor.ip };
+  return req?.user ? { userId: req.user.userId || req.user.accountId, name: req.user.fullName } : undefined;
+};
+
+const recordDelivery = async ({ loaded, channel, source, status = 'done', destination, error, req, actor, at }) => {
   try {
     return await StatementDelivery.create({
       tenantId: loaded.contract.tenantId,
@@ -42,8 +48,10 @@ const recordDelivery = async ({ loaded, channel, source, status = 'done', destin
       status,
       destination,
       error,
-      sentBy: req?.user ? { userId: req.user.userId || req.user.accountId, name: req.user.fullName } : undefined,
+      sentBy: sentByOf({ actor, req }),
       snapshot: snapshotOf(loaded.summary),
+      // The time of the send when the caller fixes it (manual batch send), so «sent today» matches it
+      ...(at ? { createdAt: at } : {}),
     });
   } catch (err) {
     console.error('[STATEMENT_DELIVERY] Could not record:', err.message);
@@ -53,13 +61,15 @@ const recordDelivery = async ({ loaded, channel, source, status = 'done', destin
 
 /**
  * Sends the statement to the client's registered phone or email (never one
- * typed at send time) and records the attempt.
+ * typed at send time) and records the attempt. `actor` (who sent it) and `now` are given by the
+ * manual batch send (noticeBatch.service.js); the routes use the user of `req` and the clock.
  */
-const deliverStatement = async ({ loaded, channel, source, req }) => {
+export const deliverStatement = async ({ loaded, channel, source, req, actor, now }) => {
   const { client, company, summary } = loaded;
+  const at = now || new Date();
   // Sent by the inmobiliaria without the buyer asking, it shows balance and arrears: a collection
   // contact under Ley 2300. A statement the buyer requests (portal, public link) is exempt (art. 8).
-  if (source === 'panel') assertPanelContactAllowed(client, company);
+  if (source === 'panel') assertPanelContactAllowed(client, company, at);
   const agency = await agencyName(company, 'tu inmobiliaria');
 
   let destination;
@@ -78,7 +88,7 @@ const deliverStatement = async ({ loaded, channel, source, req }) => {
       values: {
         clientName: client.name,
         property: propertyName(loaded.contract.lot, company?.propertyType),
-        date: shortDate(new Date()),
+        date: shortDate(at),
         paid: money(summary.totalPaid),
         balance: money(summary.balance),
         nextDue: summary.nextQuota?.dueDate ? shortDate(summary.nextQuota.dueDate) : '(sin cuotas pendientes)',
@@ -99,8 +109,8 @@ const deliverStatement = async ({ loaded, channel, source, req }) => {
   if (result?.success === false) status = 'failed';
   else if (result?.provider === 'disabled') status = 'disabled';
 
-  const delivery = await recordDelivery({ loaded, channel, source, status, destination, error: result?.error, req });
-  return { status, delivery, turnedOff: result?.provider === 'off' };
+  const delivery = await recordDelivery({ loaded, channel, source, status, destination, error: result?.error, req, actor, at: now });
+  return { status, delivery, turnedOff: result?.provider === 'off', ...(result?.code ? { code: result.code } : {}) };
 };
 
 const deliveryMessage = (channel, status, turnedOff = false) => {

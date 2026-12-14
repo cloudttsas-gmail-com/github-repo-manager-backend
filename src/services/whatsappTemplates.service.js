@@ -580,7 +580,7 @@ export const sendCompanyNotice = async ({ company, to, notice, values, force = f
     return { success: true, provider: 'meta', data };
   } catch (error) {
     console.error(`[WHATSAPP NOTICE] ${notice} was not sent:`, error.message);
-    return { success: false, provider: 'meta', error: error.message };
+    return { success: false, provider: 'meta', error: error.message, ...(error.code ? { code: error.code } : {}) };
   }
 };
 

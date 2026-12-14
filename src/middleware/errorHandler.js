@@ -63,6 +63,7 @@ const errorHandler = (err, req, res, next) => {
       ? 'Ha ocurrido un error interno en el servidor' 
       : message,
     ...(errorData && { errors: errorData }),
+    ...(err.isOperational && err.data && { data: err.data }),
     meta: {
       timestamp: logDetails.timestamp,
       requestId: req.headers['x-request-id'] || undefined
