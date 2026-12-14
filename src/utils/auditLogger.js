@@ -1,4 +1,5 @@
 import AuditLog from '../models/AuditLog.js';
+import { clientIpOf } from './actor.js';
 
 /**
  * Utility to log critical operations in the system
@@ -25,7 +26,7 @@ export const logAudit = async (req, { action, module, targetId, details, session
       companyId: req.user.companyId,
       targetId,
       details,
-      ip: req.ip,
+      ip: clientIpOf(req),
       userAgent: req.get('User-Agent'),
     };
     if (session) await AuditLog.create([doc], { session });

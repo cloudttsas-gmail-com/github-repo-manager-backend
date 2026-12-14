@@ -21,6 +21,7 @@ import {
   setTokenCookies,
   clearTokenCookies,
 } from '../utils/jwt.js';
+import { clientIpOf } from '../utils/actor.js';
 
 /**
  * Build JWT payload for a given membership.
@@ -760,7 +761,7 @@ export const confirmEmailChange = async (req, res, next) => {
       tenantId: pending.tenantId,
       targetId: String(before._id),
       details: { from: before.email, to: pending.email },
-      ip: req.ip,
+      ip: clientIpOf(req),
       userAgent: req.get('User-Agent'),
     }).catch((error) => console.error('Audit Log Error:', error));
     await sendEmail(before.email, 'Cambió tu correo de Operix', emailNotice(
