@@ -35,6 +35,8 @@ const CLOSED_CONTRACT = CLOSED_CONTRACT_STATUS;
 // skipped: turning reminders on never floods old debts (those go by Envíos)
 export const OVERDUE_STEPS = [1, 8, 15, 30];
 const STEP_WINDOW_DAYS = 7;
+/** How far back the planner looks for overdue quotas: older ones get no automatic reminder. */
+export const PLANNER_LOOKBACK_DAYS = OVERDUE_STEPS.at(-1) + STEP_WINDOW_DAYS + 1;
 const NON_BUSINESS_MARGIN_DAYS = 7;
 export const REMINDER_DAYS_BEFORE = [1, 2, 3, 5, 7];
 export const REMINDER_DEFAULTS = { enabled: false, daysBefore: 3 };
@@ -139,7 +141,7 @@ export const planQuotaReminders = async (company, now = new Date()) => {
   if (!reminders.enabled || !companyWhatsAppAccount(company)) return 0;
   const today = bogotaDay(now);
   const lastDay = bogotaDay(new Date(now.getTime() + reminders.daysBefore * DAY_MS));
-  const oldest = new Date(now.getTime() - (OVERDUE_STEPS.at(-1) + STEP_WINDOW_DAYS + 1) * DAY_MS);
+  const oldest = new Date(now.getTime() - PLANNER_LOOKBACK_DAYS * DAY_MS);
   // A run of non-business days (a Saturday holiday, Sunday and a Monday holiday) moves the day to pay
   // a few days before the due date: fetch a week more and let payByDay decide
   const newest = new Date(now.getTime() + (reminders.daysBefore + 1 + NON_BUSINESS_MARGIN_DAYS) * DAY_MS);

@@ -209,6 +209,33 @@ describe('Notice recipients', () => {
       expect((await list('cuota_por_vencer')).rows).toHaveLength(1);
     });
 
+    it('ignores overdue quotas older than the planner lookback, as the planner does', async () => {
+      await newProject();
+      const old = await person('Luis Antigua');
+      const { quotas } = await sale(old, '1', [[1, '2026-09-18'], [2, '2026-11-20']]);
+      const recent = await person('Mario Reciente');
+      await sale(recent, '2', [[1, '2026-11-06'], [2, '2026-11-20']]);
+
+      const res = await list('cuota_por_vencer', { days: 5 });
+      expect(res.rows.map((r) => r.name)).toEqual(['Luis Antigua']);
+      expect(res.rows[0].quota.id).toBe(String(quotas[1]._id));
+    });
+
+    it('skips a quota due today or in grace to find the next one in the window', async () => {
+      await newProject();
+      const today = await person('Nora Hoy');
+      const t = await sale(today, '1', [[1, '2026-11-17'], [2, '2026-11-20']]);
+      // Due Sunday 15 Nov; Monday 16 is a holiday, so it is still in grace on Tuesday 17
+      const grace = await person('Olga Gracia');
+      const g = await sale(grace, '2', [[1, '2026-11-15'], [2, '2026-11-19']]);
+
+      const res = await list('cuota_por_vencer', { days: 5 });
+      const byName = Object.fromEntries(res.rows.map((r) => [r.name, r]));
+      expect(Object.keys(byName).sort()).toEqual(['Nora Hoy', 'Olga Gracia']);
+      expect(byName['Nora Hoy'].quota.id).toBe(String(t.quotas[1]._id));
+      expect(byName['Olga Gracia'].quota.id).toBe(String(g.quotas[1]._id));
+    });
+
     it('lists overdue contracts by mora range with the oldest quota', async () => {
       await newProject();
       const late = await person('Dora Mora');
@@ -306,13 +333,18 @@ describe('Notice recipients', () => {
       // A WhatsApp statement in the last 24 hours marks the contract as sent today; a failed one does not
       await StatementDelivery.create({ tenantId: org.tenantId, companyId: project._id, clientId: late._id, contractId: lateSale.contract._id, channel: 'whatsapp', source: 'panel', status: 'sent', createdAt: new Date(now.getTime() - 3600000) });
       await StatementDelivery.create({ tenantId: org.tenantId, companyId: project._id, clientId: upToDate._id, contractId: okSale.contract._id, channel: 'whatsapp', source: 'panel', status: 'failed', createdAt: new Date(now.getTime() - 3600000) });
+      const ignored = await person('Pia Apagado');
+      const offSale = await sale(ignored, '5', [[1, '2026-12-20']]);
+      await StatementDelivery.create({ tenantId: org.tenantId, companyId: project._id, clientId: ignored._id, contractId: offSale.contract._id, channel: 'whatsapp', source: 'panel', status: 'disabled', createdAt: new Date(now.getTime() - 3600000) });
       const statement = await list('estado_cuenta');
       expect(statement.kind).toBe('dated');
-      expect(statement.rows).toHaveLength(3);
+      expect(statement.rows).toHaveLength(4);
       expect(statement.rows.every((r) => r.auto === null)).toBe(true);
       const byName = Object.fromEntries(statement.rows.map((r) => [r.name, r]));
       expect(byName['Hugo Mora'].manual).toMatchObject({ eligible: false, reason: 'sent_today' });
       expect(byName['Iris Dia'].manual).toMatchObject({ eligible: true, reason: null });
+      // Notifications off in the environment: nothing left Operix
+      expect(byName['Pia Apagado'].manual).toEqual({ eligible: true, reason: null });
       expect(byName['Hugo Mora']).toMatchObject({ daysOverdue: 14, quota: { number: 1 } });
       expect(byName['Juan Pagado'].quota).toBeNull();
     });
