@@ -12,12 +12,14 @@ import Quota from '../models/Quota.js';
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
-import { buildStatementSummary, startOfBogotaDay, withLateInterest } from '../services/statementSummary.service.js';
+import { buildStatementSummary, withLateInterest } from '../services/statementSummary.service.js';
 import { refundView } from '../services/contractRefund.service.js';
-import { overdueCutoff } from '../utils/businessDays.js';
+import { overdueCutoff, graceShiftTable } from '../utils/businessDays.js';
+import { bogotaYmd } from '../utils/dates.js';
 import { sendClientStatement, shareClientStatementLink, getClientStatementDeliveries } from '../controllers/statement.controller.js';
 import { escapeRegex } from '../utils/regex.js';
 import { contractsWithoutPlan } from '../services/pending.service.js';
+import { collectionLedger, incompletePlans } from '../services/collections.service.js';
 import { ARREARS_RANGES, LEGACY_ARREARS_RANGES } from '../services/arrears.service.js';
 import { LEGAL_STAGES } from '../models/Contract.js';
 import { graceRules } from '../services/businessCalendar.service.js';
@@ -41,9 +43,14 @@ const inMoraRange = ([min, max]) => ({ $and: [{ $gte: ['$diasMora', min] }, ...(
  */
 const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}) => {
   const { tenantId, companyId, role, userId } = req.user;
-  const today = startOfBogotaDay();
   // Quotas due on a Sunday or holiday (or Saturday, if the project says so) are still in time until the next business day
-  const cutoff = overdueCutoff(new Date(), graceRules(companyId));
+  const rules = graceRules(companyId);
+  const cutoff = overdueCutoff(new Date(), rules);
+  // Days in arrears as the statement counts them (daysLate): from the end of the grace day. The
+  // non-business days of the last years carry how far their grace runs; older ones don't matter (+90)
+  const todayYmd = bogotaYmd();
+  const todayUtc = new Date(`${todayYmd}T00:00:00Z`);
+  const graceTable = graceShiftTable(`${Number(todayYmd.slice(0, 4)) - 5}${todayYmd.slice(4)}`, todayYmd, rules);
   let matchQuery = { 
     tenantId: new mongoose.Types.ObjectId(tenantId), 
     companyId: new mongoose.Types.ObjectId(companyId), 
@@ -202,7 +209,32 @@ const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}
         diasMora: {
           $cond: [
             { $ifNull: ['$oldestMoraDue', false] },
-            { $max: [1, { $ceil: { $divide: [{ $subtract: [today, '$oldestMoraDue'] }, DAY_MS] } }] },
+            {
+              $let: {
+                vars: {
+                  dueDay: { $dateToString: { format: '%Y-%m-%d', date: '$oldestMoraDue', timezone: 'America/Bogota' } },
+                },
+                in: {
+                  $let: {
+                    vars: { at: { $indexOfArray: [graceTable.days, '$$dueDay'] } },
+                    in: {
+                      $max: [1, {
+                        $round: [{
+                          $divide: [{
+                            $subtract: [todayUtc, {
+                              $add: [
+                                { $dateFromString: { dateString: { $concat: ['$$dueDay', 'T00:00:00Z'] } } },
+                                { $multiply: [{ $cond: [{ $gte: ['$$at', 0] }, { $arrayElemAt: [graceTable.shifts, '$$at'] }, 0] }, DAY_MS] },
+                              ],
+                            }],
+                          }, DAY_MS],
+                        }, 0],
+                      }],
+                    },
+                  },
+                },
+              },
+            },
             0,
           ],
         },
@@ -228,6 +260,8 @@ router.get('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIEW), a
     const moraRange = MORA_RANGES[req.query.moraRange] || LEGACY_FILTER_RANGES[req.query.moraRange];
     // Pendientes › «Contratos sin plan de pagos»: the clients who own one
     const withoutPlan = req.query.withoutPlan === 'true';
+    // Pendientes › «Planes de pago incompletos»: the clients with a plan that doesn't reach the balance
+    const incompletePlan = req.query.incompletePlan === 'true';
     // «Para requerimiento» and the later legal stages (any: every stage)
     const legalStage = req.query.legalStage === 'any' ? 'any' : (LEGAL_STAGES.includes(req.query.legalStage) ? req.query.legalStage : null);
 
@@ -240,6 +274,10 @@ router.get('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIEW), a
     const aggregatePipeline = await buildClientRowsPipeline(req, { search, behaviorFilter });
     if (withoutPlan) {
       const rows = await contractsWithoutPlan({ tenantId: req.user.tenantId, companyId: req.user.companyId });
+      aggregatePipeline.push({ $match: { _id: { $in: [...new Set(rows.map((row) => String(row.client)))].map((id) => new mongoose.Types.ObjectId(id)) } } });
+    }
+    if (incompletePlan) {
+      const rows = incompletePlans(await collectionLedger({ tenantId: req.user.tenantId, companyId: req.user.companyId }));
       aggregatePipeline.push({ $match: { _id: { $in: [...new Set(rows.map((row) => String(row.client)))].map((id) => new mongoose.Types.ObjectId(id)) } } });
     }
 
