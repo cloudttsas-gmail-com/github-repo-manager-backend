@@ -19,6 +19,9 @@ const statementDeliverySchema = new mongoose.Schema({
   sentBy: {
     userId: { type: mongoose.Schema.Types.ObjectId },
     name: String,
+    email: String,
+    role: String,
+    ip: String,
   },
   // What the buyer saw, to answer "what did they receive"
   snapshot: {

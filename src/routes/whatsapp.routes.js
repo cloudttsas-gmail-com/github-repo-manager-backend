@@ -20,6 +20,10 @@ import {
   getHeldNotices,
   sendHeldNoticesNow,
   getClientExclusionOptions,
+  getNoticeRecipients,
+  updateRecipientsAuto,
+  sendRecipientsNotice,
+  getClientNoticeHistory,
   updateClientExclusion,
 } from '../controllers/whatsapp.controller.js';
 import { protect, checkPermission } from '../middleware/auth.js';
@@ -63,6 +67,11 @@ router.post('/notices/:notice/held/send', canConfigure, companyMiddleware, sendH
 // Buyers the team leaves out of notices (automatic, manual or both), apart from the buyer's opt-out
 router.get('/client-exclusions/options', canFollowUp, getClientExclusionOptions);
 router.put('/client-exclusions', canFollowUp, companyMiddleware, updateClientExclusion);
+router.get('/client-exclusions/:clientId/history', canFollowUp, companyMiddleware, getClientNoticeHistory);
+// Who each notice goes to, buyer by buyer: turning the automatic send off per buyer and sending by hand
+router.get('/recipients/:notice', canFollowUp, companyMiddleware, getNoticeRecipients);
+router.put('/recipients/:notice/auto', canFollowUp, companyMiddleware, updateRecipientsAuto);
+router.post('/recipients/:notice/send', canFollowUp, companyMiddleware, sendRecipientsNotice);
 router.post('/disconnect', canConfigure, companyMiddleware, disconnect);
 router.get('/conversations', canFollowUp, companyMiddleware, getConversations);
 router.get('/templates', canFollowUp, companyMiddleware, getTemplates);

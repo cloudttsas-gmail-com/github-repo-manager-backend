@@ -16,6 +16,7 @@ import { graceRules, payByRules } from './businessCalendar.service.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { isNoticeEnabled } from './noticeSwitches.service.js';
 import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.service.js';
+import { RECIPIENT_NOT_ALLOWED } from '../utils/recipientAllowlist.js';
 
 /**
  * WhatsApp notices Operix sends to buyers on its own: the payment plan (and its updates), the quota
@@ -35,6 +36,8 @@ const CLOSED_CONTRACT = CLOSED_CONTRACT_STATUS;
 // skipped: turning reminders on never floods old debts (those go by Envíos)
 export const OVERDUE_STEPS = [1, 8, 15, 30];
 const STEP_WINDOW_DAYS = 7;
+/** How far back the planner looks for overdue quotas: older ones get no automatic reminder. */
+export const PLANNER_LOOKBACK_DAYS = OVERDUE_STEPS.at(-1) + STEP_WINDOW_DAYS + 1;
 const NON_BUSINESS_MARGIN_DAYS = 7;
 export const REMINDER_DAYS_BEFORE = [1, 2, 3, 5, 7];
 export const REMINDER_DEFAULTS = { enabled: false, daysBefore: 3 };
@@ -126,22 +129,52 @@ export const queueRejectedPaymentNotice = async (attempt) => {
 };
 
 /**
+ * The reminder the planner picks today for ONE contract, from its quotas and the date only (not from
+ * what was already sent): the oldest overdue quota on its step (`cuota_vencida`, with `step`), or else
+ * the quota whose day to pay (`payByDay`) comes first within `daysBefore` days (`cuota_por_vencer`,
+ * with `due`), or null. Quotas paid, cancelled, without balance, older than PLANNER_LOOKBACK_DAYS or
+ * past the fetch margin are ignored, as the planner never loads them.
+ * Returns { notice, key, quota, order, step } | { notice, key, quota, order, due } | null.
+ */
+export const pickQuotaReminder = ({ quotas, companyId, daysBefore, now = new Date() }) => {
+  const today = bogotaDay(now);
+  const lastDay = bogotaDay(new Date(now.getTime() + daysBefore * DAY_MS));
+  const oldest = new Date(now.getTime() - PLANNER_LOOKBACK_DAYS * DAY_MS);
+  // A run of non-business days (a Saturday holiday, Sunday and a Monday holiday) moves the day to pay
+  // a few days before the due date: look a week more and let payByDay decide
+  const newest = new Date(now.getTime() + (daysBefore + 1 + NON_BUSINESS_MARGIN_DAYS) * DAY_MS);
+  let picked = null;
+  for (const quota of quotas || []) {
+    if (!quota.dueDate || SETTLED_QUOTA_STATUSES.includes(quota.status) || quotaPendingAmount(quota) <= 0) continue;
+    const dueAt = new Date(quota.dueDate);
+    if (dueAt < oldest || dueAt > newest) continue;
+    const due = bogotaDay(quota.dueDate);
+    const payBy = payByDay(due, payByRules(companyId));
+    const late = daysLate(quota.dueDate, now, graceRules(companyId));
+    let reminder = null;
+    if (late >= 1) {
+      const step = [...OVERDUE_STEPS].reverse().find((s) => s <= late);
+      if (step && late - step < STEP_WINDOW_DAYS) reminder = { notice: 'cuota_vencida', key: `cuota_vencida:${quota._id}:${step}`, order: -late, step };
+    } else if (due > today && payBy >= today && payBy <= lastDay) {
+      reminder = { notice: 'cuota_por_vencer', key: `cuota_por_vencer:${quota._id}:${due}`, order: daysBetween(today, payBy), due };
+    }
+    if (reminder && (!picked || reminder.order < picked.order)) picked = { ...reminder, quota };
+  }
+  return picked;
+};
+
+/**
  * Queues today's quota reminders of a project that turned them on: the quotas due in the next
  * `daysBefore` days (`operix_cuota_por_vencer`) and the overdue ones on their step (`operix_cuota_vencida`).
  * A quota due on a Sunday or a holiday counts those days from the day the buyer is asked to pay by
  * (the last business day before, `payByDay`), so the reminder arrives while there is still a contact
  * window: with «1 day before» and a Monday holiday it goes out on Friday instead of being lost.
- * One reminder per contract and run: its oldest overdue quota, or else the next one to fall due.
- * Returns how many were queued.
+ * One reminder per contract and run, chosen by pickQuotaReminder. Returns how many were queued.
  */
 export const planQuotaReminders = async (company, now = new Date()) => {
   const reminders = resolveReminders(company?.reminders);
   if (!reminders.enabled || !companyWhatsAppAccount(company)) return 0;
-  const today = bogotaDay(now);
-  const lastDay = bogotaDay(new Date(now.getTime() + reminders.daysBefore * DAY_MS));
-  const oldest = new Date(now.getTime() - (OVERDUE_STEPS.at(-1) + STEP_WINDOW_DAYS + 1) * DAY_MS);
-  // A run of non-business days (a Saturday holiday, Sunday and a Monday holiday) moves the day to pay
-  // a few days before the due date: fetch a week more and let payByDay decide
+  const oldest = new Date(now.getTime() - PLANNER_LOOKBACK_DAYS * DAY_MS);
   const newest = new Date(now.getTime() + (reminders.daysBefore + 1 + NON_BUSINESS_MARGIN_DAYS) * DAY_MS);
 
   const quotas = await Quota.find({
@@ -154,23 +187,16 @@ export const planQuotaReminders = async (company, now = new Date()) => {
     .select('client status').lean();
   const contractOf = new Map(contracts.filter((c) => c.client && !CLOSED_CONTRACT.test(c.status || '')).map((c) => [String(c._id), c]));
 
-  const candidates = new Map();
+  const quotasByContract = new Map();
   for (const quota of open) {
-    const contract = contractOf.get(String(quota.contract));
-    if (!contract) continue;
-    const due = bogotaDay(quota.dueDate);
-    const payBy = payByDay(due, payByRules(company._id));
-    const late = daysLate(quota.dueDate, now, graceRules(company._id));
-    let reminder = null;
-    if (late >= 1) {
-      const step = [...OVERDUE_STEPS].reverse().find((s) => s <= late);
-      if (step && late - step < STEP_WINDOW_DAYS) reminder = { notice: 'cuota_vencida', key: `cuota_vencida:${quota._id}:${step}`, order: -late };
-    } else if (due > today && payBy >= today && payBy <= lastDay) {
-      reminder = { notice: 'cuota_por_vencer', key: `cuota_por_vencer:${quota._id}:${due}`, order: daysBetween(today, payBy) };
-    }
-    if (!reminder) continue;
-    const current = candidates.get(String(contract._id));
-    if (!current || reminder.order < current.order) candidates.set(String(contract._id), { ...reminder, quota, contract });
+    if (!contractOf.has(String(quota.contract))) continue;
+    const list = quotasByContract.get(String(quota.contract));
+    if (list) list.push(quota); else quotasByContract.set(String(quota.contract), [quota]);
+  }
+  const candidates = new Map();
+  for (const [contractId, list] of quotasByContract) {
+    const reminder = pickQuotaReminder({ quotas: list, companyId: company._id, daysBefore: reminders.daysBefore, now });
+    if (reminder) candidates.set(contractId, { ...reminder, contract: contractOf.get(contractId) });
   }
 
   let queued = 0;
@@ -218,6 +244,9 @@ const approvedTemplates = (company) => {
   }
   return roundTemplates.get(id);
 };
+
+/** Error of a send cut in the middle: Meta may have delivered it, so it is never sent again on its own. */
+export const INTERRUPTED_SEND_ERROR = 'El envío se interrumpió; puede que haya llegado';
 
 const finishAs = (notice, update) => ScheduledNotice.updateOne({ _id: notice._id }, update);
 const skip = (notice, skipReason) => finishAs(notice, { status: 'skipped', skipReason, sentAt: null });
@@ -278,12 +307,19 @@ export const prepareDelivery = async (notice, company, policy, now) => {
   return { phone, name: client.name, send, values, template: `operix_${send}`, client };
 };
 
-/** Checks a claimed notice against current data and sends it, or says why it was left out. */
-const deliver = async (notice, company, policy, now) => {
-  // Turned off in the project, or this buyer left out of its automatic send: kept for a manual send
-  // (checked again when listed), unless the team also left the buyer out of the manual ones
+/**
+ * Checks a claimed notice against current data and sends it, or says why it was left out. Used by the
+ * queue and by the manual batch send (noticeBatch.service.js).
+ */
+export const deliver = async (notice, company, policy, now) => {
   const buyer = { noticeExclusions: await clientExclusionsOf(notice.clientId) };
-  if (!isNoticeEnabled(company, notice.notice) || isClientExcluded(buyer, notice.notice, 'auto')) {
+  if (notice.manual) {
+    // A person decided to send it: the project switch and the buyer's automatic exclusion do not
+    // stop it, the manual exclusion does (and the opt-out, weekly limit… below)
+    if (isClientExcluded(buyer, notice.notice, 'manual')) return skip(notice, 'client_excluded');
+  } else if (!isNoticeEnabled(company, notice.notice) || isClientExcluded(buyer, notice.notice, 'auto')) {
+    // Turned off in the project, or this buyer left out of its automatic send: kept for a manual send
+    // (checked again when listed), unless the team also left the buyer out of the manual ones
     if (isClientExcluded(buyer, notice.notice, 'manual')) return skip(notice, 'client_excluded');
     return finishAs(notice, { status: 'held', sentAt: null });
   }
@@ -291,7 +327,13 @@ const deliver = async (notice, company, policy, now) => {
   if (prepared.skipReason) return skip(notice, prepared.skipReason);
   const { phone, send, values, template } = prepared;
   const result = await sendCompanyNotice({ company, to: phone, notice: send, values, force: true });
-  if (!result.success) return finishAs(notice, { status: 'failed', error: String(result.error || 'Meta no aceptó el mensaje').slice(0, 500), sentAt: null, phone, template });
+  // Outside production only some numbers may get messages (WHATSAPP_ALLOWED_RECIPIENTS)
+  if (notice.manual && result.code === RECIPIENT_NOT_ALLOWED) return finishAs(notice, { status: 'skipped', skipReason: RECIPIENT_NOT_ALLOWED, sentAt: null, phone, template });
+  if (!result.success) {
+    // A send that may have arrived (timeout, dropped connection) is marked so it is never sent again
+    const error = String(result.error || 'Meta no aceptó el mensaje');
+    return finishAs(notice, { status: 'failed', error: (result.uncertain ? `${INTERRUPTED_SEND_ERROR} (${error})` : error).slice(0, 500), sentAt: null, phone, template });
+  }
   return finishAs(notice, { status: 'sent', sentAt: now, phone, template, waMessageId: result.data?.messages?.[0]?.id });
 };
 
@@ -315,7 +357,7 @@ export const processScheduledNotices = async (now = () => new Date(), { plan = f
     // A notice claimed by a round that died never knows whether Meta got it: say so instead of resending
     await ScheduledNotice.updateMany(
       { status: 'sending', updatedAt: { $lt: new Date(now().getTime() - STALE_MS) } },
-      { status: 'failed', error: 'El envío se interrumpió; puede que haya llegado' },
+      { status: 'failed', error: INTERRUPTED_SEND_ERROR },
     );
     if (plan || now().getTime() - lastPlanAt >= PLAN_INTERVAL_MS) {
       lastPlanAt = now().getTime();

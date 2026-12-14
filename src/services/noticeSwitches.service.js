@@ -33,30 +33,52 @@ export const isNoticeEnabled = (company, notice) => (
   Boolean(NOTICE_SWITCHES[notice]?.locked) || !(company?.disabledNotices || []).includes(notice)
 );
 
+/** The last change of a switch as the panel shows it (the author without IP or account), or null when none is stored. */
+const changeOf = (company, notice) => {
+  const stored = company?.noticeSwitchChanges instanceof Map
+    ? company.noticeSwitchChanges.get(notice)
+    : company?.noticeSwitchChanges?.[notice];
+  if (!stored) return null;
+  return {
+    enabled: stored.enabled,
+    reason: stored.reason ?? null,
+    by: { name: stored.by?.name, role: stored.by?.role, email: stored.by?.email },
+    at: stored.at,
+  };
+};
+
 const switchOf = (company, notice) => ({
   notice,
   template: `operix_${notice}`,
   label: NOTICE_SWITCHES[notice].label,
   enabled: isNoticeEnabled(company, notice),
   locked: NOTICE_SWITCHES[notice].locked || null,
+  change: changeOf(company, notice),
 });
 
 /** Every switch of a project with its state, in the order of NOTICE_SWITCHES. */
 export const listNoticeSwitches = (company) => Object.keys(NOTICE_SWITCHES).map((notice) => switchOf(company, notice));
 
 /**
- * Turns a notice of a project on or off. Throws { statusCode } for an unknown or locked notice.
+ * Turns a notice of a project on or off. Throws { statusCode } for an unknown or locked notice, or
+ * when turning it off without a reason. Records who changed it, when and why (both ways).
  * Returns the switch as listNoticeSwitches gives it.
  */
-export const setNoticeEnabled = async (company, notice, enabled) => {
+export const setNoticeEnabled = async (company, notice, enabled, { reason, actor } = {}) => {
   const definition = NOTICE_SWITCHES[notice];
   const refuse = (message, statusCode) => Object.assign(new Error(message), { statusCode });
   if (!definition) throw refuse('Ese aviso no existe.', 404);
   if (definition.locked && !enabled) throw refuse(definition.locked, 400);
+  const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+  if (!enabled && !cleanReason) throw refuse('Escribe el motivo para apagar este aviso.', 400);
+  const change = { enabled, reason: cleanReason || null, by: actor || null, at: new Date() };
   const updated = await Company.findOneAndUpdate(
     { _id: company._id },
-    enabled ? { $pull: { disabledNotices: notice } } : { $addToSet: { disabledNotices: notice } },
+    {
+      ...(enabled ? { $pull: { disabledNotices: notice } } : { $addToSet: { disabledNotices: notice } }),
+      $set: { [`noticeSwitchChanges.${notice}`]: change },
+    },
     { new: true },
-  ).select('disabledNotices').lean();
+  ).select('disabledNotices noticeSwitchChanges').lean();
   return switchOf(updated, notice);
 };

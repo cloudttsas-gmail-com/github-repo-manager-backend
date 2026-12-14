@@ -64,3 +64,53 @@ export const setClientExclusion = async ({ tenantId, companyId, clientIds, notic
   }
   return { changed: ids.length };
 };
+
+/**
+ * State of one notice for a buyer: 'none', 'auto', 'manual' or 'both' (the exclusion stored for the
+ * notice), or 'all' when the buyer is excluded from every notice, which wins over the per-notice one
+ * whatever its mode (the switch of the notice is locked). What each send honours is isClientExcluded.
+ */
+export const exclusionStateOf = (client, notice) => {
+  const list = client?.noticeExclusions || [];
+  if (list.some((e) => e.notice === 'all')) return 'all';
+  const key = switchKeyOf(notice);
+  const own = list.find((e) => e.notice === key);
+  return own ? own.mode : 'none';
+};
+
+/**
+ * Turns the automatic part of a notice exclusion off (off: true, a reason is required) or on for
+ * buyers of the project, keeping the manual part: none → auto and manual → both when turning off,
+ * auto → none and both → manual when turning on. Buyers excluded from all notices are not touched
+ * and come back in `locked`. Returns how many buyers actually changed.
+ */
+export const setAutoExclusion = async ({ tenantId, companyId, clientIds, notice, off, reason, actor }) => {
+  if (!CLIENT_NOTICES.includes(notice) || notice === 'estado_cuenta') throw new AppError('Ese aviso no se puede excluir por comprador.', 400);
+  const ids = [...new Set((Array.isArray(clientIds) ? clientIds : []).map(String))].filter((id) => mongoose.isValidObjectId(id));
+  if (!ids.length) throw new AppError('Elige al menos un comprador.', 400);
+  if (ids.length > MAX_BULK_CLIENTS) throw new AppError(`Puedes cambiar hasta ${MAX_BULK_CLIENTS} compradores a la vez.`, 400);
+  const text = String(reason || '').trim().slice(0, MAX_REASON);
+  if (off && !text) throw new AppError('Escribe el motivo de la exclusión.', 400);
+
+  const clients = await Client.find({ _id: { $in: ids }, tenantId, companyId }).select('noticeExclusions').lean();
+  const now = new Date();
+  const locked = [];
+  const operations = [];
+  let changed = 0;
+  clients.forEach((client) => {
+    const state = exclusionStateOf(client, notice);
+    if (state === 'all') { locked.push(String(client._id)); return; }
+    const target = off ? { none: 'auto', manual: 'both' }[state] : { auto: null, both: 'manual' }[state];
+    if (target === undefined) return;
+    const previous = (client.noticeExclusions || []).find((e) => e.notice === notice);
+    // Turning on from «both» keeps the motive of the manual exclusion, which did not change
+    const entryReason = off ? text : previous?.reason;
+    operations.push({ updateOne: { filter: { _id: client._id }, update: { $pull: { noticeExclusions: { notice } } } } });
+    if (target) {
+      operations.push({ updateOne: { filter: { _id: client._id }, update: { $push: { noticeExclusions: { notice, mode: target, reason: entryReason, by: actor, at: now } } } } });
+    }
+    changed += 1;
+  });
+  if (operations.length) await Client.bulkWrite(operations, { ordered: true });
+  return { changed, locked };
+};

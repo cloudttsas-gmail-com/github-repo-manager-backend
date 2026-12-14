@@ -77,7 +77,7 @@ const clientSchema = new mongoose.Schema({
       notice: String,
       mode: { type: String, enum: ['auto', 'manual', 'both'] },
       reason: String,
-      by: { accountId: mongoose.Schema.Types.ObjectId, name: String },
+      by: { accountId: mongoose.Schema.Types.ObjectId, name: String, email: String, role: String, ip: String },
       at: Date,
     }],
     default: undefined,

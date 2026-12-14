@@ -27,8 +27,13 @@ import { applyMarketingOptOut } from '../services/tenantMessages.service.js';
 import crypto from 'crypto';
 import { listNoticeSwitches, setNoticeEnabled } from '../services/noticeSwitches.service.js';
 import { heldCounts, listHeldNotices, sendHeldNotices } from '../services/noticeManual.service.js';
-import { CLIENT_NOTICES, exclusionOptions, setClientExclusion } from '../services/clientNoticeExclusions.service.js';
+import { CLIENT_NOTICES, exclusionOptions, setAutoExclusion, setClientExclusion } from '../services/clientNoticeExclusions.service.js';
+import { listNoticeRecipients, sellerRecipientClientIds } from '../services/noticeRecipients.service.js';
+import { sendNoticeBatch } from '../services/noticeBatch.service.js';
+import { SELLER_ROLES } from '../services/collectionActions.service.js';
+import AuditLog from '../models/AuditLog.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { actorOf as fullActorOf } from '../utils/actor.js';
 
 /**
  * The active project (`?companyId=`, checked by companyMiddleware) owns the WhatsApp number:
@@ -878,18 +883,18 @@ export const getNoticeSwitches = async (req, res, next) => {
   }
 };
 
-/** PUT /notices/:notice { enabled }: turns a notice of the active project on or off. Audited. */
+/** PUT /notices/:notice { enabled, reason }: turns a notice of the active project on or off; the reason is required to turn it off. Audited. */
 export const updateNoticeSwitch = async (req, res, next) => {
   try {
     if (typeof req.body?.enabled !== 'boolean') return next(new AppError('Indica si el aviso queda encendido o apagado.', 400));
     const company = await activeCompany(req);
-    const result = await setNoticeEnabled(company, req.params.notice, req.body.enabled)
+    const result = await setNoticeEnabled(company, req.params.notice, req.body.enabled, { reason: req.body.reason, actor: fullActorOf(req) })
       .catch((error) => { throw error.statusCode ? new AppError(error.message, error.statusCode) : error; });
     await logAudit(req, {
       action: req.body.enabled ? 'WHATSAPP_NOTICE_ON' : 'WHATSAPP_NOTICE_OFF',
       module: 'WHATSAPP',
       targetId: String(company._id),
-      details: { notice: result.notice, template: result.template, label: result.label, project: company.name },
+      details: { notice: result.notice, template: result.template, label: result.label, reason: result.change?.reason || undefined, project: company.name },
     });
     res.json({ success: true, message: req.body.enabled ? 'Aviso encendido en este proyecto' : 'Aviso apagado en este proyecto', data: result });
   } catch (error) {
@@ -911,7 +916,7 @@ export const updateClientExclusion = async (req, res, next) => {
     const company = await activeCompany(req);
     const { clientIds, notice, reason } = req.body || {};
     const mode = req.body?.mode ?? null;
-    const actor = { accountId: req.user.accountId, name: req.user.fullName || req.user.name || req.user.email };
+    const actor = fullActorOf(req);
     const result = await setClientExclusion({ tenantId: company.tenantId, companyId: company._id, clientIds, notice, mode, reason, actor });
     await logAudit(req, {
       action: mode ? 'WHATSAPP_CLIENT_EXCLUDED' : 'WHATSAPP_CLIENT_INCLUDED',
@@ -920,6 +925,107 @@ export const updateClientExclusion = async (req, res, next) => {
       details: { notice, mode, reason: mode ? String(reason).trim() : undefined, clients: result.changed, clientIds: (clientIds || []).slice(0, 50), project: company.name },
     });
     res.json({ success: true, message: mode ? `${result.changed} ${result.changed === 1 ? 'comprador excluido' : 'compradores excluidos'}` : `${result.changed} ${result.changed === 1 ? 'comprador vuelve' : 'compradores vuelven'} a recibir el aviso`, data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** Sellers only reach the contracts they sold (the same rule as the statement panel and the follow-up list). */
+const sellerScopeOf = (req) => (SELLER_ROLES.includes(req.user.role) ? req.user.userId : null);
+
+/** GET /recipients/:notice?days=&mora=&search=&page=: who a notice goes to, buyer by buyer. */
+export const getNoticeRecipients = async (req, res, next) => {
+  try {
+    const company = await activeCompany(req);
+    const { days, mora, search, page } = req.query;
+    const data = await listNoticeRecipients(company, req.params.notice, {
+      days: days === undefined ? undefined : parseInt(days, 10),
+      mora,
+      search,
+      page: page === undefined ? undefined : parseInt(page, 10),
+      sellerId: sellerScopeOf(req),
+    });
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * PUT /recipients/:notice/auto { clientIds, off, reason }: stops the automatic send of a notice for
+ * buyers of the project, or puts them back. Sellers only change buyers of contracts they sold. Audited.
+ */
+export const updateRecipientsAuto = async (req, res, next) => {
+  try {
+    const company = await activeCompany(req);
+    const { off, reason } = req.body || {};
+    if (typeof off !== 'boolean') return next(new AppError('Indica si el aviso automático se apaga o se enciende.', 400));
+    let clientIds = Array.isArray(req.body.clientIds) ? req.body.clientIds : [];
+    if (sellerScopeOf(req)) {
+      const own = new Set(await sellerRecipientClientIds(company, sellerScopeOf(req)));
+      clientIds = clientIds.filter((id) => own.has(String(id)));
+    }
+    const { notice } = req.params;
+    const result = await setAutoExclusion({ tenantId: company.tenantId, companyId: company._id, clientIds, notice, off, reason, actor: fullActorOf(req) });
+    await logAudit(req, {
+      action: off ? 'WHATSAPP_CLIENT_AUTO_OFF' : 'WHATSAPP_CLIENT_AUTO_ON',
+      module: 'WHATSAPP',
+      targetId: String(company._id),
+      details: { notice, off, reason: off ? String(reason).trim() : undefined, clients: result.changed, locked: result.locked.length, clientIds: clientIds.map(String).slice(0, 50), project: company.name },
+    });
+    res.json({ success: true, message: off ? `${result.changed} ${result.changed === 1 ? 'comprador sin aviso automático' : 'compradores sin aviso automático'}` : `${result.changed} ${result.changed === 1 ? 'comprador vuelve' : 'compradores vuelven'} a recibir el aviso automático`, data: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** POST /recipients/:notice/send { contractIds, nextReminder, force, days, unchecked, uncheckedContractIds }: sends the notice by hand to the contracts picked. Audited. */
+export const sendRecipientsNotice = async (req, res, next) => {
+  try {
+    const company = await activeCompany(req);
+    const { contractIds, nextReminder, force, days, unchecked, uncheckedContractIds } = req.body || {};
+    const result = await sendNoticeBatch(company, req.params.notice, {
+      contractIds,
+      nextReminder,
+      force: force === true,
+      days: days === undefined ? undefined : parseInt(days, 10),
+      unchecked: Number.isFinite(Number(unchecked)) ? Number(unchecked) : 0,
+      uncheckedContractIds: Array.isArray(uncheckedContractIds) ? uncheckedContractIds : undefined,
+      apiUrl: process.env.API_URL || `${req.protocol}://${req.get('host')}`,
+      sellerId: sellerScopeOf(req),
+    }, fullActorOf(req));
+    await logAudit(req, {
+      action: result.audit.action,
+      module: result.audit.module,
+      targetId: String(company._id),
+      details: { ...result.audit.details, project: company.name },
+    });
+    const { rows, counts, nextWindow } = result;
+    res.json({ success: true, data: { rows, counts, nextWindow } });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** GET /client-exclusions/:clientId/history: the last 50 WhatsApp changes that name the buyer, with who made them and from where. Sellers only see buyers of contracts they sold. */
+export const getClientNoticeHistory = async (req, res, next) => {
+  try {
+    const { clientId } = req.params;
+    if (!mongoose.isValidObjectId(clientId)) return next(new AppError('Comprador no válido.', 400));
+    const company = await activeCompany(req);
+    const scope = { _id: clientId, tenantId: company.tenantId, companyId: company._id };
+    if (sellerScopeOf(req)) {
+      const own = await sellerRecipientClientIds(company, sellerScopeOf(req));
+      if (!own.includes(String(clientId))) return next(new AppError('Comprador no encontrado', 404));
+    }
+    if (!(await Client.exists(scope))) return next(new AppError('Comprador no encontrado', 404));
+    const entries = await AuditLog.find({
+      tenantId: company.tenantId,
+      companyId: company._id,
+      module: 'WHATSAPP',
+      $or: [{ targetId: String(clientId) }, { 'details.clientIds': String(clientId) }],
+    }).sort({ createdAt: -1 }).limit(50).select('action details userFullName userEmail role ip createdAt').lean();
+    res.json({ success: true, data: entries.map(({ action, details, userFullName, userEmail, role, ip, createdAt }) => ({ action, details, userFullName, userEmail, role, ip, createdAt })) });
   } catch (error) {
     next(error);
   }

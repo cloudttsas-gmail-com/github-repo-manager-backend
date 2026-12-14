@@ -29,8 +29,13 @@ const scheduledNoticeSchema = new mongoose.Schema({
   status: { type: String, enum: ['queued', 'held', 'sending', 'sent', 'skipped', 'failed'], default: 'queued' },
   // A held notice that was meant to go out right away (welcome, receipt…): `values` and `phone` are all it needs
   immediate: { type: Boolean, default: false },
-  // Who sent a held notice by hand
-  sentBy: { accountId: ObjectId, name: String },
+  // Queued by a person (manual batch send from Destinatarios de avisos, or a held notice sent by hand):
+  // the queue sends it even if the notice is off in the project or the buyer is left out of the automatic one
+  manual: { type: Boolean, default: false },
+  // Bogotá day (YYYY-MM-DD) of the manual decision: one manual send per contract (or quota) and day
+  manualDay: String,
+  // Who sent it by hand (or, for a reminder skipped because it went by hand, who decided it)
+  sentBy: { accountId: ObjectId, name: String, email: String, role: String, ip: String },
   skipReason: String,
   error: String,
   scheduledAt: { type: Date, default: Date.now },

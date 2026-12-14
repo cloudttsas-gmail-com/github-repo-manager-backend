@@ -210,6 +210,11 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
       expect(await AuditLog.findOne({ action: 'WHATSAPP_CLIENT_EXCLUDED', tenantId: org.tenantId }).lean()).toBeTruthy();
       const saved = await Client.findById(auto.client._id).lean();
       expect(saved.noticeExclusions).toMatchObject([{ notice: 'cuota_vencida', mode: 'auto', reason: 'Acuerdo de pago en curso' }]);
+      const tokenRole = JSON.parse(Buffer.from(org.token.split('.')[1], 'base64url').toString()).role;
+      expect(saved.noticeExclusions[0].by).toMatchObject({ role: tokenRole });
+      expect(saved.noticeExclusions[0].by.email).toBeTruthy();
+      expect(typeof saved.noticeExclusions[0].by.ip).toBe('string');
+      expect(saved.noticeExclusions[0].by.ip.length).toBeGreaterThan(0);
       expect(saved.contactConsent?.status || 'sin_registro').toBe('sin_registro');
 
       const options = await auth(request(app).get('/api/whatsapp/client-exclusions/options'));
@@ -275,7 +280,7 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
       tenantId: org.tenantId, companyId: org.companyId, clientId: buyers.soon.client._id, contractId: buyers.soon.contract._id, quotaId: another._id,
       notice: 'cuota_vencida', key: `off:${another._id}`, collection: true, scheduledAt: NOW,
     });
-    const off = await auth(request(app).put(`/api/whatsapp/notices/cuota_vencida?${q}`)).send({ enabled: false });
+    const off = await auth(request(app).put(`/api/whatsapp/notices/cuota_vencida?${q}`)).send({ enabled: false, reason: 'test reason' });
     expect(off.statusCode).toBe(200);
     expect(off.body.data).toMatchObject({ notice: 'cuota_vencida', enabled: false });
     expect(off.body.data.label).toMatch(/Recordatorios de cobro de cuotas vencidas que este proyecto/);
