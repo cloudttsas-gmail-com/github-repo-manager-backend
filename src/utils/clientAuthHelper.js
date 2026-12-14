@@ -374,6 +374,7 @@ export const resendWelcomeNotification = async (client, tenantId, companyId) => 
         to: client.phone,
         clientId: client._id,
         notice: 'validar_datos',
+        manual: true,
         values: { clientName: client.name, property: await buyerProperty(client, companyId, company), validationUrl },
       });
     }

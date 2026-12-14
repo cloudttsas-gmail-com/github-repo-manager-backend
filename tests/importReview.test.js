@@ -15,6 +15,9 @@ import ScheduledNotice from '../src/models/ScheduledNotice.js';
 import { whatsappService } from '../src/services/whatsapp.service.js';
 import { sendCompanyNotice } from '../src/services/whatsappTemplates.service.js';
 import { deliver, planQuotaReminders, processScheduledNotices } from '../src/services/automaticNotices.service.js';
+import { deliverStatement } from '../src/controllers/statement.controller.js';
+import { sendTeamAccess } from '../src/services/teamAccess.service.js';
+import { buildStatementSummary } from '../src/services/statementSummary.service.js';
 import { evaluateLegalFollowUp } from '../src/services/legalFollowUp.service.js';
 import {
   isImportReviewPaused, pauseForImport, resumeImportReview, IMPORT_REVIEW_SKIP,
@@ -115,7 +118,8 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
   });
 
   it('holds back automatic notices of a paused project but never the access code', async () => {
-    const project = await newProject();
+    // The switch of the notice is off too: the old behaviour would have held it for a manual send
+    const project = await newProject({ disabledNotices: ['pago_recibido'] });
     await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
     const partial = await Company.findById(project._id).select('name');
     const to = '+573001112233';
@@ -134,10 +138,23 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
     });
     expect(forced.success).toBe(true);
     expect(sent).toHaveLength(2);
+
+    // What a person starts goes out, and the project switch still applies to it as before (held, not sent)
+    const byHand = await sendCompanyNotice({
+      company: await Company.findById(project._id), to, notice: 'estado_cuenta', values: { clientName: 'Ana' }, manual: true,
+    });
+    expect(byHand.paused).toBeUndefined();
+    expect(byHand.success).toBe(true);
+    expect(sent).toHaveLength(3);
+    const switchedOff = await sendCompanyNotice({
+      company: await Company.findById(project._id), to, notice: 'pago_recibido', values: { clientName: 'Ana' }, manual: true,
+    });
+    expect(switchedOff).toMatchObject({ provider: 'off', skipped: true });
   });
 
   it('skips queued automatic notices with import_review and sends manual ones', async () => {
-    const project = await newProject();
+    // The switch is off too: an automatic notice found paused is skipped, not held
+    const project = await newProject({ disabledNotices: ['cuota_vencida'] });
     const auto = await sale(project, [[1, '2026-11-03']]);
     const manual = await sale(project, [[1, '2026-11-03']]);
     await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
@@ -189,6 +206,41 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
     const after = await evaluateLegalFollowUp({ company: await Company.findById(project._id), now: NOW });
     expect(after.triggered).toBe(1);
     expect((await Contract.findById(buyer.contract._id).lean()).legalFollowUp.stage).toBe('para_requerimiento');
+  });
+
+  it('never pauses what a person sends: the statement from the panel and the team access', async () => {
+    const project = await newProject();
+    const buyer = await sale(project, [[1, '2026-11-03'], [2, '2026-12-03']]);
+    await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
+    const company = await Company.findById(project._id);
+
+    const contract = await Contract.findById(buyer.contract._id).lean();
+    const quotas = await Quota.find({ contract: contract._id }).lean();
+    const loaded = {
+      client: await Client.findById(buyer.client._id).lean(),
+      company,
+      contract: { ...contract, lot: { lotNumber: '1', manzana: 'R' } },
+      summary: buildStatementSummary(contract, quotas, { now: NOW }),
+    };
+    const delivery = await deliverStatement({ loaded, channel: 'whatsapp', source: 'panel', actor: second, now: NOW });
+    expect(delivery.status).toBe('sent');
+    expect(sent.filter((m) => m.name === 'operix_estado_cuenta')).toHaveLength(1);
+
+    const account = await UserAccount.findOne({ email: `owner.${stamp}@importreview.test` });
+    const membership = await User.findOne({ accountId: account._id });
+    sent.length = 0;
+    const access = await sendTeamAccess({
+      membership,
+      account: { _id: account._id, fullName: 'Owner review', email: account.email, phone: '3001234567' },
+      actor: { role: 'admin', accountId: account._id, fullName: 'Owner review' },
+      companyId: project._id,
+    });
+    expect(access.whatsapp.sent).toBe(true);
+    expect(sent.filter((m) => m.name === 'operix_acceso_equipo')).toHaveLength(1);
+  });
+
+  it('does not report a missing project as paused', async () => {
+    expect(await pauseForImport(new mongoose.Types.ObjectId(), { actor: first, file: 'x.xlsx' })).toEqual({ paused: false, already: false });
   });
 
   it('resume is idempotent', async () => {

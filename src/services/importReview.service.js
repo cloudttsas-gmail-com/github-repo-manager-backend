@@ -26,12 +26,16 @@ export const isImportReviewPaused = async (companyOrId) => {
   return Boolean(await Company.exists({ _id: id, 'importReview.pausedAt': { $exists: true } }));
 };
 
-/** Pauses the project. A project already paused keeps the date and the author of its first pause. */
+/**
+ * Pauses the project. A project already paused keeps the date and the author of its first pause.
+ * A project that does not exist is not paused: { paused: false, already: false }.
+ */
 export const pauseForImport = async (companyId, { actor, file } = {}) => {
   const result = await Company.updateOne(
     { _id: companyId, 'importReview.pausedAt': { $exists: false } },
     { $set: { importReview: { pausedAt: new Date(), by: actor, file } } },
   );
+  if (result.matchedCount === 0 && !(await Company.exists({ _id: companyId }))) return { paused: false, already: false };
   return { paused: true, already: result.modifiedCount === 0 };
 };
 

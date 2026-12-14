@@ -88,6 +88,8 @@ export const deliverStatement = async ({ loaded, channel, source, req, actor, no
       to: destination,
       notice: 'estado_cuenta',
       force,
+      // Sent from the panel by a person: the import review pause never stops it
+      manual: source === 'panel',
       values: {
         clientName: client.name,
         property: propertyName(loaded.contract.lot, company?.propertyType),
