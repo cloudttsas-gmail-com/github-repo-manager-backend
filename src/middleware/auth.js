@@ -13,12 +13,12 @@ export const protect = async (req, res, next) => {
   try {
     let token;
 
-    // Check cookie first, then Authorization header
-    if (req.cookies.accessToken) {
-      token = req.cookies.accessToken;
-    } else if (req.headers.authorization?.startsWith('Bearer')) {
-      token = req.headers.authorization.split(' ')[1];
-    }
+    // The Authorization header first: it is the session of the tab that sends it. The cookie is
+    // shared by every tab of the browser (another team, or the buyer portal) and is only a fallback
+    const headerToken = req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.split(' ')[1]
+      : '';
+    token = headerToken || req.cookies.accessToken;
 
     if (!token) {
       return next(new AppError('Not authorized, please log in', 401));
