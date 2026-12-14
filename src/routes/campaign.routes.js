@@ -15,6 +15,7 @@ import AuditLog from '../models/AuditLog.js';
 import { claimPaymentRequest } from '../utils/idempotency.js';
 import { campaignTemplates, lastPayments, recipientValues, renderBody, sendComponents } from '../services/campaignTemplates.service.js';
 import { kickCampaigns } from '../services/campaignSender.service.js';
+import { CAMPAIGN_HELD_NOTICE } from '../services/importReview.service.js';
 import { LEGAL_CONTACT_POLICY, nextContactWindow, resolveContactPolicy, validateContactPolicy } from '../services/contactPolicy.service.js';
 import { OVERDUE_STEPS, REMINDER_DAYS_BEFORE, resolveReminders, validateReminders } from '../services/automaticNotices.service.js';
 import { agencyName } from '../utils/agency.js';
@@ -350,6 +351,11 @@ router.post('/:id/cancel', canSend, async (req, res, next) => {
       { new: true },
     ).lean();
     if (!updated) return badRequest(res, 'Este envío ya terminó o ya estaba cancelado.');
+    // A cancelled send is no longer held for the review after an import (other notices stay)
+    if (updated.notice === CAMPAIGN_HELD_NOTICE) {
+      await Campaign.updateOne({ _id: campaign._id, notice: CAMPAIGN_HELD_NOTICE }, { notice: null });
+      updated.notice = null;
+    }
     const { modifiedCount } = await CampaignRecipient.updateMany({ campaignId: campaign._id, status: 'queued' }, { status: 'cancelled' });
     await logAudit(req, { action: 'CANCEL_CAMPAIGN', module: 'WHATSAPP', targetId: campaign._id, details: { name: campaign.name, notSent: modifiedCount } });
     res.json({ success: true, data: { ...updated, notSent: modifiedCount } });

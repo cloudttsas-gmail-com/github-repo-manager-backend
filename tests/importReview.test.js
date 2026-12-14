@@ -230,13 +230,51 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
     await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
 
     const result = await evaluateLegalFollowUp({ company: await Company.findById(project._id), now: NOW });
-    expect(result).toMatchObject({ paused: true, triggered: 0, evaluated: 0 });
-    expect((await Contract.findById(buyer.contract._id).lean()).legalFollowUp?.stage ?? null).toBeNull();
+    expect(result).toMatchObject({ paused: true, triggered: 0, alerts: [] });
+    const held = await Contract.findById(buyer.contract._id).lean();
+    expect(held.legalFollowUp?.stage ?? null).toBeNull();
+    expect(held.legalFollowUp?.alertedAt).toBeUndefined();
+    expect(sent).toHaveLength(0);
 
     await resumeImportReview(project._id);
     const after = await evaluateLegalFollowUp({ company: await Company.findById(project._id), now: NOW });
     expect(after.triggered).toBe(1);
     expect((await Contract.findById(buyer.contract._id).lean()).legalFollowUp.stage).toBe('para_requerimiento');
+  });
+
+  it('keeps clearing contracts that got current while paused', async () => {
+    const project = await newProject();
+    const buyer = await sale(project, [[1, '2026-08-03'], [2, '2026-09-03'], [3, '2026-10-03']]);
+    await Quota.updateMany({ contract: buyer.contract._id }, { status: 'mora' });
+    await evaluateLegalFollowUp({ company: await Company.findById(project._id), now: NOW });
+    expect((await Contract.findById(buyer.contract._id).lean()).legalFollowUp.stage).toBe('para_requerimiento');
+    sent.length = 0;
+
+    await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
+    // The buyer pays every overdue quota during the review
+    await Quota.updateMany({ contract: buyer.contract._id }, { status: 'pagado', amountPaid: 300000, paymentDate: day('2026-11-16') });
+
+    const result = await evaluateLegalFollowUp({ company: await Company.findById(project._id), now: NOW });
+    expect(result).toMatchObject({ paused: true, cleared: 1, triggered: 0 });
+    const saved = await Contract.findById(buyer.contract._id).lean();
+    expect(saved.legalFollowUp.stage).toBeNull();
+    expect(saved.legalFollowUp.history.at(-1)).toMatchObject({ stage: null, from: 'para_requerimiento', auto: true });
+    expect(sent).toHaveLength(0);
+  });
+
+  it('«Evaluar ahora» says the project is paused', async () => {
+    await pauseForImport(org.companyId, { actor: first, file: 'cartera.xlsx' });
+    try {
+      const res = await request(app).post(`/api/legal-requirement/evaluate?companyId=${org.companyId}`).set('Authorization', `Bearer ${org.token}`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.paused).toBe(true);
+      expect(res.body.message).toBe('Envío automático en pausa por revisión de datos importados: no se marcaron contratos nuevos.');
+    } finally {
+      await resumeImportReview(org.companyId);
+    }
+    const res = await request(app).post(`/api/legal-requirement/evaluate?companyId=${org.companyId}`).set('Authorization', `Bearer ${org.token}`);
+    expect(res.body.data.paused).toBe(false);
+    expect(res.body.message).toBeUndefined();
   });
 
   it('never pauses what a person sends: the statement from the panel and the team access', async () => {
@@ -531,6 +569,23 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
       expect(done.status).toBe('sent');
       expect(done.notice ?? null).toBeNull();
       expect(sent).toHaveLength(1);
+    });
+
+    it('cancelling a held campaign drops the held notice, and only that one', async () => {
+      const project = await Company.findById(org.companyId);
+      const buyer = await sale(project, [[1, '2027-01-10']]);
+      const later = { scheduledAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000) };
+      const held = await campaignFor(project, buyer, { ...later, notice: CAMPAIGN_HELD_NOTICE });
+      const meta = await campaignFor(project, buyer, { ...later, notice: 'Meta pausó la plantilla' });
+      const cancel = (campaign) => request(app).post(`/api/campaigns/${campaign._id}/cancel?companyId=${org.companyId}`).set('Authorization', `Bearer ${org.token}`);
+
+      const res = await cancel(held);
+      expect(res.status).toBe(200);
+      expect(res.body.data.notice ?? null).toBeNull();
+      expect(await campaignOf(held)).toMatchObject({ status: 'cancelled', notice: null });
+
+      expect((await cancel(meta)).status).toBe(200);
+      expect(await campaignOf(meta)).toMatchObject({ status: 'cancelled', notice: 'Meta pausó la plantilla' });
     });
 
     it('preview counts held and upcoming campaigns', async () => {

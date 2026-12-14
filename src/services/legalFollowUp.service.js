@@ -255,16 +255,18 @@ const noStage = { $or: [{ 'legalFollowUp.stage': null }, { 'legalFollowUp.stage'
 
 /**
  * Evaluates the contracts of one project (or only `contractIds`). Returns
- * { evaluated, triggered, cleared, released, alerts }.
+ * { evaluated, triggered, cleared, released, alerts, paused }.
+ * - Paused for the review after an import: only clears and releases (nothing is triggered).
  * - Meets the rule, no stage, not held: para_requerimiento (auto) and one alert. The update is
  *   conditional, so two rounds at once never alert twice.
  * - Auto para_requerimiento below the rule: cleared, with «Se puso al día» in the history.
  * - Held after a manual clear and now below the rule: the hold is released.
  */
 export const evaluateLegalFollowUp = async ({ company, contractIds, now = new Date() }) => {
-  const result = { evaluated: 0, triggered: 0, cleared: 0, released: 0, alerts: [] };
-  // Paused while imported data is reviewed: no contract changes stage
-  if (await isImportReviewPaused(company)) return { ...result, paused: true };
+  // Paused while imported data is reviewed: contracts still get cleared and released, but none moves
+  // to para_requerimiento and nobody is alerted
+  const paused = await isImportReviewPaused(company);
+  const result = { evaluated: 0, triggered: 0, cleared: 0, released: 0, alerts: [], paused };
   const rule = resolveLegalRule(company);
   const tenantId = company.tenantId?._id || company.tenantId;
   const scope = { tenantId, companyId: company._id, ...inForce };
@@ -306,7 +308,7 @@ export const evaluateLegalFollowUp = async ({ company, contractIds, now = new Da
       continue;
     }
 
-    if (!behind || !rule.enabled || follow.stage || follow.holdUntilCurrent) continue;
+    if (paused || !behind || !rule.enabled || follow.stage || follow.holdUntilCurrent) continue;
 
     const claimed = await Contract.findOneAndUpdate(
       { _id: contract._id, ...noStage, 'legalFollowUp.holdUntilCurrent': { $ne: true }, ...inForce },
