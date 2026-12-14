@@ -879,18 +879,18 @@ export const getNoticeSwitches = async (req, res, next) => {
   }
 };
 
-/** PUT /notices/:notice { enabled }: turns a notice of the active project on or off. Audited. */
+/** PUT /notices/:notice { enabled, reason }: turns a notice of the active project on or off; the reason is required to turn it off. Audited. */
 export const updateNoticeSwitch = async (req, res, next) => {
   try {
     if (typeof req.body?.enabled !== 'boolean') return next(new AppError('Indica si el aviso queda encendido o apagado.', 400));
     const company = await activeCompany(req);
-    const result = await setNoticeEnabled(company, req.params.notice, req.body.enabled)
+    const result = await setNoticeEnabled(company, req.params.notice, req.body.enabled, { reason: req.body.reason, actor: fullActorOf(req) })
       .catch((error) => { throw error.statusCode ? new AppError(error.message, error.statusCode) : error; });
     await logAudit(req, {
       action: req.body.enabled ? 'WHATSAPP_NOTICE_ON' : 'WHATSAPP_NOTICE_OFF',
       module: 'WHATSAPP',
       targetId: String(company._id),
-      details: { notice: result.notice, template: result.template, label: result.label, project: company.name },
+      details: { notice: result.notice, template: result.template, label: result.label, reason: result.change?.reason || undefined, project: company.name },
     });
     res.json({ success: true, message: req.body.enabled ? 'Aviso encendido en este proyecto' : 'Aviso apagado en este proyecto', data: result });
   } catch (error) {

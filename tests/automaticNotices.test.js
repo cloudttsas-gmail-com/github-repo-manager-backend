@@ -280,7 +280,7 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
       tenantId: org.tenantId, companyId: org.companyId, clientId: buyers.soon.client._id, contractId: buyers.soon.contract._id, quotaId: another._id,
       notice: 'cuota_vencida', key: `off:${another._id}`, collection: true, scheduledAt: NOW,
     });
-    const off = await auth(request(app).put(`/api/whatsapp/notices/cuota_vencida?${q}`)).send({ enabled: false });
+    const off = await auth(request(app).put(`/api/whatsapp/notices/cuota_vencida?${q}`)).send({ enabled: false, reason: 'test reason' });
     expect(off.statusCode).toBe(200);
     expect(off.body.data).toMatchObject({ notice: 'cuota_vencida', enabled: false });
     expect(off.body.data.label).toMatch(/Recordatorios de cobro de cuotas vencidas que este proyecto/);
