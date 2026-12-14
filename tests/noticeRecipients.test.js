@@ -378,6 +378,41 @@ describe('Notice recipients', () => {
       }
     });
 
+    it('honours the mode of an exclusion from all notices', async () => {
+      await newProject();
+      const quotas = [[1, '2026-11-03']];
+      const allManual = await person('A Todo Manual', { noticeExclusions: [entry('all', 'manual', 'Solo lo automático')] });
+      const allAuto = await person('B Todo Auto', { noticeExclusions: [entry('all', 'auto', 'Solo a mano')] });
+      const allAutoOwnManual = await person('C Todo Auto Propio', { noticeExclusions: [entry('all', 'auto'), entry(NOTICE, 'manual')] });
+      const allBoth = await person('D Todo Ambos', { noticeExclusions: [entry('all', 'both')] });
+      const free = await person('E Libre');
+      const autoOff = await person('F Auto', { noticeExclusions: [entry(NOTICE, 'auto')] });
+      for (const [i, c] of [allManual, allAuto, allAutoOwnManual, allBoth, free, autoOff].entries()) await sale(c, `M${i}`, quotas);
+
+      const byName = Object.fromEntries((await list(NOTICE)).rows.map((r) => [r.name, r]));
+      // The switch stays locked (changed from the buyer's page), but the automatic still goes out with mode manual
+      expect(byName['A Todo Manual']).toMatchObject({ auto: 'locked_all', autoActive: true, manual: { eligible: false, reason: 'manual_excluded' } });
+      expect(byName['B Todo Auto']).toMatchObject({ auto: 'locked_all', autoActive: false, manual: { eligible: true, reason: null } });
+      expect(byName['C Todo Auto Propio']).toMatchObject({ auto: 'locked_all', autoActive: false, manual: { eligible: false, reason: 'manual_excluded' } });
+      expect(byName['D Todo Ambos']).toMatchObject({ auto: 'locked_all', autoActive: false, manual: { eligible: false, reason: 'manual_excluded' } });
+      expect(byName['E Libre']).toMatchObject({ auto: 'on', autoActive: true });
+      expect(byName['F Auto']).toMatchObject({ auto: 'off', autoActive: false });
+
+      // Statements: only the manual part of the exclusion from all blocks the send
+      const statement = Object.fromEntries((await list('estado_cuenta')).rows.map((r) => [r.name, r]));
+      expect(statement['A Todo Manual'].manual).toMatchObject({ eligible: false, reason: 'manual_excluded' });
+      expect(statement['B Todo Auto'].manual).toEqual({ eligible: true, reason: null });
+      expect(statement['B Todo Auto'].autoActive).toBeNull();
+
+      // A notice off in the project sends nothing on its own
+      await Company.updateOne({ _id: project._id }, { $set: { disabledNotices: [NOTICE, 'estado_cuenta'] } });
+      project = await Company.findById(project._id).lean();
+      expect((await list(NOTICE)).rows.every((r) => r.autoActive === false)).toBe(true);
+      // Statements off in the project can still be sent by hand (the batch asks to force it)
+      const off = Object.fromEntries((await list('estado_cuenta')).rows.map((r) => [r.name, r]));
+      expect(off['E Libre'].manual).toEqual({ eligible: true, reason: null });
+    });
+
     it('refuses an unknown notice', async () => {
       await newProject();
       await expect(list('aviso_comision')).rejects.toMatchObject({ statusCode: 400 });
@@ -473,10 +508,13 @@ describe('Notice recipients', () => {
       expect(send.status).toBe(200);
       expect(send.body.data.rows).toHaveLength(1);
       expect(history.status).toBe(200);
-      expect(history.body.data[0]).toMatchObject({ action: 'WHATSAPP_CLIENT_AUTO_OFF', role: 'jefe_cartera' });
-      expect(history.body.data[0].ip).toBeTruthy();
-      expect(history.body.data[0].userEmail).toBe(`cartera.${stamp}@recipients.test`);
-      expect(history.body.data[0].details).toMatchObject({ notice: NOTICE, off: true, reason: 'Acuerdo especial' });
+      // The batch send that followed also names the buyer
+      expect(history.body.data.map((e) => e.action)).toEqual(['WHATSAPP_NOTICE_BATCH', 'WHATSAPP_CLIENT_AUTO_OFF']);
+      const off = history.body.data[1];
+      expect(off).toMatchObject({ action: 'WHATSAPP_CLIENT_AUTO_OFF', role: 'jefe_cartera' });
+      expect(off.ip).toBeTruthy();
+      expect(off.userEmail).toBe(`cartera.${stamp}@recipients.test`);
+      expect(off.details).toMatchObject({ notice: NOTICE, off: true, reason: 'Acuerdo especial' });
       const audit = await AuditLog.findOne({ tenantId: org.tenantId, action: 'WHATSAPP_NOTICE_BATCH' }).lean();
       expect(audit).toBeTruthy();
       expect(audit.details.project).toBe(project.name);
@@ -493,6 +531,24 @@ describe('Notice recipients', () => {
       expect((await call('get', '/api/whatsapp/client-exclusions/nope/history', tokens.cartera)).status).toBe(400);
       const otherClient = await Client.create({ tenantId: org.tenantId, companyId: otherCompany._id, name: 'De otro proyecto', idNumber: `O${stamp}`, phone: '3101112233' });
       expect((await call('get', `/api/whatsapp/client-exclusions/${otherClient._id}/history`, tokens.cartera)).status).toBe(404);
+    });
+
+    it('shows a manual batch send in the history of every buyer it included', async () => {
+      const res = await call('post', `/api/whatsapp/recipients/${NOTICE}/send`, tokens.cartera, {
+        contractIds: [String(foreign.contract._id)], uncheckedContractIds: [String(own.contract._id)],
+      });
+      expect(res.status).toBe(200);
+      const history = await call('get', `/api/whatsapp/client-exclusions/${foreign.client._id}/history`, tokens.cartera);
+      const batch = history.body.data.find((e) => e.action === 'WHATSAPP_NOTICE_BATCH');
+      expect(batch).toBeTruthy();
+      expect(batch.details).toMatchObject({
+        notice: NOTICE,
+        included: 1,
+        unchecked: 1,
+        clientIds: [String(foreign.client._id)],
+        uncheckedContractIds: [String(own.contract._id)],
+        results: [{ contractId: String(foreign.contract._id), result: expect.any(String) }],
+      });
     });
 
     it('asks to force the send when the notice is off in the project', async () => {
@@ -522,6 +578,20 @@ describe('Notice recipients', () => {
 
       expect((await call('get', `/api/whatsapp/client-exclusions/${foreign.client._id}/history`, tokens.seller)).status).toBe(404);
       expect((await call('get', `/api/whatsapp/client-exclusions/${own.client._id}/history`, tokens.seller)).status).toBe(200);
+    });
+
+    it('limits a seller to buyers of contracts they sold, even buyers they created on another sale', async () => {
+      // Created by the seller, but the only contract is sold by someone else: not in the seller's list
+      const created = await overdueSale('Creado por el vendedor');
+      await Client.updateOne({ _id: created.client._id }, { createdBy: sellerUser._id });
+      const list = await call('get', `/api/whatsapp/recipients/${NOTICE}`, tokens.seller);
+      expect(list.body.data.rows.map((r) => r.name)).not.toContain('Creado por el vendedor');
+
+      const auto = await call('put', `/api/whatsapp/recipients/${NOTICE}/auto`, tokens.seller, { clientIds: [String(created.client._id)], off: true, reason: 'Pidió pausa' });
+      // Nobody of the seller's left in the request
+      expect(auto.status).toBe(400);
+      expect((await Client.findById(created.client._id).lean()).noticeExclusions || []).toHaveLength(0);
+      expect((await call('get', `/api/whatsapp/client-exclusions/${created.client._id}/history`, tokens.seller)).status).toBe(404);
     });
   });
 });

@@ -194,24 +194,68 @@ const weeklyLimitReached = async (company, row, policy, now) => {
   return audience.reasons.get(row.clientId) === 'weekly_limit';
 };
 
-/** The statement of one contract, sent by WhatsApp as the panel does. Returns the row result. */
-const sendStatement = async ({ company, row, actor, now, apiUrl, policy }) => {
+/**
+ * Takes the statement's lock of the day for a contract: a ScheduledNotice with the key
+ * `estado_cuenta_manual:<contract>:<day>` (never queued, never counted as a reminder; the statement
+ * itself counts through StatementDelivery). Only the batch that inserts it, or takes back one whose send
+ * failed for sure, goes on. Returns the lock or null.
+ */
+const takeStatementLock = async (company, row, actor, now, day) => {
+  const key = `estado_cuenta_manual:${row.contractId}:${day}`;
+  const fields = { manual: true, manualDay: day, sentBy: actor, status: 'sending', sentAt: now, scheduledAt: now };
+  try {
+    return (await ScheduledNotice.create({
+      tenantId: company.tenantId, companyId: company._id, clientId: row.clientId, contractId: row.contractId, notice: 'estado_cuenta', key, ...fields,
+    })).toObject();
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+    return ScheduledNotice.findOneAndUpdate(
+      { key, status: 'failed', error: { $not: UNCERTAIN_FAILURE } },
+      { $set: fields, $unset: { error: 1, skipReason: 1 } },
+      { new: true },
+    ).lean();
+  }
+};
+
+/**
+ * The statement of one contract, sent by WhatsApp as the panel does, once per contract and day even
+ * when two batches overlap. Sent with force: the batch asked for it already when statements are off in
+ * the project, and never leaves a held notice. Returns the row result.
+ */
+const sendStatement = async ({ company, row, actor, now, apiUrl, policy, day }) => {
   if (await weeklyLimitReached(company, row, policy, now)) return { result: 'skipped', reason: 'weekly_limit' };
   const loaded = await loadStatement({ _id: row.contractId, tenantId: company.tenantId, companyId: company._id }, { apiUrl, now });
   if (!loaded) return { result: 'skipped', reason: 'not_listed' };
+  const lock = await takeStatementLock(company, row, actor, now, day);
+  if (!lock) return { result: 'skipped', reason: 'already_sent_today' };
+  // Nothing went out for sure: the lock is left failed, so a later batch can take it back
+  const release = (error) => ScheduledNotice.updateOne({ _id: lock._id }, { status: 'failed', error: String(error).slice(0, 500), sentAt: null });
+  let outcome;
   try {
-    const { status, turnedOff, code } = await deliverStatement({ loaded, channel: 'whatsapp', source: 'panel', actor, now });
-    if (code === RECIPIENT_NOT_ALLOWED) return { result: 'skipped', reason: RECIPIENT_NOT_ALLOWED };
-    // Statements turned off in the project: it waits in «Enviar manualmente», as from the panel
-    if (turnedOff) return { result: 'skipped', reason: 'project_off' };
-    if (status === 'sent') return { result: 'sent' };
-    return { result: 'failed', error: 'No se pudo enviar el estado de cuenta' };
+    const { status, code, uncertain } = await deliverStatement({ loaded, channel: 'whatsapp', source: 'panel', actor, now, force: true });
+    if (code === RECIPIENT_NOT_ALLOWED) outcome = { result: 'skipped', reason: RECIPIENT_NOT_ALLOWED };
+    else if (status === 'sent') outcome = { result: 'sent' };
+    else if (uncertain) {
+      const error = `${INTERRUPTED_SEND_ERROR} (estado de cuenta)`;
+      await ScheduledNotice.updateOne({ _id: lock._id }, { status: 'failed', error });
+      return { result: 'failed', error };
+    } else outcome = { result: 'failed', error: 'No se pudo enviar el estado de cuenta' };
   } catch (error) {
     // Refused by the checks of the panel send (opt-out, manual exclusion…), with its message
-    if (error.statusCode) return { result: 'skipped', reason: 'refused', error: error.message };
+    if (error.statusCode) {
+      await release(error.message);
+      return { result: 'skipped', reason: 'refused', error: error.message };
+    }
+    // Unknown failure: it may have gone out, so it is never sent again today
+    await ScheduledNotice.updateOne({ _id: lock._id }, { status: 'failed', error: `${INTERRUPTED_SEND_ERROR} (${error.message})`.slice(0, 500) });
     throw error;
   }
+  if (outcome.result === 'sent') await ScheduledNotice.updateOne({ _id: lock._id }, { status: 'sent' });
+  else await release(outcome.error || outcome.reason);
+  return outcome;
 };
+
+const MAX_AUDIT_IDS = 200;
 
 /**
  * Sends a dated notice (cuota_por_vencer, cuota_vencida, estado_cuenta) to the contracts picked.
@@ -221,17 +265,20 @@ const sendStatement = async ({ company, row, actor, now, apiUrl, policy }) => {
  * - Quota reminders: inside the contact hours they go out now (opt-out, paid, weekly limit… checked by
  *   the queue's deliver); outside them they wait queued for the next window. A held notice of the same
  *   quota is the one that goes out. `nextReminder: 'skip'` (next quota only) skips the automatic reminder.
- * - Statements: sent now through the panel send; outside the contact hours they are skipped (no queue).
+ * - Statements: sent now through the panel send, once per contract and day (a lock document), and they
+ *   count for the weekly limit; outside the contact hours they are skipped (no queue).
  * Throws AppError 400 for a wrong request, 503 when this server sends no notices and 409, with
- * `data: { project: { enabled: false, change } }`, when the notice is off in the project and `force` is not true.
- * Options: `days` (the days filter of the page, next quota), `unchecked` (how many the page unchecked,
- * for the audit), `apiUrl` (for the statement links) and `sellerId` (sellers only reach contracts they sold).
+ * `data: { project: { enabled: false, change } }`, when the notice (statements included) is off in the
+ * project and `force` is not true. The batch never leaves held notices.
+ * Options: `days` (the days filter of the page, next quota), `uncheckedContractIds` (the contracts the page
+ * left unchecked, for the audit; `unchecked`, a count, when the ids are not given), `apiUrl` (for the
+ * statement links) and `sellerId` (sellers only reach contracts they sold).
  * Returns { rows: [{ contractId, result: 'sent'|'queued'|'skipped'|'failed', reason?, error? }],
  *   counts: { sent, queued, skipped, failed }, nextWindow, audit: { action, module, details } } —
  *   the caller logs `audit` with logAudit.
  */
 export const sendNoticeBatch = async (company, notice, {
-  contractIds, nextReminder = 'send', force = false, days, unchecked = 0, apiUrl, sellerId,
+  contractIds, nextReminder = 'send', force = false, days, unchecked = 0, uncheckedContractIds, apiUrl, sellerId,
 } = {}, actor = null, now = new Date()) => {
   if (!RECIPIENT_NOTICES.dated.includes(notice)) throw new AppError('Ese aviso no se envía por lote.', 400);
   const unique = [...new Set((Array.isArray(contractIds) ? contractIds : []).map(String))];
@@ -241,8 +288,8 @@ export const sendNoticeBatch = async (company, notice, {
   if (!companyWhatsAppAccount(company)) throw new AppError('El proyecto no tiene un número de WhatsApp conectado.', 400);
   if (process.env.ENABLE_NOTIFICATIONS !== 'true') throw new AppError('Los avisos están apagados en este servidor: no se envió nada.', 503);
 
-  // Statements have no automatic send: their switch is handled by the panel send itself
-  if (notice !== 'estado_cuenta' && !isNoticeEnabled(company, notice) && force !== true) {
+  // Statements too: turned off in the project, they go out only when the team confirms it (never held)
+  if (!isNoticeEnabled(company, notice) && force !== true) {
     const { change } = listNoticeSwitches(company).find((s) => s.notice === notice);
     throw new AppError('Este aviso está apagado en el proyecto.', 409, { project: { enabled: false, change } });
   }
@@ -270,7 +317,7 @@ export const sendNoticeBatch = async (company, notice, {
     else {
       try {
         outcome = notice === 'estado_cuenta'
-          ? await sendStatement({ company, row, actor, now, policy, apiUrl: apiUrl || process.env.API_URL })
+          ? await sendStatement({ company, row, actor, now, policy, day, apiUrl: apiUrl || process.env.API_URL })
           : await sendReminder({ company, notice, row, actor, now, policy, inside, next, day });
       } catch (error) {
         console.error(`[NOTICE_BATCH] ${notice} could not be sent:`, error.message);
@@ -289,6 +336,11 @@ export const sendNoticeBatch = async (company, notice, {
 
   const count = (result) => rows.filter((r) => r.result === result).length;
   const counts = { sent: count('sent'), queued: count('queued'), skipped: count('skipped'), failed: count('failed') };
+  // For the audit: the buyers included (so the batch shows in each buyer's history) and the contracts left unchecked
+  const clientIds = [...new Set(unique.map((id) => rowOf.get(id)?.clientId).filter(Boolean))];
+  const leftOut = Array.isArray(uncheckedContractIds)
+    ? [...new Set(uncheckedContractIds.map(String))].filter((id) => OBJECT_ID.test(id) && !unique.includes(id))
+    : null;
   if (counts.queued) kickNotices();
   return {
     rows,
@@ -301,10 +353,13 @@ export const sendNoticeBatch = async (company, notice, {
       details: {
         notice,
         included: unique.length,
-        unchecked: Math.max(0, Math.floor(Number(unchecked)) || 0),
+        unchecked: leftOut ? leftOut.length : Math.max(0, Math.floor(Number(unchecked)) || 0),
         skipped: counts.skipped,
         force: force === true,
         nextReminder: notice === 'cuota_por_vencer' ? nextReminder : 'send',
+        clientIds: clientIds.slice(0, MAX_AUDIT_IDS),
+        results: rows.slice(0, MAX_AUDIT_IDS).map(({ contractId, result, reason }) => ({ contractId, result, ...(reason ? { reason } : {}) })),
+        uncheckedContractIds: (leftOut || []).slice(0, MAX_AUDIT_IDS),
       },
     },
   };

@@ -8,7 +8,7 @@ import { daysLate } from '../utils/businessDays.js';
 import { graceRules } from './businessCalendar.service.js';
 import { MORA_RANGES, mobilePhone } from './campaignAudience.service.js';
 import { lotLabel, quotaPendingAmount } from './statementSummary.service.js';
-import { exclusionStateOf } from './clientNoticeExclusions.service.js';
+import { exclusionStateOf, isClientExcluded } from './clientNoticeExclusions.service.js';
 import { listNoticeSwitches } from './noticeSwitches.service.js';
 import { pickQuotaReminder, resolveReminders } from './automaticNotices.service.js';
 
@@ -100,15 +100,35 @@ const autoOf = ({ notice, projectEnabled, optedOut, state }) => {
   return 'on';
 };
 
-const manualOf = ({ kind, notice, optedOut, phone, state, sentAt }) => {
+/**
+ * Whether the automatic send of the notice actually goes out to this buyer: the switch is on, or it is
+ * locked by an exclusion from all notices whose mode leaves the automatic one alone ('manual').
+ * null for statements, which have no automatic send.
+ */
+const autoActiveOf = (auto, client, notice) => {
+  if (auto === null) return null;
+  if (auto === 'on') return true;
+  return auto === 'locked_all' && !isClientExcluded(client, notice, 'auto');
+};
+
+const manualOf = ({ kind, notice, optedOut, phone, client, sentAt }) => {
   // Event notices have no «Este envío» column
   if (kind === 'event') return { eligible: false, reason: null };
   if (optedOut) return { eligible: false, reason: 'opted_out' };
   if (!phone) return { eligible: false, reason: 'no_phone' };
-  if (state === 'manual' || state === 'both' || state === 'all') return { eligible: false, reason: 'manual_excluded' };
+  // As the send itself reads it: an exclusion from all notices blocks only with mode manual or both
+  if (isClientExcluded(client, notice, 'manual')) return { eligible: false, reason: 'manual_excluded' };
   if (notice === 'estado_cuenta' && sentAt) return { eligible: false, reason: 'sent_today', sentAt };
   return { eligible: true, reason: null };
 };
+
+/**
+ * The buyers a seller reaches on this page: the ones with at least one contract of the project the seller
+ * sold (the same rule as the list, `sellerId`). Returns their ids as strings.
+ */
+export const sellerRecipientClientIds = async (company, sellerId) => (await Contract.find({
+  tenantId: toId(company.tenantId), companyId: toId(company._id), sellerId: toId(sellerId),
+}).distinct('client')).map(String);
 
 const matchesSearch = (row, client, search) => {
   if (!search) return true;
@@ -118,7 +138,9 @@ const matchesSearch = (row, client, search) => {
 
 /**
  * Who a notice of the project goes to: one row per active contract, with the quota the notice talks
- * about, the automatic switch of the buyer and whether a manual send can reach them.
+ * about, the automatic switch of the buyer (`auto`; 'locked_all' when an exclusion from all notices,
+ * changed from the buyer's page, locks it), whether the automatic send actually goes out (`autoActive`)
+ * and whether a manual send can reach them.
  * - cuota_por_vencer: contracts for which the planner's own choice (pickQuotaReminder, with `days` days
  *   ahead) is a cuota_por_vencer reminder; the row carries that quota.
  * - cuota_vencida: contracts with overdue quotas in the `mora` range; the row carries the oldest one.
@@ -207,9 +229,10 @@ export const listNoticeRecipients = async (company, notice, {
       quota: quotaOf(quota),
       daysOverdue,
       auto: autoOf({ notice, projectEnabled: project.enabled, optedOut, state }),
-      manual: manualOf({ kind, notice, optedOut, phone, state, sentAt: sentAtOf.get(String(contract._id)) }),
+      manual: manualOf({ kind, notice, optedOut, phone, client, sentAt: sentAtOf.get(String(contract._id)) }),
       lastChange: lastChangeOf(client, notice),
     };
+    row.autoActive = autoActiveOf(row.auto, client, notice);
     if (matchesSearch(row, client, text)) rows.push({ row, optedOut });
   });
   rows.sort((a, b) => String(a.row.name || '').localeCompare(String(b.row.name || ''), 'es', { sensitivity: 'base' })

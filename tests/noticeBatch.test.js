@@ -136,7 +136,12 @@ describe('Manual batch send of a notice', () => {
     expect(res.audit).toEqual({
       action: 'WHATSAPP_NOTICE_BATCH',
       module: 'WHATSAPP',
-      details: { notice: 'cuota_vencida', included: 1, unchecked: 2, skipped: 0, force: false, nextReminder: 'send' },
+      details: {
+        notice: 'cuota_vencida', included: 1, unchecked: 2, skipped: 0, force: false, nextReminder: 'send',
+        clientIds: [String(ana.client._id)],
+        results: [{ contractId: String(ana.contract._id), result: 'sent' }],
+        uncheckedContractIds: [],
+      },
     });
 
     // Once per contract and day: a second batch never sends it again
@@ -466,6 +471,77 @@ describe('Manual batch send of a notice', () => {
     expect(res.rows).toEqual([{ contractId: String(wally.contract._id), result: 'skipped', reason: 'weekly_limit' }]);
     expect(sentTo(wally.client)).toHaveLength(0);
     expect(await StatementDelivery.countDocuments({ contractId: wally.contract._id })).toBe(0);
+  });
+
+  it('counts a statement sent this week toward the weekly limit of the reminders', async () => {
+    await newProject();
+    const yago = await overdue('Yago Estado');
+    const zoe = await overdue('Zoe Portal');
+    // Yago got his statement from the team this week; Zoe asked for hers on the portal (not a contact)
+    await StatementDelivery.create({ tenantId: org.tenantId, companyId: project._id, clientId: yago.client._id, contractId: yago.contract._id, channel: 'whatsapp', source: 'panel', status: 'sent', createdAt: new Date(NOW.getTime() - 86400000) });
+    await StatementDelivery.create({ tenantId: org.tenantId, companyId: project._id, clientId: zoe.client._id, contractId: zoe.contract._id, channel: 'whatsapp', source: 'portal', status: 'sent', createdAt: new Date(NOW.getTime() - 86400000) });
+    const res = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(yago, zoe) }, actor, NOW);
+    const byId = new Map(res.rows.map((r) => [r.contractId, r]));
+    expect(byId.get(String(yago.contract._id))).toEqual({ contractId: String(yago.contract._id), result: 'skipped', reason: 'weekly_limit' });
+    expect(byId.get(String(zoe.contract._id)).result).toBe('sent');
+    expect(sentTo(yago.client)).toHaveLength(0);
+  });
+
+  it('never sends the same statement twice when two batches overlap', async () => {
+    await newProject();
+    const abel = await sale(await person('Abel Doble'), [[1, '2026-12-20']]);
+    const [one, two] = await Promise.all([
+      sendNoticeBatch(project, 'estado_cuenta', { contractIds: ids(abel) }, actor, NOW),
+      sendNoticeBatch(project, 'estado_cuenta', { contractIds: ids(abel) }, actor, NOW),
+    ]);
+    expect([one.rows[0].result, two.rows[0].result].sort()).toEqual(['sent', 'skipped']);
+    expect(sentTo(abel.client)).toHaveLength(1);
+    expect(await StatementDelivery.countDocuments({ contractId: abel.contract._id, status: 'sent' })).toBe(1);
+  });
+
+  it('lets a statement Meta refused be sent again the same day', async () => {
+    await newProject();
+    const bea = await sale(await person('Bea Reintento'), [[1, '2026-12-20']]);
+    failNext.set(String(bea.client.phone).slice(-10), 'meta');
+    const first = await sendNoticeBatch(project, 'estado_cuenta', { contractIds: ids(bea) }, actor, NOW);
+    expect(first.rows[0].result).toBe('failed');
+    const retry = await sendNoticeBatch(project, 'estado_cuenta', { contractIds: ids(bea) }, actor, NOW);
+    expect(retry.rows[0].result).toBe('sent');
+    expect(sentTo(bea.client)).toHaveLength(1);
+  });
+
+  it('asks to force a statement turned off in the project and never holds it', async () => {
+    await newProject();
+    const caro = await sale(await person('Caro Apagado'), [[1, '2026-12-20']]);
+    project = await turnOff('estado_cuenta');
+
+    const error = await sendNoticeBatch(project, 'estado_cuenta', { contractIds: ids(caro) }, actor, NOW).catch((e) => e);
+    expect(error.statusCode).toBe(409);
+    expect(error.data.project).toMatchObject({ enabled: false, change: { reason: 'Acuerdo con la junta' } });
+    expect(sentTo(caro.client)).toHaveLength(0);
+
+    const res = await sendNoticeBatch(project, 'estado_cuenta', { contractIds: ids(caro), force: true }, actor, NOW);
+    expect(res.rows).toEqual([{ contractId: String(caro.contract._id), result: 'sent' }]);
+    expect(sentTo(caro.client)).toHaveLength(1);
+    expect(await ScheduledNotice.countDocuments({ companyId: project._id, status: 'held' })).toBe(0);
+  });
+
+  it('records in the audit the buyers included, the results and the contracts left unchecked', async () => {
+    await newProject();
+    const dani = await overdue('Dani Incluido');
+    const kike = await overdue('Kike Excluido', { noticeExclusions: [{ notice: 'cuota_vencida', mode: 'manual', reason: 'Abogado', by: { name: 'Otro' }, at: NOW }] });
+    const left = await overdue('Lalo Desmarcado');
+    const res = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(dani, kike), uncheckedContractIds: [...ids(left), 'not-an-id'] }, actor, NOW);
+    expect(res.audit.details).toMatchObject({
+      included: 2,
+      unchecked: 1,
+      clientIds: [String(dani.client._id), String(kike.client._id)],
+      uncheckedContractIds: ids(left),
+      results: [
+        { contractId: String(dani.contract._id), result: 'sent' },
+        { contractId: String(kike.contract._id), result: 'skipped', reason: 'manual_excluded' },
+      ],
+    });
   });
 
   it('leaves nothing stuck in the queue when there is no contact window ahead', async () => {

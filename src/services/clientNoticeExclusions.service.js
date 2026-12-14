@@ -67,7 +67,8 @@ export const setClientExclusion = async ({ tenantId, companyId, clientIds, notic
 
 /**
  * State of one notice for a buyer: 'none', 'auto', 'manual' or 'both' (the exclusion stored for the
- * notice), or 'all' when the buyer is excluded from every notice, which wins over the per-notice one.
+ * notice), or 'all' when the buyer is excluded from every notice, which wins over the per-notice one
+ * whatever its mode (the switch of the notice is locked). What each send honours is isClientExcluded.
  */
 export const exclusionStateOf = (client, notice) => {
   const list = client?.noticeExclusions || [];

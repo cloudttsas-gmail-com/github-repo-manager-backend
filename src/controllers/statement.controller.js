@@ -61,10 +61,12 @@ const recordDelivery = async ({ loaded, channel, source, status = 'done', destin
 
 /**
  * Sends the statement to the client's registered phone or email (never one
- * typed at send time) and records the attempt. `actor` (who sent it) and `now` are given by the
- * manual batch send (noticeBatch.service.js); the routes use the user of `req` and the clock.
+ * typed at send time) and records the attempt. `actor` (who sent it), `now` and `force` (send by
+ * WhatsApp even with statements turned off in the project; nothing is held) are given by the manual
+ * batch send (noticeBatch.service.js); the routes use the user of `req` and the clock.
+ * `uncertain` comes back when a WhatsApp send failed in a way that may have reached the buyer.
  */
-export const deliverStatement = async ({ loaded, channel, source, req, actor, now }) => {
+export const deliverStatement = async ({ loaded, channel, source, req, actor, now, force = false }) => {
   const { client, company, summary } = loaded;
   const at = now || new Date();
   // Sent by the inmobiliaria without the buyer asking, it shows balance and arrears: a collection
@@ -85,6 +87,7 @@ export const deliverStatement = async ({ loaded, channel, source, req, actor, no
       company,
       to: destination,
       notice: 'estado_cuenta',
+      force,
       values: {
         clientName: client.name,
         property: propertyName(loaded.contract.lot, company?.propertyType),
@@ -110,7 +113,9 @@ export const deliverStatement = async ({ loaded, channel, source, req, actor, no
   else if (result?.provider === 'disabled') status = 'disabled';
 
   const delivery = await recordDelivery({ loaded, channel, source, status, destination, error: result?.error, req, actor, at: now });
-  return { status, delivery, turnedOff: result?.provider === 'off', ...(result?.code ? { code: result.code } : {}) };
+  return {
+    status, delivery, turnedOff: result?.provider === 'off', ...(result?.code ? { code: result.code } : {}), ...(result?.uncertain ? { uncertain: true } : {}),
+  };
 };
 
 const deliveryMessage = (channel, status, turnedOff = false) => {

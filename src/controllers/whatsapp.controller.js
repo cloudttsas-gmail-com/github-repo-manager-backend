@@ -28,9 +28,9 @@ import crypto from 'crypto';
 import { listNoticeSwitches, setNoticeEnabled } from '../services/noticeSwitches.service.js';
 import { heldCounts, listHeldNotices, sendHeldNotices } from '../services/noticeManual.service.js';
 import { CLIENT_NOTICES, exclusionOptions, setAutoExclusion, setClientExclusion } from '../services/clientNoticeExclusions.service.js';
-import { listNoticeRecipients } from '../services/noticeRecipients.service.js';
+import { listNoticeRecipients, sellerRecipientClientIds } from '../services/noticeRecipients.service.js';
 import { sendNoticeBatch } from '../services/noticeBatch.service.js';
-import { SELLER_ROLES, sellerClientIds } from '../services/collectionActions.service.js';
+import { SELLER_ROLES } from '../services/collectionActions.service.js';
 import AuditLog from '../models/AuditLog.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { actorOf as fullActorOf } from '../utils/actor.js';
@@ -953,7 +953,7 @@ export const getNoticeRecipients = async (req, res, next) => {
 
 /**
  * PUT /recipients/:notice/auto { clientIds, off, reason }: stops the automatic send of a notice for
- * buyers of the project, or puts them back. Sellers only change their own buyers. Audited.
+ * buyers of the project, or puts them back. Sellers only change buyers of contracts they sold. Audited.
  */
 export const updateRecipientsAuto = async (req, res, next) => {
   try {
@@ -962,7 +962,7 @@ export const updateRecipientsAuto = async (req, res, next) => {
     if (typeof off !== 'boolean') return next(new AppError('Indica si el aviso automático se apaga o se enciende.', 400));
     let clientIds = Array.isArray(req.body.clientIds) ? req.body.clientIds : [];
     if (sellerScopeOf(req)) {
-      const own = new Set((await sellerClientIds({ tenantId: company.tenantId, companyId: company._id, userId: req.user.userId })).map(String));
+      const own = new Set(await sellerRecipientClientIds(company, sellerScopeOf(req)));
       clientIds = clientIds.filter((id) => own.has(String(id)));
     }
     const { notice } = req.params;
@@ -979,17 +979,18 @@ export const updateRecipientsAuto = async (req, res, next) => {
   }
 };
 
-/** POST /recipients/:notice/send { contractIds, nextReminder, force, days, unchecked }: sends the notice by hand to the contracts picked. Audited. */
+/** POST /recipients/:notice/send { contractIds, nextReminder, force, days, unchecked, uncheckedContractIds }: sends the notice by hand to the contracts picked. Audited. */
 export const sendRecipientsNotice = async (req, res, next) => {
   try {
     const company = await activeCompany(req);
-    const { contractIds, nextReminder, force, days, unchecked } = req.body || {};
+    const { contractIds, nextReminder, force, days, unchecked, uncheckedContractIds } = req.body || {};
     const result = await sendNoticeBatch(company, req.params.notice, {
       contractIds,
       nextReminder,
       force: force === true,
       days: days === undefined ? undefined : parseInt(days, 10),
       unchecked: Number.isFinite(Number(unchecked)) ? Number(unchecked) : 0,
+      uncheckedContractIds: Array.isArray(uncheckedContractIds) ? uncheckedContractIds : undefined,
       apiUrl: process.env.API_URL || `${req.protocol}://${req.get('host')}`,
       sellerId: sellerScopeOf(req),
     }, fullActorOf(req));
@@ -1006,7 +1007,7 @@ export const sendRecipientsNotice = async (req, res, next) => {
   }
 };
 
-/** GET /client-exclusions/:clientId/history: the last 50 WhatsApp changes that name the buyer, with who made them and from where. */
+/** GET /client-exclusions/:clientId/history: the last 50 WhatsApp changes that name the buyer, with who made them and from where. Sellers only see buyers of contracts they sold. */
 export const getClientNoticeHistory = async (req, res, next) => {
   try {
     const { clientId } = req.params;
@@ -1014,7 +1015,7 @@ export const getClientNoticeHistory = async (req, res, next) => {
     const company = await activeCompany(req);
     const scope = { _id: clientId, tenantId: company.tenantId, companyId: company._id };
     if (sellerScopeOf(req)) {
-      const own = (await sellerClientIds({ tenantId: company.tenantId, companyId: company._id, userId: req.user.userId })).map(String);
+      const own = await sellerRecipientClientIds(company, sellerScopeOf(req));
       if (!own.includes(String(clientId))) return next(new AppError('Comprador no encontrado', 404));
     }
     if (!(await Client.exists(scope))) return next(new AppError('Comprador no encontrado', 404));
