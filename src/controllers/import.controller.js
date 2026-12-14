@@ -12,6 +12,9 @@ import UserAccount from '../models/UserAccount.js';
 import UserCompany from '../models/UserCompany.js';
 import { importTerminatedContract, parseTermination } from '../services/contractTermination.service.js';
 import { stageLabel } from '../services/legalFollowUp.service.js';
+import { pauseForImport } from '../services/importReview.service.js';
+import { logAudit } from '../utils/auditLogger.js';
+import { actorOf } from '../utils/actor.js';
 import { IMPORTED_ADVISOR_ROLE, noAccessEmail, normalizeDocumentNumber, randomPassword } from '../utils/teamProfile.js';
 import { getSequenceBlock } from '../models/Counter.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
@@ -328,6 +331,8 @@ export const importExcel = async (req, res) => {
     const { tenantId, companyId } = req.user;
     const dryRun = req.query.dryRun === 'true';
     const createClientsWithoutName = req.query.createClientsWithoutName !== 'false'; // Default true
+    // The project's automatic messages wait for a review of the imported data (default true)
+    const pauseNotices = req.query.pauseNotices !== 'false';
 
     const company = await Company.findById(companyId).select('name propertyType');
     if (!company) {
@@ -731,11 +736,24 @@ export const importExcel = async (req, res) => {
         success: true,
         dryRun: true,
         message: 'Validación terminada: no se guardó nada',
+        importReview: false,
         summary,
         advisors,
         errors,
         warnings,
       });
+    }
+
+    // Pause before writing anything: a failure halfway may leave data that still needs a look
+    let importReview = false;
+    if (pauseNotices) {
+      const pause = await pauseForImport(companyId, { actor: actorOf(req), file: req.file.originalname });
+      importReview = pause.paused;
+      if (pause.paused && !pause.already) {
+        await logAudit(req, {
+          action: 'IMPORT_REVIEW_PAUSE', module: 'IMPORT', targetId: companyId, details: { file: req.file.originalname },
+        });
+      }
     }
 
     // 5. EXECUTE BULK OPERATIONS
@@ -789,6 +807,7 @@ export const importExcel = async (req, res) => {
     res.status(200).json({
       success: true,
       message: 'Importación procesada con éxito',
+      importReview,
       summary,
       advisors,
       errors,

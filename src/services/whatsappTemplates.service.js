@@ -12,6 +12,7 @@ import { resolvePaymentPlanPolicy, toCalendarDate, dayInMonth, compareCalendar }
 import { isNoticeEnabled, switchKeyOf } from './noticeSwitches.service.js';
 import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.service.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
+import { isImportReviewPaused } from './importReview.service.js';
 
 /**
  * WhatsApp notices of each company to its buyers.
@@ -543,14 +544,26 @@ const holdNotice = async ({ company, to, notice, values, clientId }) => {
  * Fills in the inmobiliaria that signs it and the project the property is in.
  * A notice the project turned off is not sent: it is held for a manual send (`force` sends it anyway,
  * which is what the manual send does).
+ * `manual` marks a send a person started right away (statement from the panel, team access, resent welcome):
+ * it is never stopped by the import review pause, but the project switches apply as they always did.
  * Same result shape as sendWhatsApp: { success, provider, error } and never throws.
  */
-export const sendCompanyNotice = async ({ company, to, notice, values, force = false, clientId = null }) => {
+export const sendCompanyNotice = async ({ company, to, notice, values, force = false, manual = false, clientId = null }) => {
   if (process.env.ENABLE_NOTIFICATIONS !== 'true') {
     console.log(`[WHATSAPP DISABLED] Would have sent the ${notice} notice of ${company?.name || 'a company'}`);
     return { success: true, provider: 'disabled' };
   }
   if (!force) {
+    // Paused while imported data is reviewed: never held (nothing to send by hand later); the access code and what a person sends go out
+    if (!manual && notice !== 'codigo' && await isImportReviewPaused(company)) {
+      return {
+        success: false,
+        provider: 'paused',
+        skipped: true,
+        paused: true,
+        error: 'Los mensajes automáticos de este proyecto están en pausa mientras se revisan los datos importados',
+      };
+    }
     const switchedOff = !isNoticeEnabled(company, switchKeyOf(notice));
     const client = clientId ? { noticeExclusions: await clientExclusionsOf(clientId) } : null;
     const excluded = isClientExcluded(client, notice, 'auto');

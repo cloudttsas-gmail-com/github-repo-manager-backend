@@ -51,7 +51,10 @@ export const updateSettings = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-/** POST /api/legal-requirement/evaluate: «Evaluar ahora», the whole project today. */
+// «Evaluar ahora» on a project paused for the review after an import
+const PAUSED_EVALUATION_MESSAGE = 'Envío automático en pausa por revisión de datos importados: no se marcaron contratos nuevos.';
+
+/** POST /api/legal-requirement/evaluate: «Evaluar ahora», the whole project today (paused: only clears). */
 export const evaluateNow = async (req, res, next) => {
   try {
     const { tenantId, companyId } = req.user;
@@ -63,7 +66,9 @@ export const evaluateNow = async (req, res, next) => {
     });
     res.json({
       success: true,
+      ...(result.paused && { message: PAUSED_EVALUATION_MESSAGE }),
       data: {
+        paused: result.paused,
         evaluated: result.evaluated,
         triggered: result.triggered,
         cleared: result.cleared,

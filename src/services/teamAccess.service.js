@@ -118,7 +118,7 @@ export const sendTeamAccess = async ({ membership, account, actor, companyId }) 
         // Never with Operix's number: the project sends from its own or not at all
         result.whatsapp.reason = 'El proyecto no tiene un número de WhatsApp conectado.';
       } else {
-        const sent = await sendCompanyNotice({ company, to: phone, notice: TEAM_ACCESS_NOTICE, values: { name, project, token } });
+        const sent = await sendCompanyNotice({ company, to: phone, notice: TEAM_ACCESS_NOTICE, values: { name, project, token }, manual: true });
         result.whatsapp = sent.success ? { sent: true, to: maskPhone(phone) } : { sent: false, to: maskPhone(phone), reason: sent.error };
       }
     } catch (error) {

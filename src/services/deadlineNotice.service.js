@@ -71,7 +71,7 @@ const bogotaDateTime = (date) => new Date(date).toLocaleString('es-CO', {
 
 /**
  * Sends the notice and says what went out: { email, whatsapp }, each 'sent', 'disabled' (the
- * server does not send notifications), 'missing' (no email or phone, or no WhatsApp number in the
+ * server does not send notifications), 'paused' (the project's messages are paused while imported data is reviewed), 'missing' (no email or phone, or no WhatsApp number in the
  * project) or 'failed'. Never throws: the change is already saved.
  */
 export const notifyDeadlineAuthorizer = async ({
@@ -114,7 +114,7 @@ export const notifyDeadlineAuthorizer = async ({
         company, to: account.phone, notice: 'cambio_plazo',
         values: { ...values, property, reason: whatsappText(reason) },
       });
-      outcome.whatsapp = sent?.provider === 'disabled' ? 'disabled' : sent?.success ? 'sent' : 'failed';
+      outcome.whatsapp = ['disabled', 'paused'].includes(sent?.provider) ? sent.provider : sent?.success ? 'sent' : 'failed';
     }
   } catch (error) {
     console.error('[DEADLINE_NOTICE] The notice to the authorizer was not sent:', error.message);

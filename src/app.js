@@ -38,6 +38,7 @@ import platformPlansRoutes from './routes/platformPlans.routes.js';
 import platformSuperadminsRoutes from './routes/platformSuperadmins.routes.js';
 import interestRoutes from './routes/interest.routes.js';
 import legalRequirementRoutes from './routes/legalRequirement.routes.js';
+import importReviewRoutes from './routes/importReview.routes.js';
 import contractClausesRoutes from './routes/contractClauses.routes.js';
 import aiAgentToolRoutes from './routes/ai.routes.js';
 import knowledgeRoutes from './routes/knowledge.routes.js';
@@ -207,6 +208,7 @@ app.use('/api/platform/plans', platformPlansRoutes);
 app.use('/api/platform/superadmins', platformSuperadminsRoutes);
 app.use('/api/interest', interestRoutes);
 app.use('/api/legal-requirement', legalRequirementRoutes);
+app.use('/api/import-review', importReviewRoutes);
 app.use('/api/contract-clauses', contractClausesRoutes);
 
 // 404 handler
