@@ -13,6 +13,7 @@ import { unseenDeadlineChanges } from './paymentPlan.service.js';
 import { unseenLegalAlerts } from './legalFollowUp.service.js';
 import { unseenRefundAlerts } from './contractRefund.service.js';
 import { graceRules } from './businessCalendar.service.js';
+import { collectionLedger, incompletePlans } from './collections.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RESERVATION_WARNING_DAYS = 3;
@@ -124,6 +125,19 @@ export const buildPendingItems = async ({ tenantId, companyId, role, userId }, n
       const clientIds = [...new Set(rows.map((row) => String(row.client)))];
       const existing = await Client.countDocuments({ _id: { $in: clientIds.map(toId) }, tenantId, companyId });
       items.push({ key: 'contracts_without_plan', count: existing, oldest: rows.reduce((min, row) => (!min || row.createdAt < min ? row.createdAt : min), null) });
+    })());
+    // Plans whose quotas don't reach the contract's balance (imports and old data): the same people
+    // complete them in the contract's plan; the value is what no quota covers yet
+    tasks.push((async () => {
+      const rows = incompletePlans(await collectionLedger({ tenantId, companyId }), now);
+      const clientIds = [...new Set(rows.map((row) => String(row.client)))];
+      const existing = await Client.countDocuments({ _id: { $in: clientIds.map(toId) }, tenantId, companyId });
+      items.push({
+        key: 'contracts_incomplete_plan',
+        count: existing,
+        amount: Math.round(rows.reduce((sum, row) => sum + row.missing, 0)),
+        oldest: rows.reduce((min, row) => (!min || row.createdAt < min ? row.createdAt : min), null),
+      });
     })());
   }
 

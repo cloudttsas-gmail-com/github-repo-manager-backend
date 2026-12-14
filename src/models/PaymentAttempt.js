@@ -137,11 +137,17 @@ const paymentAttemptSchema = new mongoose.Schema({
   editReason: {
     type: String,
   },
-  // 'import' for the payments created from the paid quotas of an Excel import; a new import of
-  // the same contract replaces them
+  // Where a payment that nobody reported comes from: 'import' (the paid quotas of an Excel import; a
+  // new import of the same contract replaces them), 'sale' (the separation discounted at the sale),
+  // 'migration' (made by the old automatic migration of quota payments) or 'siigo' (Siigo's money of
+  // previous years put on the quotas by Plataforma › Salud de datos)
   source: {
     type: String,
     index: true,
+  },
+  // The real payment date is unknown (migrated data): the money counts in totals, not in any month
+  dateUnknown: {
+    type: Boolean,
   },
 }, { timestamps: true });
 

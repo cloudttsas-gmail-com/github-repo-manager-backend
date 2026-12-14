@@ -803,7 +803,9 @@ export const exportSiigoExcel = async (req, res, next) => {
     const query = {
       tenantId,
       companyId,
-      status: 'APROBADO'
+      status: 'APROBADO',
+      // Siigo's own money of previous years (Salud de datos) is already in Siigo: never sent back
+      source: { $ne: 'siigo' },
     };
     const sellerContracts = await sellerContractFilter({ tenantId, companyId, role, userId });
     if (sellerContracts) query.contractId = sellerContracts;

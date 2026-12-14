@@ -47,19 +47,23 @@ export const overdueByContract = async (quotaMatch, now = new Date(), { companyI
     { $match: { ...quotaMatch, status: { $nin: SETTLED_QUOTA_STATUSES }, dueDate: { $lt: cutoff } } },
     { $addFields: { pending: { $subtract: [{ $ifNull: ['$value', 0] }, { $ifNull: ['$amountPaid', 0] }] } } },
     { $match: { pending: { $gt: 0 } } },
-    { $group: { _id: '$contract', oldestDue: { $min: '$dueDate' }, amount: { $sum: '$pending' } } },
+    { $group: { _id: '$contract', oldestDue: { $min: '$dueDate' }, amount: { $sum: '$pending' }, quotas: { $sum: 1 } } },
   ]);
   const ranges = Object.fromEntries(Object.keys(ARREARS_RANGES).map((key) => [key, { contracts: 0, amount: 0 }]));
   const legacyRanges = Object.fromEntries(Object.keys(LEGACY_ARREARS_RANGES).map((key) => [key, 0]));
   let amount = 0;
+  const byContract = [];
   for (const row of rows) {
     amount += row.amount;
     const days = Math.max(1, daysLate(row.oldestDue, now, rules));
+    byContract.push({ contract: row._id, amount: row.amount, quotas: row.quotas, oldestDue: row.oldestDue, days });
     const range = ranges[arrearsRangeOf(days)];
     range.contracts += 1;
     range.amount += row.amount;
     const legacy = Object.keys(LEGACY_ARREARS_RANGES).find((key) => days >= LEGACY_ARREARS_RANGES[key][0] && days <= LEGACY_ARREARS_RANGES[key][1]);
     legacyRanges[legacy] += 1;
   }
-  return { contracts: rows.length, amount, ranges, legacyRanges };
+  // byContract: each overdue contract with its money, overdue quotas and days late (largest first)
+  byContract.sort((a, b) => b.amount - a.amount);
+  return { contracts: rows.length, amount, ranges, legacyRanges, byContract };
 };
