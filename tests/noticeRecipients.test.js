@@ -15,6 +15,8 @@ import Lot from '../src/models/Lot.js';
 import StatementDelivery from '../src/models/StatementDelivery.js';
 import { exclusionStateOf, setAutoExclusion } from '../src/services/clientNoticeExclusions.service.js';
 import { listNoticeRecipients, RECIPIENT_NOTICES } from '../src/services/noticeRecipients.service.js';
+import { generateAccessToken } from '../src/utils/jwt.js';
+import { whatsappService } from '../src/services/whatsapp.service.js';
 
 const stamp = Date.now();
 const password = 'Password123!';
@@ -370,6 +372,146 @@ describe('Notice recipients', () => {
       await newProject();
       await expect(list('aviso_comision')).rejects.toMatchObject({ statusCode: 400 });
       await expect(list('nope')).rejects.toMatchObject({ statusCode: 400 });
+    });
+  });
+
+  describe('routes', () => {
+    const sent = [];
+    const original = {};
+    let project;
+    let tokens;
+    let own;
+    let foreign;
+    let sellerUser;
+
+    const member = async (role, tag) => {
+      const account = await UserAccount.create({ email: `${tag}.${stamp}@recipients.test`, passwordHash: password, fullName: `Miembro ${tag}`, status: 'active' });
+      const user = await User.create({ accountId: account._id, tenantId: org.tenantId, role, status: 'active' });
+      // The buyer's portal account has no company membership
+      if (role !== 'cliente') await UserCompany.create({ userId: user._id, companyId: project._id, tenantId: org.tenantId, role });
+      const token = generateAccessToken({ accountId: account._id, userId: user._id, tenantId: org.tenantId, role, companies: [String(project._id)] });
+      return { token, user };
+    };
+    const call = (method, url, token, body) => {
+      const req = request(app)[method](`${url}${method === 'get' ? `${url.includes('?') ? '&' : '?'}companyId=${project._id}` : ''}`).set('Authorization', `Bearer ${token}`);
+      return method === 'get' ? req : req.send({ companyId: String(project._id), ...body });
+    };
+    const overdueSale = async (name, extra = {}) => {
+      const client = await Client.create({ tenantId: org.tenantId, companyId: project._id, name, idNumber: `T${stamp}${seq += 1}`, phone: `3109${String(stamp).slice(-4)}${seq}` });
+      const lot = await Lot.create({ tenantId: org.tenantId, companyId: project._id, lotNumber: String(seq), manzana: 'T' });
+      const contract = await Contract.create({ tenantId: org.tenantId, companyId: project._id, client: client._id, lot: lot._id, totalValue: 1000000, ...extra });
+      await Quota.create({ tenantId: org.tenantId, companyId: project._id, contract: contract._id, number: 1, type: 'normal', value: 300000, status: 'pendiente', dueDate: new Date(Date.now() - 10 * 86400000) });
+      return { client, contract };
+    };
+
+    beforeAll(async () => {
+      original.sendTemplateMessage = whatsappService.sendTemplateMessage;
+      original.getTemplates = whatsappService.getTemplates;
+      original.notifications = process.env.ENABLE_NOTIFICATIONS;
+      original.allowed = process.env.WHATSAPP_ALLOWED_RECIPIENTS;
+      process.env.ENABLE_NOTIFICATIONS = 'true';
+      delete process.env.WHATSAPP_ALLOWED_RECIPIENTS;
+      whatsappService.getTemplates = async () => [];
+      whatsappService.sendTemplateMessage = async (account, to, name) => {
+        sent.push({ to, name });
+        return { messages: [{ id: `wamid.r${sent.length}.${stamp}` }] };
+      };
+      project = await Company.create({
+        tenantId: org.tenantId, name: `Rutas ${stamp}`, slug: `rutas-${stamp}`,
+        integrations: { whatsappConnectedAt: new Date(), whatsappAccessToken: 'token', whatsappPhoneId: `rphone${stamp}` },
+      });
+      const buyerRole = await member('cliente', 'buyer');
+      const cartera = await member('jefe_cartera', 'cartera');
+      const seller = await member('vendedor', 'seller');
+      sellerUser = seller.user;
+      tokens = { buyer: buyerRole.token, cartera: cartera.token, seller: seller.token };
+      own = await overdueSale('Propio del vendedor', { sellerId: seller.user._id });
+      foreign = await overdueSale('Ajeno al vendedor');
+    });
+
+    afterAll(() => {
+      whatsappService.sendTemplateMessage = original.sendTemplateMessage;
+      whatsappService.getTemplates = original.getTemplates;
+      if (original.notifications === undefined) delete process.env.ENABLE_NOTIFICATIONS; else process.env.ENABLE_NOTIFICATIONS = original.notifications;
+      if (original.allowed === undefined) delete process.env.WHATSAPP_ALLOWED_RECIPIENTS; else process.env.WHATSAPP_ALLOWED_RECIPIENTS = original.allowed;
+    });
+
+    const four = (client, contract) => [
+      ['get', `/api/whatsapp/recipients/${NOTICE}`],
+      ['put', `/api/whatsapp/recipients/${NOTICE}/auto`, { clientIds: [String(client._id)], off: true, reason: 'Acuerdo especial' }],
+      ['post', `/api/whatsapp/recipients/${NOTICE}/send`, { contractIds: [String(contract._id)] }],
+      ['get', `/api/whatsapp/client-exclusions/${client._id}/history`],
+    ];
+
+    it('refuses a buyer on the four routes', async () => {
+      for (const [method, url, body] of four(own.client, own.contract)) {
+        const res = await call(method, url, tokens.buyer, body);
+        expect([method, url, res.status]).toEqual([method, url, 403]);
+      }
+    });
+
+    it('answers 200 to someone who follows up, and the history shows who, from where', async () => {
+      const [list, auto, send, history] = await Promise.all([]).then(async () => {
+        const out = [];
+        for (const [method, url, body] of four(foreign.client, foreign.contract)) out.push(await call(method, url, tokens.cartera, body));
+        return out;
+      });
+      expect(list.status).toBe(200);
+      expect(list.body.data.rows.map((r) => r.name)).toEqual(expect.arrayContaining(['Propio del vendedor', 'Ajeno al vendedor']));
+      expect(auto.status).toBe(200);
+      expect(auto.body.data).toMatchObject({ changed: 1 });
+      expect(send.status).toBe(200);
+      expect(send.body.data.rows).toHaveLength(1);
+      expect(history.status).toBe(200);
+      expect(history.body.data[0]).toMatchObject({ action: 'WHATSAPP_CLIENT_AUTO_OFF', role: 'jefe_cartera' });
+      expect(history.body.data[0].ip).toBeTruthy();
+      expect(history.body.data[0].userEmail).toBe(`cartera.${stamp}@recipients.test`);
+      expect(history.body.data[0].details).toMatchObject({ notice: NOTICE, off: true, reason: 'Acuerdo especial' });
+      const audit = await AuditLog.findOne({ tenantId: org.tenantId, action: 'WHATSAPP_NOTICE_BATCH' }).lean();
+      expect(audit).toBeTruthy();
+      expect(audit.details.project).toBe(project.name);
+    });
+
+    it('turns the automatic send back on and records it', async () => {
+      const res = await call('put', `/api/whatsapp/recipients/${NOTICE}/auto`, tokens.cartera, { clientIds: [String(foreign.client._id)], off: false });
+      expect(res.status).toBe(200);
+      const history = await call('get', `/api/whatsapp/client-exclusions/${foreign.client._id}/history`, tokens.cartera);
+      expect(history.body.data[0].action).toBe('WHATSAPP_CLIENT_AUTO_ON');
+    });
+
+    it('rejects a wrong buyer id and a buyer of another project in the history', async () => {
+      expect((await call('get', '/api/whatsapp/client-exclusions/nope/history', tokens.cartera)).status).toBe(400);
+      const otherClient = await Client.create({ tenantId: org.tenantId, companyId: otherCompany._id, name: 'De otro proyecto', idNumber: `O${stamp}`, phone: '3101112233' });
+      expect((await call('get', `/api/whatsapp/client-exclusions/${otherClient._id}/history`, tokens.cartera)).status).toBe(404);
+    });
+
+    it('asks to force the send when the notice is off in the project', async () => {
+      await Company.findByIdAndUpdate(project._id, {
+        $addToSet: { disabledNotices: NOTICE },
+        $set: { [`noticeSwitchChanges.${NOTICE}`]: { enabled: false, reason: 'Acuerdo con la junta', by: { name: 'Pedro', role: 'admin' }, at: new Date() } },
+      });
+      const res = await call('post', `/api/whatsapp/recipients/${NOTICE}/send`, tokens.cartera, { contractIds: [String(own.contract._id)] });
+      expect(res.status).toBe(409);
+      expect(res.body.data.project.change).toMatchObject({ reason: 'Acuerdo con la junta' });
+      await Company.findByIdAndUpdate(project._id, { $pull: { disabledNotices: NOTICE } });
+    });
+
+    it('limits a seller to the buyers and contracts they sold', async () => {
+      const list = await call('get', `/api/whatsapp/recipients/${NOTICE}`, tokens.seller);
+      expect(list.status).toBe(200);
+      expect(list.body.data.rows.map((r) => r.name)).toEqual(['Propio del vendedor']);
+
+      const auto = await call('put', `/api/whatsapp/recipients/${NOTICE}/auto`, tokens.seller, { clientIds: [String(own.client._id), String(foreign.client._id)], off: true, reason: 'Pidió pausa' });
+      expect(auto.status).toBe(200);
+      expect(auto.body.data.changed).toBe(1);
+      expect((await Client.findById(foreign.client._id).lean()).noticeExclusions || []).toHaveLength(0);
+
+      const send = await call('post', `/api/whatsapp/recipients/${NOTICE}/send`, tokens.seller, { contractIds: [String(foreign.contract._id)] });
+      expect(send.status).toBe(200);
+      expect(send.body.data.rows).toEqual([{ contractId: String(foreign.contract._id), result: 'skipped', reason: 'not_listed' }]);
+
+      expect((await call('get', `/api/whatsapp/client-exclusions/${foreign.client._id}/history`, tokens.seller)).status).toBe(404);
+      expect((await call('get', `/api/whatsapp/client-exclusions/${own.client._id}/history`, tokens.seller)).status).toBe(200);
     });
   });
 });

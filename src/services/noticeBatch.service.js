@@ -225,13 +225,13 @@ const sendStatement = async ({ company, row, actor, now, apiUrl, policy }) => {
  * Throws AppError 400 for a wrong request, 503 when this server sends no notices and 409, with
  * `data: { project: { enabled: false, change } }`, when the notice is off in the project and `force` is not true.
  * Options: `days` (the days filter of the page, next quota), `unchecked` (how many the page unchecked,
- * for the audit) and `apiUrl` (for the statement links).
+ * for the audit), `apiUrl` (for the statement links) and `sellerId` (sellers only reach contracts they sold).
  * Returns { rows: [{ contractId, result: 'sent'|'queued'|'skipped'|'failed', reason?, error? }],
  *   counts: { sent, queued, skipped, failed }, nextWindow, audit: { action, module, details } } —
  *   the caller logs `audit` with logAudit.
  */
 export const sendNoticeBatch = async (company, notice, {
-  contractIds, nextReminder = 'send', force = false, days, unchecked = 0, apiUrl,
+  contractIds, nextReminder = 'send', force = false, days, unchecked = 0, apiUrl, sellerId,
 } = {}, actor = null, now = new Date()) => {
   if (!RECIPIENT_NOTICES.dated.includes(notice)) throw new AppError('Ese aviso no se envía por lote.', 400);
   const unique = [...new Set((Array.isArray(contractIds) ? contractIds : []).map(String))];
@@ -248,7 +248,7 @@ export const sendNoticeBatch = async (company, notice, {
   }
 
   const { rows: listed } = await listNoticeRecipients(company, notice, {
-    contractIds: unique.filter((id) => OBJECT_ID.test(id)), days, pageSize: MAX_BATCH_SEND,
+    contractIds: unique.filter((id) => OBJECT_ID.test(id)), days, sellerId, pageSize: MAX_BATCH_SEND,
   }, now);
   const rowOf = new Map(listed.map((row) => [row.contractId, row]));
   const policy = resolveContactPolicy(company.contactPolicy);

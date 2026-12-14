@@ -125,10 +125,11 @@ const matchesSearch = (row, client, search) => {
  * - estado_cuenta and event notices: every active contract.
  * Filters by `search` (name, document or lot), sorts by name and property, then pages in memory.
  * `contractIds` (internal, used by the manual batch send) limits the list to those contracts.
+ * `sellerId` limits it to the contracts that user sold (sellers only reach their own).
  * Throws { statusCode: 400 } for a notice the page does not list.
  */
 export const listNoticeRecipients = async (company, notice, {
-  days, mora, search, contractIds, page = 1, pageSize = 50,
+  days, mora, search, contractIds, sellerId, page = 1, pageSize = 50,
 } = {}, now = new Date()) => {
   const kind = kindOf(notice);
   if (!kind) throw new AppError('Ese aviso no se puede consultar por destinatarios.', 400);
@@ -139,7 +140,7 @@ export const listNoticeRecipients = async (company, notice, {
   const tenantId = toId(company.tenantId);
   const companyId = toId(company._id);
   const only = Array.isArray(contractIds) ? contractIds.filter((id) => /^[a-f\d]{24}$/i.test(String(id))).map(toId) : null;
-  const contracts = (await Contract.find({ tenantId, companyId, ...(only ? { _id: { $in: only } } : {}) })
+  const contracts = (await Contract.find({ tenantId, companyId, ...(only ? { _id: { $in: only } } : {}), ...(sellerId ? { sellerId: toId(sellerId) } : {}) })
     .select('client lot status')
     .populate('lot', 'lotNumber manzana stage nomenclature propertyType').lean())
     .filter((c) => c.client && !CLOSED_CONTRACT_STATUS.test(c.status || ''));
