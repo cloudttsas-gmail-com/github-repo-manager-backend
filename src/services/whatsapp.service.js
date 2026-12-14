@@ -2,6 +2,7 @@ import { GRAPH_API_URL } from '../config/meta.js';
 import { recordPlatformOutbound } from './platformInbox.service.js';
 import { contactKey, recipientFields } from '../utils/whatsappIds.js';
 import AppError from '../utils/AppError.js';
+import { assertRecipientAllowed } from '../utils/recipientAllowlist.js';
 
 // Meta's codes for too many calls or too many changes in a short time
 const META_RATE_LIMIT_CODES = new Set([4, 17, 32, 613, 80007, 130429]);
@@ -138,6 +139,7 @@ class WhatsAppService {
    */
   async sendTextMessage(config, to, text) {
     try {
+      assertRecipientAllowed(to);
       const { baseUrl, accessToken } = this.getGraphUrl(config);
       const response = await fetch(`${baseUrl}/messages`, {
         method: 'POST',
@@ -174,6 +176,7 @@ class WhatsAppService {
    */
   async sendTemplateMessage(config, to, templateName, languageCode = 'es', components = []) {
     try {
+      assertRecipientAllowed(to);
       const { baseUrl, accessToken } = this.getGraphUrl(config);
       const response = await fetch(`${baseUrl}/messages`, {
         method: 'POST',
