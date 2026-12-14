@@ -16,7 +16,8 @@ import ScheduledNotice from '../src/models/ScheduledNotice.js';
 import StatementDelivery from '../src/models/StatementDelivery.js';
 import { whatsappService } from '../src/services/whatsapp.service.js';
 import { planQuotaReminders, processScheduledNotices } from '../src/services/automaticNotices.service.js';
-import { sendNoticeBatch } from '../src/services/noticeBatch.service.js';
+import { contactWindow, sendNoticeBatch } from '../src/services/noticeBatch.service.js';
+import { INTERRUPTED_SEND_ERROR } from '../src/services/automaticNotices.service.js';
 
 const stamp = Date.now();
 const password = 'Password123!';
@@ -36,6 +37,8 @@ describe('Manual batch send of a notice', () => {
   let seq = 0;
   const sent = [];
   const original = {};
+  // Numbers (last 10 digits) whose next message Meta refuses
+  const failNext = new Set();
 
   const newProject = async (extra = {}) => {
     seq += 1;
@@ -81,6 +84,11 @@ describe('Manual batch send of a notice', () => {
     delete process.env.WHATSAPP_ALLOWED_RECIPIENTS;
     whatsappService.getTemplates = async () => [];
     whatsappService.sendTemplateMessage = async (account, to, name, language, components) => {
+      const last10 = String(to).slice(-10);
+      if (failNext.has(last10)) {
+        failNext.delete(last10);
+        throw new Error('Meta rejected the message');
+      }
       sent.push({ to, name, components });
       return { messages: [{ id: `wamid.b${sent.length}.${stamp}` }] };
     };
@@ -189,10 +197,13 @@ describe('Manual batch send of a notice', () => {
     expect(res.rows).toEqual([{ contractId: String(eva.contract._id), result: 'sent' }]);
     expect(sentTo(eva.client)).toHaveLength(1);
 
-    const docs = await ScheduledNotice.find({ contractId: eva.contract._id }).lean();
+    // The held notice is the one that went out; today's manual key only stays as the lock
+    const docs = await ScheduledNotice.find({ contractId: eva.contract._id, status: { $ne: 'skipped' } }).lean();
     expect(docs).toHaveLength(1);
     expect(String(docs[0]._id)).toBe(String(held._id));
     expect(docs[0]).toMatchObject({ status: 'sent', manual: true, sentBy: expect.objectContaining({ name: actor.name }) });
+    expect(await ScheduledNotice.findOne({ key: `cuota_vencida_manual:${eva.contract._id}:${TODAY}` }).lean())
+      .toMatchObject({ status: 'skipped', skipReason: 'held_sent_instead', sentAt: null });
 
     // The converted notice counts as today's manual send of the contract
     const again = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(eva) }, actor, NOW);
@@ -292,6 +303,132 @@ describe('Manual batch send of a notice', () => {
     const late = await sendNoticeBatch(project, 'estado_cuenta', { contractIds: ids(otto) }, actor, OUTSIDE);
     expect(late.rows).toEqual([{ contractId: String(otto.contract._id), result: 'skipped', reason: 'outside_contact_hours' }]);
     expect(sentTo(otto.client)).toHaveLength(0);
+  });
+
+  it('never sends twice when two batches race for a held notice', async () => {
+    await newProject();
+    const pia = await overdue('Pia Carrera');
+    await ScheduledNotice.create({
+      tenantId: org.tenantId, companyId: project._id, clientId: pia.client._id, contractId: pia.contract._id, quotaId: pia.quotas[0]._id,
+      notice: 'cuota_vencida', key: `cuota_vencida:${pia.quotas[0]._id}:8`, collection: true, status: 'held', scheduledAt: NOW,
+    });
+    const [a, b] = await Promise.all([
+      sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(pia) }, actor, NOW),
+      sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(pia) }, actor, NOW),
+    ]);
+    expect([a.rows[0].result, b.rows[0].result].sort()).toEqual(['sent', 'skipped']);
+    expect(sentTo(pia.client)).toHaveLength(1);
+    // The held notice went out; the manual key stays as the lock of the day, without counting as a contact
+    const held = await ScheduledNotice.findOne({ key: `cuota_vencida:${pia.quotas[0]._id}:8` }).lean();
+    expect(held).toMatchObject({ status: 'sent', manual: true });
+    const lock = await ScheduledNotice.findOne({ key: `cuota_vencida_manual:${pia.contract._id}:${TODAY}` }).lean();
+    expect(lock).toMatchObject({ status: 'skipped', skipReason: 'held_sent_instead', sentAt: null });
+  });
+
+  it('takes the manual key before touching a held notice', async () => {
+    await newProject();
+    const quique = await overdue('Quique Lock');
+    const held = await ScheduledNotice.create({
+      tenantId: org.tenantId, companyId: project._id, clientId: quique.client._id, contractId: quique.contract._id, quotaId: quique.quotas[0]._id,
+      notice: 'cuota_vencida', key: `cuota_vencida:${quique.quotas[0]._id}:8`, collection: true, status: 'held', scheduledAt: NOW,
+    });
+    // Another batch holds today's key and is about to send (no manualDay yet, as right after its insert)
+    await ScheduledNotice.create({
+      tenantId: org.tenantId, companyId: project._id, clientId: quique.client._id, contractId: quique.contract._id, quotaId: quique.quotas[0]._id,
+      notice: 'cuota_vencida', key: `cuota_vencida_manual:${quique.contract._id}:${TODAY}`, collection: true, status: 'skipped', scheduledAt: NOW,
+    });
+    const res = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(quique) }, actor, NOW);
+    expect(res.rows[0]).toMatchObject({ result: 'skipped', reason: 'already_sent_today' });
+    expect((await ScheduledNotice.findById(held._id).lean()).status).toBe('held');
+    expect(sentTo(quique.client)).toHaveLength(0);
+  });
+
+  it('skips a contract whose manual send is still queued from another day', async () => {
+    await newProject();
+    const rita = await overdue('Rita Viernes');
+    // Friday 20 Nov, 20:00: queued for Saturday 8:00
+    const friday = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(rita) }, actor, new Date('2026-11-21T01:00:00Z'));
+    expect(friday.rows[0].result).toBe('queued');
+    // Saturday 9:00, before the queue sent it
+    const saturday = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(rita) }, actor, new Date('2026-11-21T14:00:00Z'));
+    expect(saturday.rows[0]).toMatchObject({ result: 'skipped', reason: 'already_queued' });
+    expect(await ScheduledNotice.countDocuments({ contractId: rita.contract._id })).toBe(1);
+  });
+
+  it('skips a next-quota reminder the buyer already received or has queued for that quota', async () => {
+    await newProject();
+    const sara = await sale(await person('Sara Recibida'), [[4, '2026-11-19']]);
+    const tomas = await sale(await person('Tomas Cola'), [[4, '2026-11-19']]);
+    await ScheduledNotice.create({
+      tenantId: org.tenantId, companyId: project._id, clientId: sara.client._id, contractId: sara.contract._id, quotaId: sara.quotas[0]._id,
+      notice: 'cuota_por_vencer', key: `cuota_por_vencer:${sara.quotas[0]._id}:2026-11-19`, collection: true, status: 'sent', sentAt: new Date('2026-11-13T15:00:00Z'),
+    });
+    await ScheduledNotice.create({
+      tenantId: org.tenantId, companyId: project._id, clientId: tomas.client._id, contractId: tomas.contract._id, quotaId: tomas.quotas[0]._id,
+      notice: 'cuota_por_vencer', key: `cuota_por_vencer:${tomas.quotas[0]._id}:2026-11-19`, collection: true, status: 'queued', scheduledAt: WINDOW,
+    });
+    const res = await sendNoticeBatch(project, 'cuota_por_vencer', { contractIds: ids(sara, tomas) }, actor, NOW);
+    expect(res.rows).toEqual([
+      { contractId: String(sara.contract._id), result: 'skipped', reason: 'already_received' },
+      { contractId: String(tomas.contract._id), result: 'skipped', reason: 'already_queued' },
+    ]);
+    expect(sentTo(sara.client)).toHaveLength(0);
+    expect(sentTo(tomas.client)).toHaveLength(0);
+  });
+
+  it('lets a failed manual send be retried the same day, but not an interrupted one', async () => {
+    await newProject();
+    const ugo = await overdue('Ugo Falla');
+    failNext.add(String(ugo.client.phone).slice(-10));
+    const first = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(ugo) }, actor, NOW);
+    expect(first.rows[0].result).toBe('failed');
+    expect(sentTo(ugo.client)).toHaveLength(0);
+
+    const retry = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(ugo) }, actor, NOW);
+    expect(retry.rows[0].result).toBe('sent');
+    expect(sentTo(ugo.client)).toHaveLength(1);
+    const docs = await ScheduledNotice.find({ contractId: ugo.contract._id }).lean();
+    expect(docs).toHaveLength(1);
+    expect(docs[0]).toMatchObject({ status: 'sent', key: `cuota_vencida_manual:${ugo.contract._id}:${TODAY}` });
+
+    // A send cut in the middle may have arrived: it is not sent again
+    const vera = await overdue('Vera Cortada');
+    await ScheduledNotice.create({
+      tenantId: org.tenantId, companyId: project._id, clientId: vera.client._id, contractId: vera.contract._id, quotaId: vera.quotas[0]._id,
+      notice: 'cuota_vencida', key: `cuota_vencida_manual:${vera.contract._id}:${TODAY}`, collection: true, manual: true, manualDay: TODAY,
+      status: 'failed', error: INTERRUPTED_SEND_ERROR, scheduledAt: NOW,
+    });
+    const cut = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(vera) }, actor, NOW);
+    expect(cut.rows[0]).toMatchObject({ result: 'skipped', reason: 'already_sent_today' });
+    expect(sentTo(vera.client)).toHaveLength(0);
+  });
+
+  it('keeps the weekly limit for statements', async () => {
+    await newProject();
+    const wally = await sale(await person('Wally Semana'), [[1, '2026-12-20']]);
+    await ScheduledNotice.create({
+      tenantId: org.tenantId, companyId: project._id, clientId: wally.client._id, contractId: wally.contract._id, quotaId: wally.quotas[0]._id,
+      notice: 'cuota_vencida', key: `cuota_vencida:${wally.quotas[0]._id}:1`, collection: true, status: 'sent', sentAt: new Date(NOW.getTime() - 3600000),
+    });
+    const res = await sendNoticeBatch(project, 'estado_cuenta', { contractIds: ids(wally) }, actor, NOW);
+    expect(res.rows).toEqual([{ contractId: String(wally.contract._id), result: 'skipped', reason: 'weekly_limit' }]);
+    expect(sentTo(wally.client)).toHaveLength(0);
+    expect(await StatementDelivery.countDocuments({ contractId: wally.contract._id })).toBe(0);
+  });
+
+  it('leaves nothing stuck in the queue when there is no contact window ahead', async () => {
+    await newProject();
+    const xime = await overdue('Xime Sin Ventana');
+    const real = { ...contactWindow };
+    contactWindow.isWithin = () => false;
+    contactWindow.next = () => null;
+    try {
+      const res = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(xime) }, actor, OUTSIDE);
+      expect(res.rows).toEqual([{ contractId: String(xime.contract._id), result: 'skipped', reason: 'no_contact_window' }]);
+      expect(await ScheduledNotice.countDocuments({ contractId: xime.contract._id })).toBe(0);
+    } finally {
+      Object.assign(contactWindow, real);
+    }
   });
 
   it('only takes dated notices and up to 200 contracts', async () => {

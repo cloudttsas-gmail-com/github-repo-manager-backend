@@ -245,6 +245,9 @@ const approvedTemplates = (company) => {
   return roundTemplates.get(id);
 };
 
+/** Error of a send cut in the middle: Meta may have delivered it, so it is never sent again on its own. */
+export const INTERRUPTED_SEND_ERROR = 'El envío se interrumpió; puede que haya llegado';
+
 const finishAs = (notice, update) => ScheduledNotice.updateOne({ _id: notice._id }, update);
 const skip = (notice, skipReason) => finishAs(notice, { status: 'skipped', skipReason, sentAt: null });
 
@@ -350,7 +353,7 @@ export const processScheduledNotices = async (now = () => new Date(), { plan = f
     // A notice claimed by a round that died never knows whether Meta got it: say so instead of resending
     await ScheduledNotice.updateMany(
       { status: 'sending', updatedAt: { $lt: new Date(now().getTime() - STALE_MS) } },
-      { status: 'failed', error: 'El envío se interrumpió; puede que haya llegado' },
+      { status: 'failed', error: INTERRUPTED_SEND_ERROR },
     );
     if (plan || now().getTime() - lastPlanAt >= PLAN_INTERVAL_MS) {
       lastPlanAt = now().getTime();

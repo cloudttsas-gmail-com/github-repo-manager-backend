@@ -3,7 +3,8 @@ import AppError from '../utils/AppError.js';
 import { RECIPIENT_NOT_ALLOWED, isRecipientAllowed } from '../utils/recipientAllowlist.js';
 import { companyWhatsAppAccount } from './whatsappTemplates.service.js';
 import { isWithinContactHours, nextContactWindow, resolveContactPolicy } from './contactPolicy.service.js';
-import { deliver, kickNotices, resetRoundTemplates } from './automaticNotices.service.js';
+import { INTERRUPTED_SEND_ERROR, deliver, kickNotices, resetRoundTemplates } from './automaticNotices.service.js';
+import { buildAudience } from './campaignAudience.service.js';
 import { isNoticeEnabled, listNoticeSwitches } from './noticeSwitches.service.js';
 import { RECIPIENT_NOTICES, listNoticeRecipients } from './noticeRecipients.service.js';
 import { bogotaDay, loadStatement } from './statementSummary.service.js';
@@ -24,19 +25,47 @@ const OBJECT_ID = /^[a-f\d]{24}$/i;
 // The automatic reminder already went out (or is going out): «Saltárselo» leaves it as it is
 const AUTOMATIC_SKIPPABLE = ['queued', 'held'];
 
+/** The contact hours checks the batch uses (replaceable in tests, as whatsappService is). */
+export const contactWindow = { isWithin: isWithinContactHours, next: nextContactWindow };
+
 /** The key of the manual send: one per contract (overdue) or quota (next quota) and Bogotá day. */
 const manualKeyOf = (notice, row, day) => (notice === 'cuota_vencida'
   ? `cuota_vencida_manual:${row.contractId}:${day}`
   : `cuota_por_vencer_manual:${row.quota.id}:${day}`);
 
-/** Whether this contract (or quota) already had its manual send of the notice today. */
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// A failure whose message may have reached the buyer (cut in the middle): never retried
+const UNCERTAIN_FAILURE = new RegExp(`^${escapeRegex(INTERRUPTED_SEND_ERROR)}`);
+
+/** The manual documents of a notice for this row: by contract (overdue) or by quota (next quota). */
+const scopeOf = (notice, row) => (notice === 'cuota_vencida' ? { contractId: row.contractId } : { quotaId: row.quota.id });
+
+/**
+ * Whether this contract (or quota) already had its manual send of the notice today. A send that
+ * failed does not count (it can be retried), unless it was cut in the middle and may have arrived.
+ */
 const sentByHandToday = async (company, notice, row, day) => ScheduledNotice.exists({
   companyId: company._id,
   notice,
   manual: true,
   manualDay: day,
-  ...(notice === 'cuota_vencida' ? { contractId: row.contractId } : { quotaId: row.quota.id }),
+  ...scopeOf(notice, row),
+  $or: [{ status: { $ne: 'failed' } }, { error: UNCERTAIN_FAILURE }],
 });
+
+/**
+ * Why this reminder must not go out again, or null: a manual send of it still waiting in the queue
+ * (any day) or, for the next quota, the reminder of that quota already sent or waiting (automatic or manual).
+ */
+const alreadyHandled = async (company, notice, row) => {
+  const pending = ['queued', 'sending'];
+  if (await ScheduledNotice.exists({ companyId: company._id, notice, manual: true, ...scopeOf(notice, row), status: { $in: pending } })) return 'already_queued';
+  if (notice !== 'cuota_por_vencer') return null;
+  const other = await ScheduledNotice.findOne({ companyId: company._id, notice, quotaId: row.quota.id, status: { $in: ['sent', ...pending] } })
+    .select('status').sort({ status: -1 }).lean();
+  if (!other) return null;
+  return other.status === 'sent' ? 'already_received' : 'already_queued';
+};
 
 /**
  * Inside the contact hours: sends a claimed notice ('sending') through the queue's own deliver and
@@ -47,7 +76,8 @@ const sendNow = async (doc, company, policy, now) => {
     await deliver(doc, company, policy, now);
   } catch (error) {
     console.error(`[NOTICE_BATCH] ${doc.notice} failed:`, error.message);
-    await ScheduledNotice.updateOne({ _id: doc._id }, { status: 'failed', error: String(error.message).slice(0, 500), sentAt: null });
+    // It may have failed after Meta took it: marked as interrupted, so it is never sent again on its own
+    await ScheduledNotice.updateOne({ _id: doc._id }, { status: 'failed', error: `${INTERRUPTED_SEND_ERROR} (${error.message})`.slice(0, 500), sentAt: null });
   }
   const after = await ScheduledNotice.findById(doc._id).select('status skipReason error').lean();
   if (after?.status === 'sent') return { result: 'sent' };
@@ -88,45 +118,80 @@ const skipNextReminder = async (company, row, actor, now) => {
   }
 };
 
-/** One quota reminder (cuota_vencida or cuota_por_vencer) of the batch. Returns the row result. */
+/**
+ * One quota reminder (cuota_vencida or cuota_por_vencer) of the batch. Returns the row result.
+ * Today's manual key is taken first, as a lock: only the batch that inserts it (or takes back a failed
+ * one) goes on. Then a held notice of the same quota, if any, is the one that goes out, and the
+ * document of the key stays as the lock of the day ('held_sent_instead', not a contact).
+ */
 const sendReminder = async ({ company, notice, row, actor, now, policy, inside, next, day }) => {
+  const handled = await alreadyHandled(company, notice, row);
+  if (handled) return { result: 'skipped', reason: handled };
   if (await sentByHandToday(company, notice, row, day)) return { result: 'skipped', reason: 'already_sent_today' };
+  // Nothing would ever send it: no document is left waiting
+  if (!inside && !next) return { result: 'skipped', reason: 'no_contact_window' };
+
   const manual = { manual: true, manualDay: day, sentBy: actor };
-  const timing = inside ? { status: 'sending', sentAt: now } : { status: 'queued', scheduledAt: next };
+  const timing = inside ? { status: 'sending', sentAt: now, scheduledAt: now } : { status: 'queued', scheduledAt: next };
+  const key = manualKeyOf(notice, row, day);
+  let lock;
+  try {
+    lock = (await ScheduledNotice.create({
+      tenantId: company.tenantId,
+      companyId: company._id,
+      clientId: row.clientId,
+      contractId: row.contractId,
+      quotaId: row.quota.id,
+      notice,
+      key,
+      collection: true,
+      ...manual,
+      ...timing,
+    })).toObject();
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+    // Today's key exists: only a send that failed for sure is taken back for a retry
+    lock = await ScheduledNotice.findOneAndUpdate(
+      { key, status: 'failed', error: { $not: UNCERTAIN_FAILURE } },
+      { $set: { ...manual, ...timing }, $unset: { error: 1, skipReason: 1 } },
+      { new: true },
+    ).lean();
+    if (!lock) return { result: 'skipped', reason: 'already_sent_today' };
+  }
 
   // A notice of the same quota held while the notice was off is the one that goes out
-  let doc = await ScheduledNotice.findOneAndUpdate(
+  const held = await ScheduledNotice.findOneAndUpdate(
     { companyId: company._id, notice, quotaId: row.quota.id, status: 'held' },
     { ...manual, ...timing },
     { new: true, sort: { createdAt: 1 } },
   ).lean();
-  if (!doc) {
-    try {
-      doc = (await ScheduledNotice.create({
-        tenantId: company.tenantId,
-        companyId: company._id,
-        clientId: row.clientId,
-        contractId: row.contractId,
-        quotaId: row.quota.id,
-        notice,
-        key: manualKeyOf(notice, row, day),
-        collection: true,
-        scheduledAt: now,
-        ...manual,
-        ...timing,
-      })).toObject();
-    } catch (error) {
-      // Someone else sent it by hand at the same time
-      if (error?.code === 11000) return { result: 'skipped', reason: 'already_sent_today' };
-      throw error;
-    }
+  let doc = lock;
+  if (held) {
+    await ScheduledNotice.updateOne({ _id: lock._id }, { status: 'skipped', skipReason: 'held_sent_instead', sentAt: null });
+    doc = held;
   }
   if (!inside) return { result: 'queued' };
   return sendNow(doc, company, policy, now);
 };
 
+/** Whether the buyer already got this week's collection contact, counted as the queue counts it. */
+const weeklyLimitReached = async (company, row, policy, now) => {
+  const scope = { tenantId: company.tenantId, companyId: company._id };
+  const audience = await buildAudience({
+    ...scope,
+    filters: { mora: 'all', clientIds: [row.clientId] },
+    // Only the weekly limit here: a statement still goes to a buyer with a payment in review or a promise
+    exclusions: { pendingPayment: false, openPromise: false },
+    category: 'UTILITY',
+    policy,
+    clientExclusions: false,
+  }, now);
+  return audience.reasons.get(row.clientId) === 'weekly_limit';
+};
+
 /** The statement of one contract, sent by WhatsApp as the panel does. Returns the row result. */
-const sendStatement = async ({ company, row, actor, now, apiUrl }) => {
+const sendStatement = async ({ company, row, actor, now, apiUrl, policy }) => {
+  if (await weeklyLimitReached(company, row, policy, now)) return { result: 'skipped', reason: 'weekly_limit' };
   const loaded = await loadStatement({ _id: row.contractId, tenantId: company.tenantId, companyId: company._id }, { apiUrl, now });
   if (!loaded) return { result: 'skipped', reason: 'not_listed' };
   try {
@@ -182,8 +247,8 @@ export const sendNoticeBatch = async (company, notice, {
   }, now);
   const rowOf = new Map(listed.map((row) => [row.contractId, row]));
   const policy = resolveContactPolicy(company.contactPolicy);
-  const inside = isWithinContactHours(now, policy);
-  const next = inside ? null : nextContactWindow(now, policy);
+  const inside = contactWindow.isWithin(now, policy);
+  const next = inside ? null : contactWindow.next(now, policy);
   const day = bogotaDay(now);
   const skipNext = notice === 'cuota_por_vencer' && nextReminder === 'skip';
   resetRoundTemplates();
@@ -200,7 +265,7 @@ export const sendNoticeBatch = async (company, notice, {
     else {
       try {
         outcome = notice === 'estado_cuenta'
-          ? await sendStatement({ company, row, actor, now, apiUrl: apiUrl || process.env.API_URL })
+          ? await sendStatement({ company, row, actor, now, policy, apiUrl: apiUrl || process.env.API_URL })
           : await sendReminder({ company, notice, row, actor, now, policy, inside, next, day });
       } catch (error) {
         console.error(`[NOTICE_BATCH] ${notice} could not be sent:`, error.message);
