@@ -13,6 +13,7 @@ import {
   deleteTemplate,
   sendMessage,
   connect,
+  connectManual,
   disconnect,
   getConfig,
   getNoticeSwitches,
@@ -57,6 +58,7 @@ const canFollowUp = checkPermission(PERMISSIONS.CARTERA_FOLLOWUP);
 // Everything but the public signup values acts on the active project (`?companyId=`)
 router.get('/config', canConfigure, getConfig);
 router.post('/connect', canConfigure, companyMiddleware, connect);
+router.post('/connect/manual', canConfigure, companyMiddleware, connectManual);
 router.post('/templates/defaults', canConfigure, companyMiddleware, createDefaultTemplates);
 // Which notices the project sends on its own: anyone who follows up sees them, configuration changes them
 router.get('/notices', canFollowUp, companyMiddleware, getNoticeSwitches);

@@ -361,4 +361,90 @@ describe('WhatsApp uses the active project, never another one or another tenant'
     expect(res.statusCode).toBe(502);
     expect((await Company.findById(second._id)).integrations.whatsappPhoneId).toBeFalsy();
   });
+
+  // Connecting by hand: Meta is mocked; debug_token, the WABA's numbers and the subscription answer per test
+  const manualWith = async (body, { tokenInfo = { is_valid: true, expires_at: 0, scopes: ['whatsapp_business_management', 'whatsapp_business_messaging'] }, numbers } = {}) => {
+    const saved = { id: process.env.META_APP_ID, secret: process.env.META_APP_SECRET };
+    process.env.META_APP_ID = 'app-test';
+    process.env.META_APP_SECRET = 'secret-test';
+    const calls = [];
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (url, opts = {}) => {
+      const u = String(url);
+      calls.push({ url: u, method: opts.method || 'GET', body: opts.body });
+      if (u.includes('/debug_token')) return { ok: true, json: async () => ({ data: tokenInfo }) };
+      if (u.includes('/phone_numbers')) {
+        return { ok: true, json: async () => ({ data: numbers || [{ id: body.phoneNumberId, display_phone_number: '+57 322 000 0000', verified_name: 'Proyecto a mano' }] }) };
+      }
+      return { ok: true, json: async () => ({ success: true }) };
+    });
+    try {
+      const res = await as(request(app).post(`/api/whatsapp/connect/manual?companyId=${second._id}`)).send(body);
+      return { res, calls };
+    } finally {
+      fetchSpy.mockRestore();
+      process.env.META_APP_ID = saved.id;
+      process.env.META_APP_SECRET = saved.secret;
+    }
+  };
+  const manualIds = { phoneNumberId: `9${stamp}`, wabaId: `8${stamp}` };
+
+  it('connecting by hand checks the token and the number with Meta, subscribes the app and saves coexistence by default', async () => {
+    await as(request(app).post(`/api/whatsapp/disconnect?companyId=${second._id}`)).send({});
+    const listSpy = jest.spyOn(whatsappService, 'getTemplates').mockResolvedValue([]);
+    const createSpy = jest.spyOn(whatsappService, 'createTemplate').mockResolvedValue({ id: 'tpl-test', status: 'PENDING' });
+    try {
+      const { res, calls } = await manualWith({ ...manualIds, accessToken: ' EAAmanual ' });
+      expect(res.statusCode).toBe(200);
+      expect(res.body.data).toMatchObject({ ...manualIds, displayPhoneNumber: '+57 322 000 0000', mode: 'coexistence', templates: 'creating' });
+      expect(JSON.stringify(res.body)).not.toContain('EAAmanual');
+      expect(calls.some((c) => c.url.endsWith(`/${manualIds.wabaId}/subscribed_apps`) && c.method === 'POST')).toBe(true);
+      expect(calls.some((c) => c.url.endsWith('/register'))).toBe(false);
+      const company = await Company.findById(second._id);
+      expect(company.integrations).toMatchObject({
+        whatsappPhoneId: manualIds.phoneNumberId, whatsappWabaId: manualIds.wabaId, whatsappAccessToken: 'EAAmanual', whatsappConnectionMode: 'coexistence',
+      });
+      expect((await Company.findById(first._id)).integrations.whatsappPhoneId).toBe(`phone-one-${stamp}`);
+      const savedAppId = process.env.META_APP_ID;
+      process.env.META_APP_ID = 'app-test';
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ id: 'upload-session', h: 'sample-handle' }) });
+      try { await settleTemplateJobs(); } finally { fetchSpy.mockRestore(); process.env.META_APP_ID = savedAppId; }
+    } finally {
+      listSpy.mockRestore();
+      createSpy.mockRestore();
+    }
+  });
+
+  it('connecting by hand saves nothing when the token expires, lacks a permission or the number is not in the WABA', async () => {
+    await as(request(app).post(`/api/whatsapp/disconnect?companyId=${second._id}`)).send({});
+    const expiring = await manualWith({ ...manualIds, accessToken: 'EAAx' }, { tokenInfo: { is_valid: true, expires_at: 1999999999, scopes: ['whatsapp_business_management', 'whatsapp_business_messaging'] } });
+    expect(expiring.res.statusCode).toBe(400);
+    const missing = await manualWith({ ...manualIds, accessToken: 'EAAx' }, { tokenInfo: { is_valid: true, expires_at: 0, scopes: ['whatsapp_business_management'] } });
+    expect(missing.res.statusCode).toBe(400);
+    expect(missing.res.body.message).toContain('whatsapp_business_messaging');
+    const elsewhere = await manualWith({ ...manualIds, accessToken: 'EAAx' }, { numbers: [{ id: '111' }] });
+    expect(elsewhere.res.statusCode).toBe(400);
+    expect(elsewhere.calls.some((c) => c.url.includes('/subscribed_apps'))).toBe(false);
+    expect((await Company.findById(second._id)).integrations.whatsappPhoneId).toBeFalsy();
+  });
+
+  it('connecting by hand rejects missing data, a PIN outside cloud mode and a number another project uses', async () => {
+    expect((await manualWith({ wabaId: manualIds.wabaId, accessToken: 'EAAx' })).res.statusCode).toBe(400);
+    expect((await manualWith({ ...manualIds, accessToken: 'EAAx', pin: '123456' })).res.statusCode).toBe(400);
+    const first1 = await Company.findById(first._id);
+    first1.integrations = { ...first1.integrations.toObject(), whatsappPhoneId: `7${stamp}` };
+    await first1.save();
+    try {
+      const { res, calls } = await manualWith({ phoneNumberId: `7${stamp}`, wabaId: manualIds.wabaId, accessToken: 'EAAx' });
+      expect(res.statusCode).toBe(409);
+      expect(calls).toHaveLength(0);
+    } finally {
+      first1.integrations = { ...first1.integrations.toObject(), whatsappPhoneId: `phone-one-${stamp}` };
+      await first1.save();
+    }
+  });
+
+  it('only configuration roles connect by hand', async () => {
+    const res = await request(app).post(`/api/whatsapp/connect/manual?companyId=${second._id}`).send({ ...manualIds, accessToken: 'EAAx' });
+    expect(res.statusCode).toBe(401);
+  });
 });
