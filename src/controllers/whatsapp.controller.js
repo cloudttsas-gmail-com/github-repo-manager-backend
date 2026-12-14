@@ -29,6 +29,7 @@ import { listNoticeSwitches, setNoticeEnabled } from '../services/noticeSwitches
 import { heldCounts, listHeldNotices, sendHeldNotices } from '../services/noticeManual.service.js';
 import { CLIENT_NOTICES, exclusionOptions, setClientExclusion } from '../services/clientNoticeExclusions.service.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { actorOf as fullActorOf } from '../utils/actor.js';
 
 /**
  * The active project (`?companyId=`, checked by companyMiddleware) owns the WhatsApp number:
@@ -911,7 +912,7 @@ export const updateClientExclusion = async (req, res, next) => {
     const company = await activeCompany(req);
     const { clientIds, notice, reason } = req.body || {};
     const mode = req.body?.mode ?? null;
-    const actor = { accountId: req.user.accountId, name: req.user.fullName || req.user.name || req.user.email };
+    const actor = fullActorOf(req);
     const result = await setClientExclusion({ tenantId: company.tenantId, companyId: company._id, clientIds, notice, mode, reason, actor });
     await logAudit(req, {
       action: mode ? 'WHATSAPP_CLIENT_EXCLUDED' : 'WHATSAPP_CLIENT_INCLUDED',

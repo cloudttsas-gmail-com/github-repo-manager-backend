@@ -210,6 +210,11 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
       expect(await AuditLog.findOne({ action: 'WHATSAPP_CLIENT_EXCLUDED', tenantId: org.tenantId }).lean()).toBeTruthy();
       const saved = await Client.findById(auto.client._id).lean();
       expect(saved.noticeExclusions).toMatchObject([{ notice: 'cuota_vencida', mode: 'auto', reason: 'Acuerdo de pago en curso' }]);
+      const tokenRole = JSON.parse(Buffer.from(org.token.split('.')[1], 'base64url').toString()).role;
+      expect(saved.noticeExclusions[0].by).toMatchObject({ role: tokenRole });
+      expect(saved.noticeExclusions[0].by.email).toBeTruthy();
+      expect(typeof saved.noticeExclusions[0].by.ip).toBe('string');
+      expect(saved.noticeExclusions[0].by.ip.length).toBeGreaterThan(0);
       expect(saved.contactConsent?.status || 'sin_registro').toBe('sin_registro');
 
       const options = await auth(request(app).get('/api/whatsapp/client-exclusions/options'));
