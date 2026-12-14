@@ -55,16 +55,17 @@ const sentByHandToday = async (company, notice, row, day) => ScheduledNotice.exi
 
 /**
  * Why this reminder must not go out again, or null: a manual send of it still waiting in the queue
- * (any day) or, for the next quota, the reminder of that quota already sent or waiting (automatic or manual).
+ * (any day) or, for the next quota, the reminder of that quota already sent or going out. An automatic
+ * reminder still queued is not a reason: the manual send takes it over (see sendReminder).
  */
 const alreadyHandled = async (company, notice, row) => {
   const pending = ['queued', 'sending'];
   if (await ScheduledNotice.exists({ companyId: company._id, notice, manual: true, ...scopeOf(notice, row), status: { $in: pending } })) return 'already_queued';
   if (notice !== 'cuota_por_vencer') return null;
-  const other = await ScheduledNotice.findOne({ companyId: company._id, notice, quotaId: row.quota.id, status: { $in: ['sent', ...pending] } })
-    .select('status').sort({ status: -1 }).lean();
-  if (!other) return null;
-  return other.status === 'sent' ? 'already_received' : 'already_queued';
+  const quota = { companyId: company._id, notice, quotaId: row.quota.id };
+  if (await ScheduledNotice.exists({ ...quota, status: 'sent' })) return 'already_received';
+  if (await ScheduledNotice.exists({ ...quota, status: 'sending' })) return 'already_queued';
+  return null;
 };
 
 /**
@@ -159,9 +160,10 @@ const sendReminder = async ({ company, notice, row, actor, now, policy, inside, 
     if (!lock) return { result: 'skipped', reason: 'already_sent_today' };
   }
 
-  // A notice of the same quota held while the notice was off is the one that goes out
+  // An automatic notice of the same quota, held while the notice was off or still queued, is the one
+  // that goes out: the buyer gets it once, by hand (a queued one would be held if the notice is off)
   const held = await ScheduledNotice.findOneAndUpdate(
-    { companyId: company._id, notice, quotaId: row.quota.id, status: 'held' },
+    { companyId: company._id, notice, quotaId: row.quota.id, manual: { $ne: true }, status: { $in: AUTOMATIC_SKIPPABLE } },
     { ...manual, ...timing },
     { new: true, sort: { createdAt: 1 } },
   ).lean();
