@@ -307,7 +307,7 @@ describe('Notice recipients', () => {
       const byName = Object.fromEntries(res.rows.map((r) => [r.name, r]));
       expect(byName['A Baja']).toMatchObject({ auto: 'opted_out', manual: { eligible: false, reason: 'opted_out' } });
       expect(byName['B Todo']).toMatchObject({ auto: 'locked_all', manual: { eligible: false, reason: 'manual_excluded' } });
-      expect(byName['B Todo'].lastChange).toMatchObject({ mode: 'manual', reason: 'Fuera de todo', by: { name: 'Otro', role: 'admin' } });
+      expect(byName['B Todo'].lastChange).toMatchObject({ mode: 'all', reason: 'Fuera de todo', by: { name: 'Otro', role: 'admin' } });
       expect(byName['C Manual']).toMatchObject({ auto: 'on', manual: { eligible: false, reason: 'manual_excluded' } });
       expect(byName['D Auto']).toMatchObject({ auto: 'off', manual: { eligible: true, reason: null } });
       expect(byName['D Auto'].lastChange).toEqual({ mode: 'auto', reason: 'Acuerdo de pago', by: { name: 'Otro', role: 'admin', email: undefined }, at: new Date('2026-01-01') });
@@ -366,6 +366,16 @@ describe('Notice recipients', () => {
       expect(byName['Pia Apagado'].manual).toEqual({ eligible: true, reason: null });
       expect(byName['Hugo Mora']).toMatchObject({ daysOverdue: 14, quota: { number: 1 } });
       expect(byName['Juan Pagado'].quota).toBeNull();
+    });
+
+    it('shows an exclusion from all notices as mode all', async () => {
+      await newProject();
+      const all = await person('Sara Todo', { noticeExclusions: [entry('all', 'both', 'No contactar'), entry(NOTICE, 'auto')] });
+      await sale(all, '1', [[1, '2026-11-03']]);
+      for (const notice of [NOTICE, 'estado_cuenta']) {
+        const [row] = (await list(notice)).rows;
+        expect(row.lastChange).toMatchObject({ mode: 'all', reason: 'No contactar' });
+      }
     });
 
     it('refuses an unknown notice', async () => {

@@ -78,13 +78,13 @@ const quotaOf = (quota) => (quota ? {
   id: String(quota._id), number: quota.number, dueDate: quota.dueDate, amount: quotaPendingAmount(quota),
 } : null);
 
-/** The exclusion behind a row's state ('all' wins), as the table shows it, or null. */
+/** The exclusion behind a row's state ('all' wins, shown as mode 'all'), as the table shows it, or null. */
 const lastChangeOf = (client, notice) => {
   const list = client.noticeExclusions || [];
   const entry = list.find((e) => e.notice === 'all') || list.find((e) => e.notice === notice);
   if (!entry) return null;
   return {
-    mode: entry.mode,
+    mode: entry.notice === 'all' ? 'all' : entry.mode,
     reason: entry.reason ?? null,
     by: { name: entry.by?.name, role: entry.by?.role, email: entry.by?.email },
     at: entry.at,
