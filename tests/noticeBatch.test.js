@@ -363,7 +363,7 @@ describe('Manual batch send of a notice', () => {
     expect(await ScheduledNotice.countDocuments({ contractId: rita.contract._id })).toBe(1);
   });
 
-  it('skips a next-quota reminder the buyer already received or has queued for that quota', async () => {
+  it('skips a next-quota reminder the buyer already received, and takes over the queued automatic one', async () => {
     await newProject();
     const sara = await sale(await person('Sara Recibida'), [[4, '2026-11-19']]);
     const tomas = await sale(await person('Tomas Cola'), [[4, '2026-11-19']]);
@@ -375,13 +375,34 @@ describe('Manual batch send of a notice', () => {
       tenantId: org.tenantId, companyId: project._id, clientId: tomas.client._id, contractId: tomas.contract._id, quotaId: tomas.quotas[0]._id,
       notice: 'cuota_por_vencer', key: `cuota_por_vencer:${tomas.quotas[0]._id}:2026-11-19`, collection: true, status: 'queued', scheduledAt: WINDOW,
     });
-    const res = await sendNoticeBatch(project, 'cuota_por_vencer', { contractIds: ids(sara, tomas) }, actor, NOW);
+    const res = await sendNoticeBatch(project, 'cuota_por_vencer', { contractIds: ids(sara, tomas), nextReminder: 'skip' }, actor, NOW);
     expect(res.rows).toEqual([
       { contractId: String(sara.contract._id), result: 'skipped', reason: 'already_received' },
-      { contractId: String(tomas.contract._id), result: 'skipped', reason: 'already_queued' },
+      { contractId: String(tomas.contract._id), result: 'sent' },
     ]);
     expect(sentTo(sara.client)).toHaveLength(0);
-    expect(sentTo(tomas.client)).toHaveLength(0);
+    expect(sentTo(tomas.client)).toHaveLength(1);
+    // The queued automatic reminder is the one that went out, by hand: nothing is left to go again
+    const automatic = await ScheduledNotice.findOne({ key: `cuota_por_vencer:${tomas.quotas[0]._id}:2026-11-19` }).lean();
+    expect(automatic).toMatchObject({ status: 'sent', manual: true });
+    expect(await ScheduledNotice.countDocuments({ quotaId: tomas.quotas[0]._id, status: { $in: ['queued', 'held', 'sending'] } })).toBe(0);
+    const again = await sendNoticeBatch(project, 'cuota_por_vencer', { contractIds: ids(tomas) }, actor, NOW);
+    expect(again.rows[0]).toMatchObject({ result: 'skipped' });
+    expect(sentTo(tomas.client)).toHaveLength(1);
+  });
+
+  it('sends a forced reminder whose automatic one is queued while the notice is off', async () => {
+    await newProject();
+    await turnOff('cuota_por_vencer');
+    const uri = await sale(await person('Uriel Apagado'), [[4, '2026-11-19']]);
+    await ScheduledNotice.create({
+      tenantId: org.tenantId, companyId: project._id, clientId: uri.client._id, contractId: uri.contract._id, quotaId: uri.quotas[0]._id,
+      notice: 'cuota_por_vencer', key: `cuota_por_vencer:${uri.quotas[0]._id}:2026-11-19`, collection: true, status: 'queued', scheduledAt: WINDOW,
+    });
+    const fresh = await Company.findById(project._id);
+    const res = await sendNoticeBatch(fresh, 'cuota_por_vencer', { contractIds: ids(uri), force: true }, actor, NOW);
+    expect(res.rows).toEqual([{ contractId: String(uri.contract._id), result: 'sent' }]);
+    expect(sentTo(uri.client)).toHaveLength(1);
   });
 
   it('lets a failed manual send be retried the same day, but not an interrupted one', async () => {
