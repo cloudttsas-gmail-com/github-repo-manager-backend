@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { RECIPIENT_NOT_ALLOWED } from '../utils/recipientAllowlist.js';
 import { GRAPH_API_URL } from '../config/meta.js';
 import { whatsappService } from './whatsapp.service.js';
 import AppError from '../utils/AppError.js';
@@ -574,13 +575,20 @@ export const sendCompanyNotice = async ({ company, to, notice, values, force = f
   if (!account) {
     return { success: false, provider: 'none', error: 'El proyecto no tiene un número de WhatsApp conectado' };
   }
+  let requested = false;
   try {
     const { templateName, components } = await noticeMessage(company, notice, values);
+    requested = true;
     const data = await whatsappService.sendTemplateMessage(account, to, templateName, LANGUAGE, components);
     return { success: true, provider: 'meta', data };
   } catch (error) {
     console.error(`[WHATSAPP NOTICE] ${notice} was not sent:`, error.message);
-    return { success: false, provider: 'meta', error: error.message, ...(error.code ? { code: error.code } : {}) };
+    // Only an answer of Meta (error.status) or a number refused before calling it says for sure that
+    // nothing went out; a timeout or a dropped connection may come after Meta took the message
+    const uncertain = requested && !error.status && error.code !== RECIPIENT_NOT_ALLOWED;
+    return {
+      success: false, provider: 'meta', error: error.message, ...(error.code ? { code: error.code } : {}), ...(uncertain ? { uncertain: true } : {}),
+    };
   }
 };
 

@@ -329,7 +329,11 @@ export const deliver = async (notice, company, policy, now) => {
   const result = await sendCompanyNotice({ company, to: phone, notice: send, values, force: true });
   // Outside production only some numbers may get messages (WHATSAPP_ALLOWED_RECIPIENTS)
   if (notice.manual && result.code === RECIPIENT_NOT_ALLOWED) return finishAs(notice, { status: 'skipped', skipReason: RECIPIENT_NOT_ALLOWED, sentAt: null, phone, template });
-  if (!result.success) return finishAs(notice, { status: 'failed', error: String(result.error || 'Meta no aceptó el mensaje').slice(0, 500), sentAt: null, phone, template });
+  if (!result.success) {
+    // A send that may have arrived (timeout, dropped connection) is marked so it is never sent again
+    const error = String(result.error || 'Meta no aceptó el mensaje');
+    return finishAs(notice, { status: 'failed', error: (result.uncertain ? `${INTERRUPTED_SEND_ERROR} (${error})` : error).slice(0, 500), sentAt: null, phone, template });
+  }
   return finishAs(notice, { status: 'sent', sentAt: now, phone, template, waMessageId: result.data?.messages?.[0]?.id });
 };
 

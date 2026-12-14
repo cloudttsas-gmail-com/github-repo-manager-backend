@@ -171,7 +171,12 @@ const sendReminder = async ({ company, notice, row, actor, now, policy, inside, 
     doc = held;
   }
   if (!inside) return { result: 'queued' };
-  return sendNow(doc, company, policy, now);
+  const outcome = await sendNow(doc, company, policy, now);
+  // The held notice failed for sure: the lock fails with it, so a retry can take the key back
+  if (held && outcome.result === 'failed' && !UNCERTAIN_FAILURE.test(outcome.error || '')) {
+    await ScheduledNotice.updateOne({ _id: lock._id }, { status: 'failed', error: String(outcome.error).slice(0, 500), sentAt: null });
+  }
+  return outcome;
 };
 
 /** Whether the buyer already got this week's collection contact, counted as the queue counts it. */

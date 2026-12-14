@@ -37,8 +37,9 @@ describe('Manual batch send of a notice', () => {
   let seq = 0;
   const sent = [];
   const original = {};
-  // Numbers (last 10 digits) whose next message Meta refuses
-  const failNext = new Set();
+  // Numbers (last 10 digits) whose next message fails: 'meta' (Meta answered with an error) or
+  // 'timeout' (no answer: it may have arrived)
+  const failNext = new Map();
 
   const newProject = async (extra = {}) => {
     seq += 1;
@@ -86,8 +87,10 @@ describe('Manual batch send of a notice', () => {
     whatsappService.sendTemplateMessage = async (account, to, name, language, components) => {
       const last10 = String(to).slice(-10);
       if (failNext.has(last10)) {
+        const kind = failNext.get(last10);
         failNext.delete(last10);
-        throw new Error('Meta rejected the message');
+        if (kind === 'timeout') throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+        throw Object.assign(new Error('Meta rejected the message'), { status: 400, metaCode: 131008 });
       }
       sent.push({ to, name, components });
       return { messages: [{ id: `wamid.b${sent.length}.${stamp}` }] };
@@ -379,7 +382,7 @@ describe('Manual batch send of a notice', () => {
   it('lets a failed manual send be retried the same day, but not an interrupted one', async () => {
     await newProject();
     const ugo = await overdue('Ugo Falla');
-    failNext.add(String(ugo.client.phone).slice(-10));
+    failNext.set(String(ugo.client.phone).slice(-10), 'meta');
     const first = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(ugo) }, actor, NOW);
     expect(first.rows[0].result).toBe('failed');
     expect(sentTo(ugo.client)).toHaveLength(0);
@@ -401,6 +404,55 @@ describe('Manual batch send of a notice', () => {
     const cut = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(vera) }, actor, NOW);
     expect(cut.rows[0]).toMatchObject({ result: 'skipped', reason: 'already_sent_today' });
     expect(sentTo(vera.client)).toHaveLength(0);
+  });
+
+  it('never retries a send that timed out, since it may have arrived', async () => {
+    await newProject();
+    const yago = await overdue('Yago Timeout');
+    failNext.set(String(yago.client.phone).slice(-10), 'timeout');
+    const first = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(yago) }, actor, NOW);
+    expect(first.rows[0].result).toBe('failed');
+    const doc = await ScheduledNotice.findOne({ key: `cuota_vencida_manual:${yago.contract._id}:${TODAY}` }).lean();
+    expect(doc.status).toBe('failed');
+    expect(doc.error.startsWith(INTERRUPTED_SEND_ERROR)).toBe(true);
+
+    const retry = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(yago) }, actor, NOW);
+    expect(retry.rows[0]).toMatchObject({ result: 'skipped', reason: 'already_sent_today' });
+    expect(sentTo(yago.client)).toHaveLength(0);
+  });
+
+  it('lets a held notice that Meta refused be retried through the lock', async () => {
+    await newProject();
+    const zoe = await overdue('Zoe Retenida');
+    const held = await ScheduledNotice.create({
+      tenantId: org.tenantId, companyId: project._id, clientId: zoe.client._id, contractId: zoe.contract._id, quotaId: zoe.quotas[0]._id,
+      notice: 'cuota_vencida', key: `cuota_vencida:${zoe.quotas[0]._id}:8`, collection: true, status: 'held', scheduledAt: NOW,
+    });
+    failNext.set(String(zoe.client.phone).slice(-10), 'meta');
+    const first = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(zoe) }, actor, NOW);
+    expect(first.rows[0].result).toBe('failed');
+    const lockKey = `cuota_vencida_manual:${zoe.contract._id}:${TODAY}`;
+    expect(await ScheduledNotice.findOne({ key: lockKey }).lean()).toMatchObject({ status: 'failed', error: 'Meta rejected the message' });
+    expect((await ScheduledNotice.findById(held._id).lean()).status).toBe('failed');
+
+    const retry = await sendNoticeBatch(project, 'cuota_vencida', { contractIds: ids(zoe) }, actor, NOW);
+    expect(retry.rows[0].result).toBe('sent');
+    expect(sentTo(zoe.client)).toHaveLength(1);
+    expect((await ScheduledNotice.findOne({ key: lockKey }).lean()).status).toBe('sent');
+  });
+
+  it('marks as uncertain the automatic notices whose send timed out', async () => {
+    await newProject();
+    const abel = await overdue('Abel Cola');
+    const queued = await ScheduledNotice.create({
+      tenantId: org.tenantId, companyId: project._id, clientId: abel.client._id, contractId: abel.contract._id, quotaId: abel.quotas[0]._id,
+      notice: 'cuota_vencida', key: `cuota_vencida:${abel.quotas[0]._id}:8`, collection: true, status: 'queued', scheduledAt: NOW,
+    });
+    failNext.set(String(abel.client.phone).slice(-10), 'timeout');
+    await processScheduledNotices(() => NOW);
+    const after = await ScheduledNotice.findById(queued._id).lean();
+    expect(after.status).toBe('failed');
+    expect(after.error.startsWith(INTERRUPTED_SEND_ERROR)).toBe(true);
   });
 
   it('keeps the weekly limit for statements', async () => {
