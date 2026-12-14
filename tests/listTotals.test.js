@@ -10,6 +10,7 @@ import Client from '../src/models/Client.js';
 import Contract from '../src/models/Contract.js';
 import Quota from '../src/models/Quota.js';
 import PaymentAttempt from '../src/models/PaymentAttempt.js';
+import { daysLate } from '../src/utils/businessDays.js';
 
 const stamp = Date.now();
 const password = 'Password123!';
@@ -78,16 +79,17 @@ describe('Clientes, Cartera and Pagos counters cover the whole project', () => {
     });
   });
 
+  // Days in arrears count from the business day the quota could still be paid (as the statement)
   it('the list brings the days in arrears of each client', async () => {
     const res = await auth(request(app).get(`/api/clients?companyId=${owner.companyId}&limit=2&sortBy=diasMora&order=desc`));
     expect(res.body.data.pagination.total).toBe(5);
-    expect(res.body.data.clients.map((c) => c.diasMora)).toEqual([120, 45]);
+    expect(res.body.data.clients.map((c) => c.diasMora)).toEqual([daysLate(daysAgo(120)), daysLate(daysAgo(45))]);
   });
 
   it('the arrears range is filtered on the server, so the total and pages follow it', async () => {
     const res = await auth(request(app).get(`/api/clients?companyId=${owner.companyId}&limit=1&moraRange=MORA_31_60`));
     expect(res.body.data.pagination.total).toBe(1);
-    expect(res.body.data.clients[0].diasMora).toBe(45);
+    expect(res.body.data.clients[0].diasMora).toBe(daysLate(daysAgo(45)));
   });
 
   it('payment counters count all payments, whatever page or status is shown', async () => {
