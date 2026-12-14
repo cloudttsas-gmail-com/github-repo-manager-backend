@@ -17,7 +17,7 @@ import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
 import AppError from '../utils/AppError.js';
 import { GRAPH_API_VERSION } from '../config/meta.js';
-import { connectMetaNumber } from '../services/metaNumbers.service.js';
+import { connectMetaNumber, verifyManualNumber } from '../services/metaNumbers.service.js';
 import { accountForPlatformPhone, isPlatformPhoneNumberId } from '../services/platformWhatsapp.service.js';
 import { recordPlatformEcho, recordPlatformInbound, recordPlatformReaction, recordPlatformStatus, renamePlatformUserId, setPlatformMedia } from '../services/platformInbox.service.js';
 import { messageLabel, parseWhatsappMessage, renderTemplateMessage, templateSendParts, withQuotedReplies } from '../utils/whatsappMessage.js';
@@ -1087,6 +1087,28 @@ const startDefaultTemplates = (company) => {
 
 export const settleTemplateJobs = () => Promise.allSettled([...templateJobs]);
 
+// Keeps a number checked by Meta in the active project and starts its default templates
+const saveProjectNumber = async (company, { accessToken, wabaId, phoneNumberId, displayPhoneNumber, verifiedName, pin }, mode) => {
+  company.integrations = {
+    ...(company.integrations || {}),
+    whatsappEnabled: true,
+    whatsappWabaId: wabaId,
+    whatsappPhoneId: phoneNumberId,
+    whatsappAccessToken: accessToken,
+    whatsappDisplayPhone: displayPhoneNumber,
+    whatsappVerifiedName: verifiedName,
+    whatsappConnectionMode: mode,
+    whatsappPin: pin,
+    whatsappConnectedAt: new Date(),
+  };
+  await company.save();
+
+  // The number is saved: answer now. The default templates take one Meta call each (more than the
+  // app's 30-second wait), so they are created in the background; Meta reviews them (up to 24 hours)
+  startDefaultTemplates(company);
+  return { wabaId, phoneNumberId, displayPhoneNumber, verifiedName, mode, templates: 'creating' };
+};
+
 export const connect = async (req, res, next) => {
   try {
     const { code, wabaId: passedWabaId, phoneNumberId: passedPhoneNumberId } = req.body;
@@ -1098,29 +1120,52 @@ export const connect = async (req, res, next) => {
     if (!company) return next(new AppError('Empresa no encontrada', 404));
 
     // Code exchange, subscription and (cloud) registration with a random PIN; nothing is saved if Meta fails
-    const { accessToken, wabaId, phoneNumberId, displayPhoneNumber, verifiedName, pin } = await connectMetaNumber({
+    const connected = await connectMetaNumber({
       code, wabaId: passedWabaId, phoneNumberId: passedPhoneNumberId, mode,
     });
 
-    company.integrations = {
-      ...(company.integrations || {}),
-      whatsappEnabled: true,
-      whatsappWabaId: wabaId,
-      whatsappPhoneId: phoneNumberId,
-      whatsappAccessToken: accessToken,
-      whatsappDisplayPhone: displayPhoneNumber,
-      whatsappVerifiedName: verifiedName,
-      whatsappConnectionMode: mode,
-      whatsappPin: pin,
-      whatsappConnectedAt: new Date(),
-    };
-    await company.save();
+    res.status(200).json({ success: true, data: await saveProjectNumber(company, connected, mode) });
+  } catch (error) {
+    next(error);
+  }
+};
 
-    // The number is saved: answer now. The default templates take one Meta call each (more than the
-    // app's 30-second wait), so they are created in the background; Meta reviews them (up to 24 hours)
-    startDefaultTemplates(company);
+const digitsOf = (value) => String(value || '').replace(/\D/g, '');
 
-    res.status(200).json({ success: true, data: { wabaId, phoneNumberId, displayPhoneNumber, verifiedName, mode, templates: 'creating' } });
+/**
+ * POST /connect/manual { phoneNumberId, wabaId, accessToken, mode?, pin? }: connects the project's
+ * number typed by hand, when Meta's signup window fails. The WABA is shared with Operix's
+ * portfolio and the token is a permanent system user token with both WhatsApp permissions.
+ * Meta checks the token, the WABA and the number and subscribes Operix's app before anything is
+ * saved (verifyManualNumber); nothing changes when a check fails.
+ */
+export const connectManual = async (req, res, next) => {
+  try {
+    const phoneNumberId = digitsOf(req.body?.phoneNumberId);
+    const wabaId = digitsOf(req.body?.wabaId);
+    const accessToken = String(req.body?.accessToken || '').trim();
+    // Coexistence (the default) keeps the number in the WhatsApp Business app
+    const mode = req.body?.mode === 'cloud' ? 'cloud' : 'coexistence';
+    const pin = req.body?.pin ? String(req.body.pin) : undefined;
+    if (!phoneNumberId || !wabaId || !accessToken) {
+      return next(new AppError('Escribe el identificador del número, el de la cuenta de WhatsApp (WABA) y el token.', 400));
+    }
+    if (pin && (mode !== 'cloud' || !/^\d{6}$/.test(pin))) {
+      return next(new AppError('El PIN es de 6 dígitos y solo sirve para registrar un número nuevo (solo Cloud API).', 400));
+    }
+
+    const company = await activeCompany(req);
+    if (!company) return next(new AppError('Empresa no encontrada', 404));
+
+    // One number, one project: Meta's webhooks find the project by the number
+    const taken = await Company.exists({ _id: { $ne: company._id }, 'integrations.whatsappPhoneId': phoneNumberId });
+    if (taken || await isPlatformPhoneNumberId(phoneNumberId)) {
+      return next(new AppError('Ese número ya está conectado en Operix (en otro proyecto o como número de Operix).', 409));
+    }
+
+    const verified = await verifyManualNumber({ accessToken, wabaId, phoneNumberId, mode, pin });
+    console.log(`[WHATSAPP CONNECT] Number ${phoneNumberId} (WABA ${wabaId}, ${mode}) connected by hand to project ${company._id}`);
+    res.status(200).json({ success: true, data: await saveProjectNumber(company, verified, mode) });
   } catch (error) {
     next(error);
   }
