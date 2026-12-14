@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 const historyEntrySchema = new mongoose.Schema({
   action: {
     type: String,
-    enum: ['FILED', 'APPROVED', 'REJECTED', 'APPROVAL_REVERTED', 'PAID'],
+    enum: ['FILED', 'APPROVED', 'REJECTED', 'APPROVAL_REVERTED', 'PAID', 'CANCELLED'],
     required: true,
   },
   at: { type: Date, default: Date.now },
@@ -26,7 +26,8 @@ const installmentSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['PENDING', 'AVAILABLE', 'FILED', 'APPROVED', 'PAID', 'REJECTED'],
+    // CANCELLED: its milestone can no longer be met because the contract was terminated
+    enum: ['PENDING', 'AVAILABLE', 'FILED', 'APPROVED', 'PAID', 'REJECTED', 'CANCELLED'],
     default: 'PENDING',
   },
   filedAt: Date,

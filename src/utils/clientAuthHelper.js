@@ -10,7 +10,7 @@ import { sendCompanyNotice, propertyName } from '../services/whatsappTemplates.s
 
 // «el lote 12 de la manzana B» from the buyer's latest contract in the project
 const buyerProperty = async (client, companyId, company) => {
-  const contract = await Contract.findOne({ client: client._id, companyId }).sort({ createdAt: -1 }).populate('lot');
+  const contract = await Contract.findOne({ client: client._id, companyId, status: { $ne: 'TERMINADO' } }).sort({ createdAt: -1 }).populate('lot');
   return propertyName(contract?.lot, company?.propertyType);
 };
 
@@ -198,6 +198,7 @@ export const registerPortalUserForClient = async (client, tenantId, companyId, p
       await sendCompanyNotice({
         company,
         to: client.phone,
+        clientId: client._id,
         notice: 'bienvenida',
         values: { clientName: client.name, property: await buyerProperty(client, companyId, company), slug: companySlug },
       });
@@ -371,7 +372,9 @@ export const resendWelcomeNotification = async (client, tenantId, companyId) => 
       await sendCompanyNotice({
         company,
         to: client.phone,
+        clientId: client._id,
         notice: 'validar_datos',
+        manual: true,
         values: { clientName: client.name, property: await buyerProperty(client, companyId, company), validationUrl },
       });
     }

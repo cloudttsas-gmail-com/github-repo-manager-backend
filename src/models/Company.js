@@ -96,6 +96,8 @@ const companySchema = new mongoose.Schema({
     initialQuotaMode: { type: String, enum: ['free', 'fixed'] },
     allowInitialModeOverride: Boolean,
     maxOrdinaryQuotas: Number,
+    // payDay | payByFriday | payOnMonday (businessCalendar.service.js)
+    saturdayPayment: { type: String, enum: ['payDay', 'payByFriday', 'payOnMonday'] },
   },
   // Interest charged in this project, only the fields that differ from the agency (interestPolicy.service.js)
   interestPolicy: { type: mongoose.Schema.Types.Mixed, default: undefined },
@@ -120,10 +122,56 @@ const companySchema = new mongoose.Schema({
     assignedAt: Date,
     assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'UserAccount' },
   },
+  // WhatsApp notices (operix_*) this project turned off: they are not sent from its number (noticeSwitches.service.js)
+  disabledNotices: { type: [String], default: undefined },
+  // Who last turned each of those notices on or off, and why (key = notice): { enabled, reason, by, at }
+  noticeSwitchChanges: {
+    type: Map,
+    of: new mongoose.Schema({
+      enabled: Boolean,
+      reason: String,
+      by: { accountId: mongoose.Schema.Types.Mixed, name: String, email: String, role: String, ip: String },
+      at: Date,
+    }, { _id: false }),
+    default: undefined,
+  },
+  // Automatic WhatsApp messages are paused while imported data is reviewed (importReview.service.js); missing = not paused
+  importReview: {
+    pausedAt: Date,
+    by: { accountId: mongoose.Schema.Types.Mixed, name: String, email: String, role: String, ip: String },
+    file: String,
+  },
   // Quota reminders Operix sends on its own by WhatsApp (operix_cuota_por_vencer / operix_cuota_vencida); off until the project turns them on
   reminders: {
     enabled: { type: Boolean, default: false },
     daysBefore: Number,
+  },
+  // «Alarma: para requerimiento» (legalFollowUp.service.js): missing fields use the defaults there
+  legalRequirementRule: {
+    enabled: Boolean,
+    overdueQuotas: Number,
+    // Optional: also fires when the oldest overdue quota is this many days late (whichever comes first)
+    overdueDays: Number,
+  },
+  // Who is told: roles, and per role 'all' or the ids of specific people (User) of that role
+  legalRequirementRecipients: {
+    roles: { type: [String], default: undefined },
+    perRole: { type: mongoose.Schema.Types.Mixed, default: undefined },
+  },
+  // Bogotá day of the last daily round of the alarm (claimed once per day and project)
+  legalRequirementRunDay: String,
+  // Clauses of the project's sale contract (contractClauses.service.js); missing = not applied
+  contractClauses: {
+    // Kept on a desistimiento or retracto: percentage of the contract value
+    withdrawalPenaltyPercent: Number,
+    // Penalty clause on a termination for breach: percentage of the contract value
+    penaltyClausePercent: Number,
+    // Months to pay back the refund, from the «comunicación de incumplimiento» (or the termination)
+    refundTermMonths: Number,
+    // Days before that deadline when the team is told
+    refundAlertDaysBefore: Number,
+    // Administrative fee of a lot transfer: percentage of the contract value
+    lotTransferFeePercent: Number,
   },
 }, {
   timestamps: true,

@@ -1,11 +1,13 @@
 import mongoose from 'mongoose';
-import Contract from '../models/Contract.js';
-import Quota from '../models/Quota.js';
+import Contract, { CONTRACT_TERMINATED } from '../models/Contract.js';
+import Quota, { QUOTA_CANCELLED, QUOTA_CONCEPT_LABELS, SETTLED_QUOTA_STATUSES } from '../models/Quota.js';
 import Company from '../models/Company.js';
 import { issuerOf } from '../utils/agency.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
 import { overdueCutoff, daysLate } from '../utils/businessDays.js';
+import { contractLateInterest } from './lateInterest.service.js';
+import { graceRules } from './businessCalendar.service.js';
 
 /**
  * One account statement for every channel (panel, portal, public page, PDF,
@@ -19,6 +21,8 @@ import { overdueCutoff, daysLate } from '../utils/businessDays.js';
  *   when a due date passes, so it is only set when a payment is rolled back.
  * - The paid total keeps the larger of the quotas and the Siigo totals loaded
  *   from Excel (`recaudadoSiigo2024/2025`), as the client detail already did.
+ * - A quota cancelled with its terminated contract (`anulada`) owes nothing and keeps what was
+ *   paid on it; a terminated contract has no balance, overdue or next quota.
  */
 
 const TIME_ZONE = 'America/Bogota';
@@ -36,17 +40,19 @@ export const quotaPaidAmount = (q) => {
 };
 
 export const quotaPendingAmount = (q) => {
-  if (q.status === 'pagado') return 0;
+  if (q.status === 'pagado' || q.status === QUOTA_CANCELLED) return 0;
   return Math.max(0, (q.value || 0) - (q.amountPaid || 0));
 };
 
-export const isQuotaOverdue = (q, now = new Date()) =>
-  quotaPendingAmount(q) > 0 && !!q.dueDate && new Date(q.dueDate) < overdueCutoff(now);
+/** Overdue by the calendar of the quota's project (whether Saturday is a payment day). */
+export const isQuotaOverdue = (q, now = new Date(), rules = graceRules(q.companyId)) =>
+  quotaPendingAmount(q) > 0 && !!q.dueDate && new Date(q.dueDate) < overdueCutoff(now, rules);
 
-/** pagada | mora | abonada | pendiente */
-export const quotaState = (q, now = new Date()) => {
+/** pagada | mora | abonada | pendiente | anulada */
+export const quotaState = (q, now = new Date(), rules = graceRules(q.companyId)) => {
+  if (q.status === QUOTA_CANCELLED) return 'anulada';
   if (quotaPendingAmount(q) === 0) return 'pagada';
-  if (isQuotaOverdue(q, now)) return 'mora';
+  if (isQuotaOverdue(q, now, rules)) return 'mora';
   if ((q.amountPaid || 0) > 0) return 'abonada';
   return 'pendiente';
 };
@@ -56,9 +62,11 @@ export const QUOTA_STATE_LABELS = {
   mora: 'EN MORA',
   abonada: 'ABONADA',
   pendiente: 'PENDIENTE',
+  anulada: 'ANULADA',
 };
 
 export const quotaLabel = (q) => {
+  if (q.concept && QUOTA_CONCEPT_LABELS[q.concept]) return QUOTA_CONCEPT_LABELS[q.concept];
   if (q.type === 'inicial') return Number(q.number) === 0 ? 'Separación' : `Cuota inicial ${q.number}`;
   return `Cuota ${q.number}`;
 };
@@ -106,7 +114,8 @@ const byDueDate = (a, b) => {
 
 const breakdownOf = (quotas) => ({
   count: quotas.length,
-  paidCount: quotas.filter((q) => quotaPendingAmount(q) === 0).length,
+  paidCount: quotas.filter((q) => q.status !== QUOTA_CANCELLED && quotaPendingAmount(q) === 0).length,
+  cancelledCount: quotas.filter((q) => q.status === QUOTA_CANCELLED).length,
   total: quotas.reduce((sum, q) => sum + (q.value || 0), 0),
   paid: quotas.reduce((sum, q) => sum + quotaPaidAmount(q), 0),
 });
@@ -117,23 +126,28 @@ const breakdownOf = (quotas) => ({
  */
 export const buildStatementSummary = (contract, quotas, { now = new Date(), apiUrl, projectName } = {}) => {
   const sorted = [...quotas].sort(byTypeAndNumber);
+  // The calendar of the contract's project (contract.companyId may be populated)
+  const rules = graceRules(contract.companyId ?? sorted[0]?.companyId);
   const quotasTotal = sorted.reduce((sum, q) => sum + (q.value || 0), 0);
   const totalValue = contract.totalValue || quotasTotal;
 
   const paidFromQuotas = sorted.reduce((sum, q) => sum + quotaPaidAmount(q), 0);
   const paidSiigo = (contract.recaudadoSiigo2024 || 0) + (contract.recaudadoSiigo2025 || 0);
   const totalPaid = Math.max(paidFromQuotas, paidSiigo);
-  const balance = Math.max(0, totalValue - totalPaid);
+  const terminated = contract.status === CONTRACT_TERMINATED;
+  const balance = terminated ? 0 : Math.max(0, totalValue - totalPaid);
 
-  const unpaid = sorted.filter((q) => quotaPendingAmount(q) > 0).sort(byDueDate);
-  const overdue = unpaid.filter((q) => isQuotaOverdue(q, now));
+  const unpaid = terminated ? [] : sorted.filter((q) => quotaPendingAmount(q) > 0).sort(byDueDate);
+  const cancelledCount = sorted.filter((q) => q.status === QUOTA_CANCELLED).length;
+  const overdue = unpaid.filter((q) => isQuotaOverdue(q, now, rules));
   const next = unpaid[0] || null;
   const daysOverdue = overdue.length > 0 && overdue[0].dueDate
-    ? Math.max(1, daysLate(overdue[0].dueDate, now))
+    ? Math.max(1, daysLate(overdue[0].dueDate, now, rules))
     : 0;
 
   let status = 'al_dia';
-  if (overdue.length > 0) status = 'en_mora';
+  if (terminated) status = 'terminado';
+  else if (overdue.length > 0) status = 'en_mora';
   else if (sorted.length > 0 && unpaid.length === 0 && balance === 0) status = 'pagado';
 
   const lot = contract.lot && !(contract.lot instanceof mongoose.Types.ObjectId) ? contract.lot : null;
@@ -151,7 +165,16 @@ export const buildStatementSummary = (contract, quotas, { now = new Date(), apiU
     balance,
     percentPaid: totalValue > 0 ? Math.round((totalPaid / totalValue) * 100) : 0,
     quotasCount: sorted.length,
-    paidQuotasCount: sorted.length - unpaid.length,
+    paidQuotasCount: sorted.length - unpaid.length - cancelledCount,
+    cancelledQuotasCount: cancelledCount,
+    termination: terminated && contract.termination ? {
+      type: contract.termination.type,
+      date: contract.termination.date || null,
+      reason: contract.termination.reason || '',
+      paidAmount: contract.termination.paidAmount || 0,
+      refundAmount: contract.termination.refundAmount || 0,
+      retainedAmount: contract.termination.retainedAmount || 0,
+    } : null,
     nextQuota: next ? {
       id: String(next._id),
       number: next.number,
@@ -160,7 +183,7 @@ export const buildStatementSummary = (contract, quotas, { now = new Date(), apiU
       dueDate: next.dueDate || null,
       value: next.value || 0,
       pending: quotaPendingAmount(next),
-      overdue: isQuotaOverdue(next, now),
+      overdue: isQuotaOverdue(next, now, rules),
     } : null,
     overdueCount: overdue.length,
     overdueAmount: overdue.reduce((sum, q) => sum + quotaPendingAmount(q), 0),
@@ -171,7 +194,7 @@ export const buildStatementSummary = (contract, quotas, { now = new Date(), apiU
       normal: breakdownOf(sorted.filter((q) => q.type !== 'inicial')),
     },
     quotas: sorted.map((q) => {
-      const state = quotaState(q, now);
+      const state = quotaState(q, now, rules);
       return {
         id: String(q._id),
         number: q.number,
@@ -184,12 +207,31 @@ export const buildStatementSummary = (contract, quotas, { now = new Date(), apiU
         paymentDate: q.paymentDate || null,
         state,
         stateLabel: QUOTA_STATE_LABELS[state],
+        ...(q.concept ? { concept: q.concept } : {}),
       };
     }),
     statementUrl: publicLinkUrl('statement', contractId, apiUrl),
     excelUrl: publicLinkUrl('statement-excel', contractId, apiUrl),
     generatedAt: now,
   };
+};
+
+/**
+ * Adds `lateInterest` to a summary: the arrears interest «a hoy» as the project settles it, apart
+ * from the capital balance (planes/2026-12-11-liquidacion-intereses-por-proyecto.md): `total` is what
+ * is owed today, once the interest the payments already covered is taken off (`accrued` − `paid`).
+ * The quotas are read again from the database, paid ones included. Never fails the statement: when it
+ * cannot be computed it is left out (null).
+ */
+export const withLateInterest = async (summary, contract, _quotas, { now = new Date() } = {}) => {
+  try {
+    const late = await contractLateInterest(contract, { now });
+    summary.lateInterest = { ...late, rows: late.rows.map((row) => ({ ...row, quotaId: String(row.quotaId), label: quotaLabel(row) })) };
+  } catch (error) {
+    console.error('[LATE_INTEREST] Could not compute the late interest of contract', String(contract._id), error.message);
+    summary.lateInterest = null;
+  }
+  return summary;
 };
 
 /**
@@ -211,7 +253,7 @@ export const loadStatement = async (filter, { now, apiUrl } = {}) => {
     client: contract.client,
     company,
     quotas,
-    summary: buildStatementSummary(contract, quotas, { now, apiUrl, projectName: company?.name }),
+    summary: await withLateInterest(buildStatementSummary(contract, quotas, { now, apiUrl, projectName: company?.name }), contract, quotas, { now }),
   };
 };
 
@@ -224,8 +266,8 @@ export const getCompanyOverdueStats = async (tenantId, companyId, now = new Date
       $match: {
         tenantId: new mongoose.Types.ObjectId(String(tenantId)),
         companyId: new mongoose.Types.ObjectId(String(companyId)),
-        status: { $ne: 'pagado' },
-        dueDate: { $lt: overdueCutoff(now) },
+        status: { $nin: SETTLED_QUOTA_STATUSES },
+        dueDate: { $lt: overdueCutoff(now, graceRules(companyId)) },
       },
     },
     { $addFields: { pending: { $subtract: [{ $ifNull: ['$value', 0] }, { $ifNull: ['$amountPaid', 0] }] } } },

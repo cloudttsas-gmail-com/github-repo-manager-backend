@@ -40,6 +40,14 @@ const tenantSchema = new mongoose.Schema({
     trim: true,
     lowercase: true,
   },
+  // City of its legal domicile and its legal representative, written in the contracts it signs
+  city: { type: String, trim: true, maxlength: 120 },
+  legalRepresentative: {
+    name: { type: String, trim: true, maxlength: 150 },
+    idType: { type: String, trim: true, maxlength: 60 },
+    idNumber: { type: String, trim: true, maxlength: 40 },
+    idIssuedIn: { type: String, trim: true, maxlength: 120 },
+  },
   // Interest the agency charges by default in its projects, only the fields it set (interestPolicy.service.js)
   interestPolicy: { type: mongoose.Schema.Types.Mixed, default: undefined },
   // Messages from Operix to the inmobiliaria (tenantMessages.service.js): Operix's news by WhatsApp

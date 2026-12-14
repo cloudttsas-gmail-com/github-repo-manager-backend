@@ -64,6 +64,8 @@ export const COLLECTIONS_SCHEMA = `
 - recaudadoSiigo2025: Number (recaudado en Siigo 2025)
 - juridicalRequirement: String (requerimiento jurídico)
 - observations: String (observaciones)
+- status: String ("ACTIVO" o "FIRMADO" = venta vigente; "TERMINADO" = contrato terminado por desistimiento, incumplimiento o mutuo acuerdo: no cuenta en la cartera)
+- termination: Object (solo si está TERMINADO: type "desistimiento" | "incumplimiento" | "mutuo_acuerdo", date, reason, paidAmount, refundAmount, retainedAmount)
 - createdAt: Date
 - updatedAt: Date
 
@@ -76,7 +78,7 @@ export const COLLECTIONS_SCHEMA = `
 - type: String (enum: "inicial", "normal")
 - value: Number (valor de la cuota)
 - dueDate: Date (fecha de vencimiento)
-- status: String (enum: "pendiente", "pagado", "mora")
+- status: String (enum: "pendiente", "pagado", "mora", "anulada"; "anulada" = cuota cancelada al terminar el contrato, no se debe ni está en mora)
 - paymentBank: String (banco de pago)
 - paymentDate: Date (fecha real de pago)
 - paymentObservations: String (observaciones del pago)

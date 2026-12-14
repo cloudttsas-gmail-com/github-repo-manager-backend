@@ -10,7 +10,21 @@ import Company from '../models/Company.js';
  */
 
 export const INTEREST_DEFAULTS = Object.freeze({
-  late: Object.freeze({ enabled: false, rateMode: 'maxLegal', rateEA: null, graceDays: 0, graceMode: 'fromDueDate', onInitialQuota: false }),
+  late: Object.freeze({
+    enabled: false,
+    rateMode: 'maxLegal',
+    rateEA: null,
+    rateMonthly: null,
+    // actual365: daily rate equivalent to the E.A. one · monthly30: monthly rate ÷ 30 per calendar day
+    dayBasis: 'actual365',
+    // A quota due on a Sunday or holiday is late only after the next business day
+    shiftNonBusinessDue: true,
+    // 'dueDate' or the YYYY-MM-DD day arrears start to count on quotas already due
+    startsOn: 'dueDate',
+    graceDays: 0,
+    graceMode: 'fromDueDate',
+    onInitialQuota: false,
+  }),
   default: Object.freeze({ afterDays: 90, penaltyText: '' }),
   financing: Object.freeze({ method: 'none', rateEA: null, ratePerQuota: null }),
 });
@@ -57,13 +71,26 @@ export const flatOnQuotaEA = (ratePerQuota, quotas = REFERENCE_QUOTAS) => {
 const fail = (message, status = 400) => { throw new AppError(message, status); };
 const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
 const percent = (value) => `${String(value).replace('.', ',')} %`;
+const isDay = (value) => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+};
+const bogotaToday = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+
+/** E.A. rate, in percent with 2 decimals, equivalent to a monthly one: (1 + m)^12 − 1. */
+export const monthlyToEA = (monthly) => Math.round(((1 + monthly / 100) ** 12 - 1) * 10000) / 100;
 
 // Checks one field and returns its clean value; null clears it (the field inherits again)
 const FIELD_RULES = {
   late: {
     enabled: (v) => (typeof v === 'boolean' ? v : fail('Indica si se cobran intereses de mora.')),
-    rateMode: (v) => (['maxLegal', 'fixed'].includes(v) ? v : fail('La tasa de mora es la máxima legal o una tasa fija.')),
+    rateMode: (v) => (['maxLegal', 'fixed', 'fixedMonthly'].includes(v) ? v : fail('La tasa de mora es la máxima legal, una fija efectiva anual o una fija mensual.')),
     rateEA: (v) => (isNumber(Number(v)) && Number(v) > 0 && Number(v) < 100 ? Number(v) : fail('La tasa de mora debe ser un porcentaje E.A. mayor que 0.')),
+    rateMonthly: (v) => (isNumber(Number(v)) && Number(v) > 0 && Number(v) < 10 && v !== '' ? Number(v) : fail('La tasa de mora mensual debe ser un porcentaje mayor que 0 y menor que 10.')),
+    dayBasis: (v) => (['actual365', 'monthly30'].includes(v) ? v : fail('Elige cómo se cuentan los días de mora.')),
+    shiftNonBusinessDue: (v) => (typeof v === 'boolean' ? v : fail('Indica si una cuota que vence en domingo o festivo tiene mora solo después del día hábil siguiente.')),
+    startsOn: (v) => (v === 'dueDate' || isDay(v) ? v : fail('Indica desde qué fecha se cobra la mora (AAAA-MM-DD) o «desde el vencimiento».')),
     graceDays: (v) => (Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) <= 365 && v !== '' ? Number(v) : fail('Los días de gracia deben ser un número entero entre 0 y 365.')),
     graceMode: (v) => (['fromDueDate', 'fromGraceEnd'].includes(v) ? v : fail('Elige desde cuándo se cobra la mora después de la gracia.')),
     onInitialQuota: (v) => (typeof v === 'boolean' ? v : fail('Indica si la cuota inicial causa mora.')),
@@ -87,8 +114,9 @@ const FIELD_RULES = {
  * agency policy when the scope is a project, `usuryEA` the usury in force (null if unknown).
  * Returns { policy (to store), effective, warnings }; throws an AppError on the first wrong field.
  */
-export const validateInterestPolicy = (input = {}, { stored = {}, base = {}, usuryEA = null } = {}) => {
+export const validateInterestPolicy = (input = {}, { stored = {}, base = {}, usuryEA = null, today = bogotaToday() } = {}) => {
   const next = JSON.parse(JSON.stringify(plain(stored)));
+  const wasOn = resolveInterestPolicy(base, next).late.enabled;
   for (const [group, value] of Object.entries(input || {})) {
     // Own keys only: «__proto__» or «constructor» must never reach the prototype
     if (!Object.hasOwn(FIELD_RULES, group)) fail(`No se reconoce «${group}» en la política de intereses.`);
@@ -100,6 +128,12 @@ export const validateInterestPolicy = (input = {}, { stored = {}, base = {}, usu
       else next[group][field] = FIELD_RULES[group][field](raw);
     }
     if (next[group] && Object.keys(next[group]).length === 0) delete next[group];
+  }
+
+  // Turning arrears on does not charge months the buyer never saw: they count from today unless
+  // the change chooses where they start
+  if (!wasOn && resolveInterestPolicy(base, next).late.enabled && input?.late?.startsOn === undefined && next.late?.startsOn === undefined) {
+    next.late = { ...next.late, startsOn: today };
   }
 
   const effective = resolveInterestPolicy(base, next);
@@ -114,6 +148,10 @@ export const validateInterestPolicy = (input = {}, { stored = {}, base = {}, usu
   if (late.rateMode === 'fixed') {
     if (!isNumber(late.rateEA)) fail('Indica la tasa de mora fija.');
     capped(late.rateEA, 'La tasa de mora');
+  }
+  if (late.rateMode === 'fixedMonthly') {
+    if (!isNumber(late.rateMonthly)) fail('Indica la tasa mensual de mora.');
+    capped(monthlyToEA(late.rateMonthly), `La tasa de mora del ${percent(late.rateMonthly)} mensual`);
   }
   if (['french', 'german'].includes(financing.method)) {
     if (!isNumber(financing.rateEA)) fail('Indica la tasa de financiación.');

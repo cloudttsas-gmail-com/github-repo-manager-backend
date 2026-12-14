@@ -1,7 +1,7 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import Client from '../models/Client.js';
-import Contract from '../models/Contract.js';
+import Contract, { CONTRACT_TERMINATED, NOT_TERMINATED } from '../models/Contract.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
@@ -12,12 +12,15 @@ import Quota from '../models/Quota.js';
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
-import { buildStatementSummary, startOfBogotaDay } from '../services/statementSummary.service.js';
+import { buildStatementSummary, startOfBogotaDay, withLateInterest } from '../services/statementSummary.service.js';
+import { refundView } from '../services/contractRefund.service.js';
 import { overdueCutoff } from '../utils/businessDays.js';
 import { sendClientStatement, shareClientStatementLink, getClientStatementDeliveries } from '../controllers/statement.controller.js';
 import { escapeRegex } from '../utils/regex.js';
 import { contractsWithoutPlan } from '../services/pending.service.js';
 import { ARREARS_RANGES, LEGACY_ARREARS_RANGES } from '../services/arrears.service.js';
+import { LEGAL_STAGES } from '../models/Contract.js';
+import { graceRules } from '../services/businessCalendar.service.js';
 
 const router = express.Router();
 
@@ -39,8 +42,8 @@ const inMoraRange = ([min, max]) => ({ $and: [{ $gte: ['$diasMora', min] }, ...(
 const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}) => {
   const { tenantId, companyId, role, userId } = req.user;
   const today = startOfBogotaDay();
-  // Quotas due on a Sunday or holiday are still in time until the next business day
-  const cutoff = overdueCutoff();
+  // Quotas due on a Sunday or holiday (or Saturday, if the project says so) are still in time until the next business day
+  const cutoff = overdueCutoff(new Date(), graceRules(companyId));
   let matchQuery = { 
     tenantId: new mongoose.Types.ObjectId(tenantId), 
     companyId: new mongoose.Types.ObjectId(companyId), 
@@ -82,12 +85,13 @@ const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}
     { $match: matchQuery },
     // The data-validation token is a secret link of the buyer: never in list responses
     { $unset: 'validationToken' },
-    // Join with Contracts
+    // Join with Contracts (a terminated one owes nothing and does not count in the totals)
     {
       $lookup: {
         from: 'contracts',
         localField: '_id',
         foreignField: 'client',
+        pipeline: [{ $match: { status: NOT_TERMINATED } }],
         as: 'contracts',
       },
     },
@@ -166,11 +170,15 @@ const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}
         email: { $first: '$email' },
         address: { $first: '$address' },
         behavior: { $first: '$behavior' },
+        // «Avisos limitados»: the team excluded the buyer from some WhatsApp notices
+        noticeExclusions: { $first: '$noticeExclusions' },
         createdAt: { $first: '$createdAt' },
         totalValue: { $sum: '$contracts.totalValue' },
         totalPaid: { $sum: '$contracts.realPaid' },
         hasMora: { $max: '$contracts.hasMora' },
         oldestMoraDue: { $min: '$contracts.oldestMoraDue' },
+        // «Alarma: para requerimiento»: the legal stages of the client's contracts in force
+        legalStages: { $addToSet: '$contracts.legalFollowUp.stage' },
         contracts: { $push: '$contracts' },
       },
     },
@@ -220,6 +228,8 @@ router.get('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIEW), a
     const moraRange = MORA_RANGES[req.query.moraRange] || LEGACY_FILTER_RANGES[req.query.moraRange];
     // Pendientes › «Contratos sin plan de pagos»: the clients who own one
     const withoutPlan = req.query.withoutPlan === 'true';
+    // «Para requerimiento» and the later legal stages (any: every stage)
+    const legalStage = req.query.legalStage === 'any' ? 'any' : (LEGAL_STAGES.includes(req.query.legalStage) ? req.query.legalStage : null);
 
     // Dynamic sort
     let sortObj = { createdAt: -1 };
@@ -231,6 +241,10 @@ router.get('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIEW), a
     if (withoutPlan) {
       const rows = await contractsWithoutPlan({ tenantId: req.user.tenantId, companyId: req.user.companyId });
       aggregatePipeline.push({ $match: { _id: { $in: [...new Set(rows.map((row) => String(row.client)))].map((id) => new mongoose.Types.ObjectId(id)) } } });
+    }
+
+    if (legalStage) {
+      aggregatePipeline.push({ $match: { legalStages: legalStage === 'any' ? { $in: LEGAL_STAGES } : legalStage } });
     }
 
     if (moraRange) {
@@ -309,6 +323,7 @@ router.get('/stats', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIE
         EVASIVO: { $sum: { $cond: [{ $eq: ['$behavior', 'EVASIVO'] }, 1, 0] } },
         INDECISO: { $sum: { $cond: [{ $eq: ['$behavior', 'INDECISO'] }, 1, 0] } },
         ...rangeCounts,
+        ...Object.fromEntries(LEGAL_STAGES.map((stage) => [`legal_${stage}`, { $sum: { $cond: [{ $in: [stage, { $ifNull: ['$legalStages', []] }] }, 1, 0] } }])),
       },
     });
     const [row = {}] = await Client.aggregate(pipeline);
@@ -320,6 +335,8 @@ router.get('/stats', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIE
         enMora: row.enMora || 0,
         behavior: { DISPUESTO: row.DISPUESTO || 0, EVASIVO: row.EVASIVO || 0, INDECISO: row.INDECISO || 0 },
         moraRanges: Object.fromEntries(Object.keys(MORA_RANGES).map((key) => [key, row[key] || 0])),
+        // Clients with a contract in each legal stage
+        legalStages: Object.fromEntries(LEGAL_STAGES.map((stage) => [stage, row[`legal_${stage}`] || 0])),
       },
     });
   } catch (error) {
@@ -379,7 +396,7 @@ router.get('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_DETAI
       
       // Same numbers as the PDF, the portal and the messages
       // The summary's quotas carry the real state (mora by due date, abonada) and label (Separación)
-      const statement = buildStatementSummary(contract, allQuotas, { apiUrl });
+      const statement = await withLateInterest(buildStatementSummary(contract, allQuotas, { apiUrl }), contract, allQuotas);
       const { initial, normal } = statement.breakdown;
 
       return {
@@ -400,9 +417,11 @@ router.get('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_DETAI
         totalCuotas: contract.installmentsCount || normal.count || 0,
         valorCuota: contract.installmentValue || 0,
         diasMora: statement.daysOverdue,
-        status: 'ACTIVO',
+        status: contract.status === CONTRACT_TERMINATED ? CONTRACT_TERMINATED : 'ACTIVO',
         statement,
         statementUrl: statement.statementUrl,
+        // The refund owed after a termination: balance, deadline and state (contract clauses)
+        refund: refundView(contract.termination?.refund),
         quotas: allQuotas.map((q) => ({ ...q.toObject(), receiptUrl: publicLinkUrl('receipt', q._id, apiUrl) })),
       };
     }));
@@ -588,6 +607,9 @@ router.post('/resend-plan/:contractId', companyMiddleware, checkPermission(PERMI
     const contract = await Contract.findOne({ _id: contractId, tenantId, companyId });
     if (!contract) {
       return res.status(404).json({ success: false, message: 'Contrato no encontrado' });
+    }
+    if (contract.status === CONTRACT_TERMINATED) {
+      return res.status(400).json({ success: false, message: 'Este contrato está terminado: ya no tiene plan de pagos que enviar' });
     }
 
     const client = await Client.findOne({ _id: contract.client, tenantId, companyId });

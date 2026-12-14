@@ -213,12 +213,14 @@ describe('Platform superadmins: invite, resend and status', () => {
     expect(await User.exists({ accountId: root._id, tenantId: agency._id })).toBeNull();
 
     // Even when the account already belongs to the inmobiliaria (added before this guard), its admin
-    // cannot set its password or its WhatsApp
+    // cannot set its password, its WhatsApp or send it a password link
     const member = await User.create({ accountId: root._id, tenantId: agency._id, role: 'agent' });
     const password = await auth(request(app).put(`/api/admin-users/change-password/${member._id}`), adminToken).send({ password: 'Tomada12345' });
     expect(password.statusCode).toBe(403);
     const phone = await auth(request(app).put(`/api/admin-users/update/${member._id}`), adminToken).send({ phone: '3009998877' });
     expect(phone.statusCode).toBe(403);
+    const link = await auth(request(app).post(`/api/admin-users/${member._id}/resend-access`), adminToken).send({});
+    expect(link.statusCode).toBe(403);
     const account = await UserAccount.findById(root._id).select('+passwordHash +passwordSetup');
     expect(await account.comparePassword('Password123!')).toBe(true);
     expect(account.phone || '').toBe('');

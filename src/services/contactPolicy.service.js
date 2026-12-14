@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import CampaignRecipient from '../models/CampaignRecipient.js';
 import CollectionAction from '../models/CollectionAction.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
+import StatementDelivery from '../models/StatementDelivery.js';
 import { colombianHolidays } from '../utils/businessDays.js';
 
 /**
@@ -124,14 +125,16 @@ export const startOfBogotaWeek = (now = new Date()) => {
 
 /**
  * WhatsApp collection contacts of each client this week: messages of sends that went out, quota
- * reminders Operix sent on its own and collection actions recorded by WhatsApp.
+ * reminders Operix sent on its own, collection actions recorded by WhatsApp and account statements the
+ * team sent by WhatsApp (source 'panel', from the panel or the manual batch send; the ones the buyer asked
+ * for on the portal or the public link are not a contact, art. 8).
  * Returns a Map clientId → count.
  */
 export const weeklyWhatsAppContacts = async ({ tenantId, companyId, clientIds, excludeCampaignId, excludeNoticeId }, now = new Date()) => {
   const since = startOfBogotaWeek(now);
   const ids = clientIds.map((id) => new mongoose.Types.ObjectId(String(id)));
   const scope = { tenantId: new mongoose.Types.ObjectId(String(tenantId)), companyId: new mongoose.Types.ObjectId(String(companyId)), clientId: { $in: ids } };
-  const [sent, actions, reminders] = await Promise.all([
+  const [sent, actions, reminders, statements] = await Promise.all([
     CampaignRecipient.aggregate([
       { $match: { ...scope, sentAt: { $gte: since }, ...(excludeCampaignId ? { campaignId: { $ne: new mongoose.Types.ObjectId(String(excludeCampaignId)) } } : {}) } },
       { $group: { _id: '$clientId', count: { $sum: 1 } } },
@@ -144,8 +147,12 @@ export const weeklyWhatsAppContacts = async ({ tenantId, companyId, clientIds, e
       { $match: { ...scope, collection: true, sentAt: { $gte: since }, ...(excludeNoticeId ? { _id: { $ne: new mongoose.Types.ObjectId(String(excludeNoticeId)) } } : {}) } },
       { $group: { _id: '$clientId', count: { $sum: 1 } } },
     ]),
+    StatementDelivery.aggregate([
+      { $match: { ...scope, channel: 'whatsapp', source: 'panel', status: 'sent', createdAt: { $gte: since } } },
+      { $group: { _id: '$clientId', count: { $sum: 1 } } },
+    ]),
   ]);
   const counts = new Map();
-  [...sent, ...actions, ...reminders].forEach((row) => counts.set(String(row._id), (counts.get(String(row._id)) || 0) + row.count));
+  [...sent, ...actions, ...reminders, ...statements].forEach((row) => counts.set(String(row._id), (counts.get(String(row._id)) || 0) + row.count));
   return counts;
 };

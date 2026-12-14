@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import Tenant from '../models/Tenant.js';
@@ -21,6 +22,7 @@ import {
   setTokenCookies,
   clearTokenCookies,
 } from '../utils/jwt.js';
+import { clientIpOf } from '../utils/actor.js';
 
 /**
  * Build JWT payload for a given membership.
@@ -309,7 +311,8 @@ export const login = async (req, res, next) => {
     const passwordOk = account
       ? await account.comparePassword(password)
       : (await bcrypt.compare(String(password), DUMMY_HASH), false);
-    if (!passwordOk) {
+    // A profile without access (an advisor loaded by the import) never signs in, whatever is typed
+    if (!passwordOk || account.noAccess) {
       return next(new AppError('Usuario o contraseña incorrectos', 401));
     }
 
@@ -675,14 +678,26 @@ export const refreshTokenHandler = async (req, res, next) => {
       return next(new AppError('Tu cuenta no está activa. Inicia sesión de nuevo.', 401));
     }
 
-    // Find the most recent active membership
-    const membership = await User.findOne({
-      accountId: account._id,
-      status: 'active',
-    }).sort({ updatedAt: -1 });
-
+    // The session's inmobiliaria (sent by the app) keeps a multi-team account in the team it was
+    // working in; without it, or without an active access there, the most recent membership is used
+    const { tenantId } = req.body || {};
+    let membership = null;
+    if (typeof tenantId === 'string' && mongoose.isValidObjectId(tenantId)) {
+      membership = await User.findOne({ accountId: account._id, tenantId, status: 'active' })
+        .populate('tenantId', MEMBERSHIP_TENANT_FIELDS);
+    }
     if (!membership) {
+      membership = await User.findOne({
+        accountId: account._id,
+        status: 'active',
+      }).sort({ updatedAt: -1 }).populate('tenantId', MEMBERSHIP_TENANT_FIELDS);
+    }
+
+    if (!membership || !membership.tenantId) {
       return next(new AppError('No tienes un acceso activo', 401));
+    }
+    if (membership.tenantId.status === 'suspended') {
+      return next(new AppError('Esta inmobiliaria está suspendida', 403));
     }
 
     const payload = await buildTokenPayload(account, membership);
@@ -693,7 +708,7 @@ export const refreshTokenHandler = async (req, res, next) => {
 
     res.json({
       success: true,
-      data: { accessToken },
+      data: { user: buildUserResponse(account, membership), accessToken },
     });
   } catch (error) {
     clearTokenCookies(res);
@@ -759,7 +774,7 @@ export const confirmEmailChange = async (req, res, next) => {
       tenantId: pending.tenantId,
       targetId: String(before._id),
       details: { from: before.email, to: pending.email },
-      ip: req.ip,
+      ip: clientIpOf(req),
       userAgent: req.get('User-Agent'),
     }).catch((error) => console.error('Audit Log Error:', error));
     await sendEmail(before.email, 'Cambió tu correo de Operix', emailNotice(

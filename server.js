@@ -4,8 +4,10 @@ import connectDB from './src/config/database.js';
 import { startCampaignWorker } from './src/services/campaignSender.service.js';
 import { startUsuryWorker } from './src/services/usury.service.js';
 import { startNoticeWorker } from './src/services/automaticNotices.service.js';
+import { startBusinessCalendarRefresh } from './src/services/businessCalendar.service.js';
 import { refreshServerWhatsApp } from './src/services/platformWhatsapp.service.js';
 import { startTenantMessagesWorker } from './src/services/tenantMessages.service.js';
+import { startLegalRequirementWorker } from './src/services/legalFollowUp.service.js';
 
 const PORT = process.env.PORT || 5000;
 
@@ -16,6 +18,8 @@ const startServer = async () => {
     await connectDB();
     // Operix's sender number (panel or WHATSAPP_* variables), read once before the first send
     await refreshServerWhatsApp().catch((error) => console.error('[PLATFORM WHATSAPP] not loaded:', error.message));
+    // Whether Saturday is a payment day in each project, before the first overdue check
+    await startBusinessCalendarRefresh();
 
     // Only listen if NOT on Vercel (local development)
     if (!process.env.VERCEL) {
@@ -30,6 +34,8 @@ const startServer = async () => {
       startUsuryWorker();
       // Operix's subscription notices to the inmobiliarias, once a day from 9:00 in Bogotá
       startTenantMessagesWorker();
+      // «Alarma: para requerimiento»: each project once a day from 7:00 in Bogotá
+      startLegalRequirementWorker();
     }
   } catch (error) {
     console.error('Failed to start database connection:', error.message);

@@ -12,12 +12,11 @@ export const getBanks = async (req, res, next) => {
     let companyId = queryCompanyId;
     
     // Parse token optionally since GET / is public but also called by admin dashboard
-    let token;
-    if (req.cookies && req.cookies.accessToken) {
-      token = req.cookies.accessToken;
-    } else if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-      token = req.headers.authorization.split(' ')[1];
-    }
+    // The tab's Authorization header first, the browser-wide cookie as a fallback (as in protect)
+    const headerToken = req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.split(' ')[1]
+      : '';
+    const token = headerToken || req.cookies?.accessToken;
 
     if (token) {
       try {

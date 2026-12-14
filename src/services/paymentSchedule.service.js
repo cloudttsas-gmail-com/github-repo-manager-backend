@@ -3,6 +3,9 @@ import Contract from '../models/Contract.js';
 import Quota from '../models/Quota.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import AppError from '../utils/AppError.js';
+import { assertContractOpen } from './contractTermination.service.js';
+
+const CLOSED_PLAN = 'Este contrato está terminado: su plan de pagos ya no se puede cambiar.';
 import { toCalendarDate, fromCalendarDate, addMonthsClamped } from './paymentPlanRules.js';
 
 const MAX_QUOTAS = 600;
@@ -67,6 +70,7 @@ export async function simulateScheduleAdjustment({ contractId, tenantId, company
   if (!contract) {
     throw new Error('Contrato no encontrado');
   }
+  assertContractOpen(contract, CLOSED_PLAN);
 
   const existingQuotas = await Quota.find({ contract: contractId, tenantId, companyId }).sort({ type: 1, number: 1 });
 
@@ -201,6 +205,7 @@ export async function applyScheduleAdjustment({ contractId, tenantId, companyId,
     if (!contract) {
       throw new AppError('Contrato no encontrado', 404);
     }
+    assertContractOpen(contract, CLOSED_PLAN);
 
     const existingQuotas = await Quota.find({ contract: contract._id, tenantId, companyId }).session(session);
     validateAdjustment(contract, existingQuotas, updatedQuotas);
@@ -282,6 +287,7 @@ export async function generateContractSchedule({
     if (!contract) {
       throw new AppError('Contrato no encontrado', 404);
     }
+    assertContractOpen(contract, CLOSED_PLAN);
 
     if (!isAmount(totalValue, { positive: true })) {
       throw new AppError('El valor total del contrato debe ser un número mayor a 0', 400);

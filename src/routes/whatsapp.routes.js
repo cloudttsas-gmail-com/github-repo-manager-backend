@@ -15,7 +15,17 @@ import {
   connect,
   connectManual,
   disconnect,
-  getConfig
+  getConfig,
+  getNoticeSwitches,
+  updateNoticeSwitch,
+  getHeldNotices,
+  sendHeldNoticesNow,
+  getClientExclusionOptions,
+  getNoticeRecipients,
+  updateRecipientsAuto,
+  sendRecipientsNotice,
+  getClientNoticeHistory,
+  updateClientExclusion,
 } from '../controllers/whatsapp.controller.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
@@ -50,6 +60,20 @@ router.get('/config', canConfigure, getConfig);
 router.post('/connect', canConfigure, companyMiddleware, connect);
 router.post('/connect/manual', canConfigure, companyMiddleware, connectManual);
 router.post('/templates/defaults', canConfigure, companyMiddleware, createDefaultTemplates);
+// Which notices the project sends on its own: anyone who follows up sees them, configuration changes them
+router.get('/notices', canFollowUp, companyMiddleware, getNoticeSwitches);
+router.put('/notices/:notice', canConfigure, companyMiddleware, updateNoticeSwitch);
+// What a turned-off notice would have sent, and sending it by hand to the numbers picked
+router.get('/notices/:notice/held', canConfigure, companyMiddleware, getHeldNotices);
+router.post('/notices/:notice/held/send', canConfigure, companyMiddleware, sendHeldNoticesNow);
+// Buyers the team leaves out of notices (automatic, manual or both), apart from the buyer's opt-out
+router.get('/client-exclusions/options', canFollowUp, getClientExclusionOptions);
+router.put('/client-exclusions', canFollowUp, companyMiddleware, updateClientExclusion);
+router.get('/client-exclusions/:clientId/history', canFollowUp, companyMiddleware, getClientNoticeHistory);
+// Who each notice goes to, buyer by buyer: turning the automatic send off per buyer and sending by hand
+router.get('/recipients/:notice', canFollowUp, companyMiddleware, getNoticeRecipients);
+router.put('/recipients/:notice/auto', canFollowUp, companyMiddleware, updateRecipientsAuto);
+router.post('/recipients/:notice/send', canFollowUp, companyMiddleware, sendRecipientsNotice);
 router.post('/disconnect', canConfigure, companyMiddleware, disconnect);
 router.get('/conversations', canFollowUp, companyMiddleware, getConversations);
 router.get('/templates', canFollowUp, companyMiddleware, getTemplates);
