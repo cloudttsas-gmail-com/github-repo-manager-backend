@@ -156,4 +156,52 @@ describe('Consolidated payment email', () => {
     expect((await resend(partial.contract)).statusCode).toBe(200);
     expect(rowsOf(lastEmail().html)).toEqual([['Cuota 1', '$250.000'], ['TOTAL PAGADO:', '$250.000']]);
   });
+
+  describe('every approved payment tells the buyer', () => {
+    const lateInterest = { enabled: true, rateMode: 'fixedMonthly', rateMonthly: 2, dayBasis: 'monthly30', shiftNonBusinessDue: false, startsOn: 'dueDate' };
+    const approveReported = async (quota, amount) => {
+      const reported = await PaymentAttempt.create({
+        ...org, contractId: quota.contract, clientId: buyer._id, quotas: [{ quotaId: quota._id, amount }], amount,
+        paymentType: 'PARCIAL', quotaValue: quota.value, banco: 'NEQUI', paymentMethod: 'Transferencia bancaria', fechaPago: new Date(), appliedToQuotas: false, status: 'PENDIENTE',
+      });
+      return auth(request(app).put(`/api/payments/${reported._id}/approve?companyId=${org.companyId}`)).send({});
+    };
+    // The first quota is already paid: money reported for it goes on to the second one
+    const withFirstPaid = () => newContract([
+      { number: 1, value: 1000000, dueDate: inDays(5), status: 'pagado', amountPaid: 1000000 },
+      { number: 2, value: 1000000, dueDate: inDays(35) },
+    ]);
+    const halfOfTheSecond = [['Cuota 2', '$300.000'], ['TOTAL PAGADO:', '$300.000']];
+
+    it('when a reported payment goes entirely to late interest', async () => {
+      await Company.updateOne({ _id: org.companyId }, { $set: { interestPolicy: { late: lateInterest } } });
+      const [overdue] = await newContract([{ number: 1, value: 1000000, status: 'mora', dueDate: inDays(-30) }]);
+      const res = await approveReported(overdue, 15000);
+      await Company.updateOne({ _id: org.companyId }, { $unset: { interestPolicy: 1 } });
+      expect(res.statusCode).toBe(200);
+      expect(emails).toHaveLength(1);
+      expect(rowsOf(lastEmail().html)).toEqual([['Intereses de mora', '$15.000'], ['TOTAL PAGADO:', '$15.000']]);
+    });
+
+    it('when a reported payment only half pays the quota after a paid one', async () => {
+      const [paid] = await withFirstPaid();
+      expect((await approveReported(paid, 300000)).statusCode).toBe(200);
+      expect(emails).toHaveLength(1);
+      expect(rowsOf(lastEmail().html)).toEqual(halfOfTheSecond);
+    });
+
+    it('when a manual payment only half pays the quota after a paid one', async () => {
+      const [paid] = await withFirstPaid();
+      expect((await manual(paid, 300000)).statusCode).toBe(200);
+      expect(emails).toHaveLength(1);
+      expect(rowsOf(lastEmail().html)).toEqual(halfOfTheSecond);
+    });
+
+    it('when the contract owed nothing and no quota took the money', async () => {
+      const [paid] = await newContract([{ number: 1, value: 1000000, dueDate: inDays(5), status: 'pagado', amountPaid: 1000000 }]);
+      expect((await approveReported(paid, 200000)).statusCode).toBe(200);
+      expect(emails).toHaveLength(1);
+      expect(rowsOf(lastEmail().html)).toEqual([['Sin aplicar a cuotas', '$200.000'], ['TOTAL PAGADO:', '$200.000']]);
+    });
+  });
 });
