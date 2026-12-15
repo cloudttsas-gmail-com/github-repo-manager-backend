@@ -65,8 +65,8 @@ const commissionCount = async ({ companyId, status, sellerId }) => {
  * date when it helps) that the panel turns into a row with a link to the exact filter. Items the
  * role can't act on are left out; items at zero are kept, so the screen can say «al día».
  */
-export const buildPendingItems = async ({ tenantId, companyId, role, userId }, now = new Date()) => {
-  const can = (permission) => hasPermission(role, permission);
+export const buildPendingItems = async ({ tenantId, companyId, role, userId, businessType }, now = new Date()) => {
+  const can = (permission) => hasPermission(role, permission, businessType);
   const isSeller = SELLER_ROLES.includes(role);
   const items = [];
   const tasks = [];

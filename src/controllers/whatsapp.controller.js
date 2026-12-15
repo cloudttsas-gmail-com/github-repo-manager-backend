@@ -719,7 +719,7 @@ export const editTemplate = async (req, res, next) => {
     const current = (await whatsappService.getTemplates(waConfig)).find((t) => String(t.id) === req.params.id);
     if (!current) return next(new AppError('Esta plantilla no existe en la cuenta del proyecto.', 404));
     // The automatic notices are configuration, as creating them is
-    if (current.name.startsWith('operix_') && !hasPermission(req.user.role, PERMISSIONS.CONFIG_TENANT)) {
+    if (current.name.startsWith('operix_') && !hasPermission(req.user.role, PERMISSIONS.CONFIG_TENANT, req.user.businessType)) {
       return next(new AppError('Solo la administración puede editar las plantillas de los avisos.', 403));
     }
     const payload = await buildTemplateEdit(company, current, req.body, templateFieldsFor(company, await projectSamples(company)));
@@ -790,7 +790,7 @@ export const restoreTemplateVersion = async (req, res, next) => {
     if (!waConfig) return next(new AppError(NOT_CONNECTED, 400));
     const current = await templateInAccount(waConfig, req.params.id);
     if (!current) return next(new AppError('Esta plantilla no existe en la cuenta del proyecto.', 404));
-    if (current.name.startsWith('operix_') && !hasPermission(req.user.role, PERMISSIONS.CONFIG_TENANT)) {
+    if (current.name.startsWith('operix_') && !hasPermission(req.user.role, PERMISSIONS.CONFIG_TENANT, req.user.businessType)) {
       return next(new AppError('Solo la administración puede editar las plantillas de los avisos.', 403));
     }
     if (!mongoose.isValidObjectId(req.body?.versionId)) return next(new AppError('Elige la versión a la que quieres volver.', 400));

@@ -32,7 +32,7 @@ export const getImportReview = async (req, res, next) => {
         pausedAt: review.pausedAt,
         by: { name: review.by?.name || '', role: review.by?.role || '' },
         file: review.file || '',
-        canResume: hasPermission(req.user.role, PERMISSIONS.CARTERA_FOLLOWUP),
+        canResume: hasPermission(req.user.role, PERMISSIONS.CARTERA_FOLLOWUP, req.user.businessType),
         preview,
         checks,
       },

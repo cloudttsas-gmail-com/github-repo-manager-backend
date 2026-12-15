@@ -1,6 +1,7 @@
 import AppError from '../utils/AppError.js';
 import Tenant from '../models/Tenant.js';
 import Company from '../models/Company.js';
+import { businessTypeOf } from '../config/businessTypes.js';
 
 /**
  * Tenant middleware — verifies the tenant from JWT is active.
@@ -56,6 +57,8 @@ export const tenantMiddleware = async (req, res, next) => {
     // Unify context into req.user
     req.user.tenantId = tenant._id;
     req.user.tenantName = tenant.name;
+    // The type of the tenant being looked at, which for a superadmin is not always their own
+    req.user.businessType = businessTypeOf(tenant);
     req.user.isTenantAdmin = (user.role === 'tenant_admin' || user.role === 'superadmin');
 
     next();

@@ -593,7 +593,7 @@ router.put('/:id/contact-consent', companyMiddleware, checkPermission(PERMISSION
     // Undoing an opt-out (Ley 2300) is for whoever configures the project, with the buyer's request as reason
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : '';
     if (before === 'baja' && status !== 'baja') {
-      if (!hasPermission(req.user.role, PERMISSIONS.CONFIG_TENANT)) {
+      if (!hasPermission(req.user.role, PERMISSIONS.CONFIG_TENANT, req.user.businessType)) {
         return res.status(403).json({ success: false, message: 'Solo quien administra la configuración puede quitar una baja.' });
       }
       if (reason.length < 5) return res.status(400).json({ success: false, message: 'Escribe por qué se quita la baja (por ejemplo, el comprador lo pidió por escrito).' });

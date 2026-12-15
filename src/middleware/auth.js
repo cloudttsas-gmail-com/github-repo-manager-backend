@@ -4,10 +4,11 @@ import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
+import { businessTypeOf } from '../config/businessTypes.js';
 
 /**
  * Protect middleware — verifies JWT and injects req.user.
- * req.user = { accountId, userId, tenantId, role, companies }
+ * req.user = { accountId, userId, tenantId, role, companies, businessType }
  */
 export const protect = async (req, res, next) => {
   try {
@@ -37,7 +38,9 @@ export const protect = async (req, res, next) => {
     }
 
     // A deactivated access to the inmobiliaria ends the open session too, not when the token expires
-    const membership = await User.exists({ _id: decoded.userId, tenantId: decoded.tenantId, status: 'active' });
+    // The same query brings the business type of the tenant, which decides the permissions
+    const membership = await User.findOne({ _id: decoded.userId, tenantId: decoded.tenantId, status: 'active' })
+      .select('tenantId').populate('tenantId', 'businessType');
     if (!membership) {
       return next(new AppError('Tu acceso a esta inmobiliaria está desactivado', 401));
     }
@@ -49,6 +52,7 @@ export const protect = async (req, res, next) => {
       tenantId: decoded.tenantId,
       role: decoded.role,
       companies: decoded.companies || [],
+      businessType: businessTypeOf(membership.tenantId),
       clientId: decoded.clientId,
       fullName: account.fullName,
       email: account.email,
@@ -80,7 +84,7 @@ export const restrictTo = (...roles) => {
  */
 export const checkAnyPermission = (permissions) => {
   return (req, res, next) => {
-    if (!permissions.some((permission) => hasPermission(req.user.role, permission))) {
+    if (!permissions.some((permission) => hasPermission(req.user.role, permission, req.user.businessType))) {
       return next(new AppError('No tienes permiso para realizar esta acción', 403));
     }
     next();
@@ -92,7 +96,7 @@ export const checkAnyPermission = (permissions) => {
  */
 export const checkPermission = (permission) => {
   return (req, res, next) => {
-    const hasPerm = hasPermission(req.user.role, permission);
+    const hasPerm = hasPermission(req.user.role, permission, req.user.businessType);
     if (!hasPerm) {
       return next(
         new AppError(`No tienes permiso para realizar esta acción (${permission})`, 403)

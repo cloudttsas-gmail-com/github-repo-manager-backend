@@ -364,12 +364,42 @@ export const ROLE_PERMISSIONS = {
   ],
 };
 
+// Roles a team of each business type can have. Real estate has no list: it takes every role
+export const TEAM_ROLES_BY_TYPE = {
+  residential_complex: ['tenant_admin', 'administrador', 'auxiliar_cartera', 'contador'],
+};
+
+const RESIDENTIAL_ADMIN = [
+  PERMISSIONS.BANCOS_VIEW,
+  PERMISSIONS.BANCOS_MANAGE,
+  PERMISSIONS.BANCOS_DELETE,
+  PERMISSIONS.EQUIPO_VIEW,
+  PERMISSIONS.EQUIPO_MANAGE,
+  PERMISSIONS.EQUIPO_ROLES,
+  PERMISSIONS.EQUIPO_DELETE,
+  PERMISSIONS.CONFIG_TENANT,
+  PERMISSIONS.SYSTEM_AUDIT,
+];
+
+// Permissions of a residential complex: a set of its own, not a cut of the real estate one.
+// Roles missing here have none
+const ROLE_PERMISSIONS_BY_TYPE = {
+  residential_complex: {
+    tenant_admin: RESIDENTIAL_ADMIN,
+    administrador: RESIDENTIAL_ADMIN,
+    contador: [PERMISSIONS.BANCOS_VIEW, PERMISSIONS.EQUIPO_VIEW, PERMISSIONS.SYSTEM_AUDIT],
+    auxiliar_cartera: [PERMISSIONS.BANCOS_VIEW],
+  },
+};
+
 /**
- * Helper to check if a role has a specific permission
+ * Helper to check if a role has a specific permission.
+ * Superadmin keeps everything whatever the business type.
  */
-export const hasPermission = (role, permission) => {
+export const hasPermission = (role, permission, businessType = 'real_estate') => {
   if (!role || !permission) return false;
-  const permissions = ROLE_PERMISSIONS[role] || [];
+  const byType = role === 'superadmin' ? undefined : ROLE_PERMISSIONS_BY_TYPE[businessType];
+  const permissions = byType ? (byType[role] || []) : (ROLE_PERMISSIONS[role] || []);
   return permissions.includes(permission) || permissions.includes('ALL');
 };
 
@@ -399,8 +429,11 @@ const TEAM_OWNERS = ['superadmin', 'tenant_admin'];
  * Whether `actorRole` may give `targetRole` to a team member.
  * Superadmin is a platform role and is never assigned from a team.
  */
-export const canAssignRole = (actorRole, targetRole) => {
+export const canAssignRole = (actorRole, targetRole, businessType = 'real_estate') => {
   if (!(targetRole in ROLE_RANK) || targetRole === 'superadmin') return false;
+  // A tenant of a type with its own team roles never gets a role outside them, not even from a superadmin
+  const teamRoles = TEAM_ROLES_BY_TYPE[businessType];
+  if (teamRoles && !teamRoles.includes(targetRole)) return false;
   if (TEAM_OWNERS.includes(actorRole)) return true;
   return ROLE_RANK[targetRole] < (ROLE_RANK[actorRole] || 0);
 };

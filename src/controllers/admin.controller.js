@@ -215,7 +215,7 @@ export const createUser = async (req, res, next) => {
       return next(new AppError('Los compradores se crean desde Clientes, no desde Usuarios', 400));
     }
 
-    if (!canAssignRole(req.user.role, role)) {
+    if (!canAssignRole(req.user.role, role, req.user.businessType)) {
       return next(new AppError('No puedes asignar ese rol', 403));
     }
 
@@ -424,11 +424,11 @@ export const updateUser = async (req, res, next) => {
     }
 
     // Changing someone's role is its own permission: editing a member is not enough
-    if (role && role !== membership.role && !hasPermission(req.user.role, PERMISSIONS.EQUIPO_ROLES)) {
+    if (role && role !== membership.role && !hasPermission(req.user.role, PERMISSIONS.EQUIPO_ROLES, req.user.businessType)) {
       return next(new AppError('Tu rol no puede cambiar el rol de otras personas', 403));
     }
 
-    if (role && role !== membership.role && !canAssignRole(req.user.role, role)) {
+    if (role && role !== membership.role && !canAssignRole(req.user.role, role, req.user.businessType)) {
       return next(new AppError('No puedes asignar ese rol', 403));
     }
 
