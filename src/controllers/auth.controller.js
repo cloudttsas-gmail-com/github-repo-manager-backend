@@ -5,6 +5,7 @@ import Tenant from '../models/Tenant.js';
 import Company from '../models/Company.js';
 import UserCompany from '../models/UserCompany.js';
 import AppError from '../utils/AppError.js';
+import { businessTypeOf } from '../config/businessTypes.js';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { visibleEmail, MIN_PORTAL_PASSWORD } from '../utils/portalAccount.js';
@@ -84,6 +85,7 @@ const buildUserResponse = (account, membership) => {
     role: membership.role,
     tenantId: tenantObj?._id ? tenantObj._id.toString() : tenantObj.toString(),
     tenantName: tenantObj?.name || '',
+    businessType: businessTypeOf(tenantObj),
     activeModules: tenantObj?.activeModules || ['cobranzas'],
     subscriptionStart: tenantObj?.subscriptionStart,
     subscriptionEnd: tenantObj?.subscriptionEnd,
@@ -167,7 +169,7 @@ const maskPhone = (phone) => {
   return value.length > 4 ? '*'.repeat(value.length - 4) + value.slice(-4) : value;
 };
 
-const MEMBERSHIP_TENANT_FIELDS = 'name status activeModules subscriptionStart subscriptionEnd';
+const MEMBERSHIP_TENANT_FIELDS = 'name status businessType activeModules subscriptionStart subscriptionEnd';
 
 /**
  * Send a buyer's code by WhatsApp. A person with properties in several projects has one client
@@ -324,7 +326,7 @@ export const login = async (req, res, next) => {
     const memberships = await User.find({
       accountId: account._id,
       status: 'active',
-    }).populate('tenantId', 'name status activeModules subscriptionStart subscriptionEnd');
+    }).populate('tenantId', MEMBERSHIP_TENANT_FIELDS);
 
     // Filter memberships with active tenants
     const activeMemberships = memberships.filter(
@@ -386,6 +388,7 @@ export const login = async (req, res, next) => {
           userId: m._id,
           tenantId: m.tenantId._id,
           tenantName: m.tenantId.name,
+          businessType: businessTypeOf(m.tenantId),
           role: m.role,
         })),
       },
@@ -571,7 +574,7 @@ export const selectTenant = async (req, res, next) => {
       tenantId: tenantId,
       status: 'active',
       role: { $ne: 'cliente' },
-    }).populate('tenantId', 'name status activeModules subscriptionStart subscriptionEnd');
+    }).populate('tenantId', MEMBERSHIP_TENANT_FIELDS);
 
     if (!membership) {
       return next(new AppError('No tienes acceso activo a esa inmobiliaria', 401));
@@ -649,6 +652,7 @@ export const getMe = async (req, res, next) => {
           role: req.user.role,
           tenantId: req.user.tenantId,
           tenantName: tenant?.name,
+          businessType: businessTypeOf(tenant),
         },
         tenant: tenant?.toJSON(),
         companies: companies.map((c) => c.toJSON()),

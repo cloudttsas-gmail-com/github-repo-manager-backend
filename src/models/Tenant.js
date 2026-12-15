@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE } from '../config/businessTypes.js';
 
 const tenantSchema = new mongoose.Schema({
   name: {
@@ -17,6 +18,13 @@ const tenantSchema = new mongoose.Schema({
   activeModules: {
     type: [String],
     default: ['cobranzas'],
+  },
+  // What the tenant runs (real estate or residential complex); fixed at creation
+  businessType: {
+    type: String,
+    enum: BUSINESS_TYPES,
+    default: DEFAULT_BUSINESS_TYPE,
+    immutable: true,
   },
   status: {
     type: String,
