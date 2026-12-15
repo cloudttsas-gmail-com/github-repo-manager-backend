@@ -18,11 +18,11 @@ const CLOSED = [
   'category', 'transaction', 'import', 'dashboard', 'client', 'lot', 'payment', 'aiChat', 'knowledge',
   'escalation', 'portal', 'whatsapp', 'report', 'bonus', 'commissionPlan', 'commission', 'paymentSchedule',
   'paymentPlan', 'contract', 'contractTemplate', 'collectionAction', 'campaign', 'interest', 'legalRequirement',
-  'importReview', 'contractClauses',
+  'importReview', 'contractClauses', 'ai',
 ];
-// Open to every business type (ai = the voice agent tools, with their own key)
+// Open to every business type
 const OPEN = [
-  'auth', 'admin', 'company', 'tenant', 'public', 'bank', 'limit', 'audit', 'ai',
+  'auth', 'admin', 'company', 'tenant', 'public', 'bank', 'limit', 'audit',
   'platformWhatsapp', 'platformMessages', 'platformPlans', 'platformSuperadmins', 'platformDataHealth',
 ];
 
@@ -167,11 +167,24 @@ describe('routes closed by business type', () => {
   it('keeps open what is not real estate only', async () => {
     expect((await request(app).get('/api/admin-users/all').set(ctx.resAdmin)).statusCode).toBe(200);
     expect((await request(app).get('/api/banks').set(ctx.resAdmin)).statusCode).toBe(200);
-    // the official usury rate and the voice agent tools are open
+    // the official usury rate is open
     const usury = await request(app).get('/api/interest/usury').set(ctx.resAdmin);
     expect(usury.body.code).not.toBe(WRONG);
-    const tools = await request(app).get(`/api/ai/call-logs/client/${ctx.resCompany._id}`).set(ctx.resAdmin);
-    expect(tools.body.code).not.toBe(WRONG);
+  });
+
+  it('closes the call logs to a residential tenant_admin and keeps them for a real estate one', async () => {
+    const clientId = ctx.reCompany._id;
+    const calls = [
+      (headers) => request(app).post('/api/ai/call-logs').set(headers).send({}),
+      (headers) => request(app).get(`/api/ai/call-logs/client/${clientId}`).set(headers),
+    ];
+    for (const call of calls) {
+      const closed = await call(ctx.resAdmin);
+      expect(closed.statusCode).toBe(403);
+      expect(closed.body.code).toBe(WRONG);
+      const open = await call(ctx.reAdmin);
+      expect(open.body.code).not.toBe(WRONG);
+    }
   });
 
   it('keeps the public parts of the closed routers public', async () => {
@@ -218,6 +231,15 @@ describe('every mounted router is classified', () => {
     for (const file of CLOSED) {
       const source = fs.readFileSync(path.join(root, 'routes', `${file}.routes.js`), 'utf8');
       expect({ file, closes: source.includes("requireBusinessType('real_estate')") }).toEqual({ file, closes: true });
+    }
+    // These apply middleware per route: every route line with a session must carry the check
+    for (const file of ['import', 'ai']) {
+      const lines = fs.readFileSync(path.join(root, 'routes', `${file}.routes.js`), 'utf8').split('\n')
+        .filter((line) => /^router\.\w+\(/.test(line) && line.includes('protect'));
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) {
+        expect({ file, line, closes: line.includes("requireBusinessType('real_estate')") }).toEqual({ file, line, closes: true });
+      }
     }
     for (const file of OPEN) {
       const source = fs.readFileSync(path.join(root, 'routes', `${file}.routes.js`), 'utf8');
