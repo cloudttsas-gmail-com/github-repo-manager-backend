@@ -9,6 +9,8 @@
  * Each project pays its own base: units of two projects are never added up.
  */
 
+import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, businessTypeOf } from '../config/businessTypes.js';
+
 export const DEFAULT_PRICING_PLANS = Object.freeze([
   { key: 'cimiento', name: 'Cimiento', order: 1, active: true, base: 490000, includedUnits: 30, extraUnit: 16000, executives: 3, users: 14 },
   { key: 'estructura', name: 'Estructura', order: 2, active: true, base: 1590000, includedUnits: 100, extraUnit: 14000, executives: 10, users: 21 },
@@ -33,6 +35,8 @@ const toUnits = (units) => Math.max(0, Math.floor(Number(units) || 0));
 const isTiered = (plan) => Boolean(plan?.tiers && plan.tiers.size > 0);
 const plainTiers = (tiers) => (tiers ? TIER_FIELDS.reduce((acc, f) => ({ ...acc, [f]: tiers[f] }), {}) : undefined);
 const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0);
+/** Plans of one product; a plan without the field is real estate. Each project is charged only with its own. */
+export const plansFor = (plans, businessType) => (plans || []).filter((p) => businessTypeOf(p) === businessType);
 const activePlans = (plans) => (plans || []).filter((p) => p.active !== false).sort(byOrder);
 
 /**
@@ -207,6 +211,40 @@ export const validatePlanChanges = (plan, body = {}) => {
     }
   }
   return { changes, errors };
+};
+
+const slugOf = (name) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+/**
+ * Checks a new plan. Returns { plan, errors }; `plans` are all the stored ones. The name is unique within
+ * the product (ignoring case and accents); the key comes from it, with the `conjunto-` prefix for a
+ * residential complex, and is unique in the whole collection. A new plan goes last in its product, active.
+ */
+export const validateNewPlan = (body = {}, plans = []) => {
+  const errors = [];
+  const businessType = body.businessType ?? DEFAULT_BUSINESS_TYPE;
+  if (!BUSINESS_TYPES.includes(businessType)) return { plan: null, errors: ['El tipo de negocio no es válido'] };
+
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  const key = name && `${businessType === 'residential_complex' ? 'conjunto-' : ''}${slugOf(name)}`;
+  if (!name || name.length > 40 || !slugOf(name)) {
+    errors.push('El nombre del plan es obligatorio (máximo 40 caracteres)');
+  } else if (plansFor(plans, businessType).some((p) => slugOf(p.name) === slugOf(name)) || plans.some((p) => p.key === key)) {
+    errors.push('Ya existe un plan con ese nombre');
+  }
+
+  const values = {};
+  for (const field of PLAN_NUMBER_FIELDS.filter((f) => f !== 'order')) {
+    // base and includedUnits are required; the rest start at 0
+    const value = body[field] === undefined && !['base', 'includedUnits'].includes(field) ? 0 : body[field];
+    if (!isWholeAmount(value)) errors.push(`${field} debe ser un número entero mayor o igual a 0`);
+    else values[field] = value;
+  }
+  if (body.tiers !== undefined) errors.push('Un plan nuevo no tiene tramos');
+  if (errors.length) return { plan: null, errors };
+
+  const order = Math.max(0, ...plansFor(plans, businessType).map((p) => p.order ?? 0)) + 1;
+  return { plan: { businessType, key, name, order, active: true, ...values }, errors };
 };
 
 /**
