@@ -58,6 +58,8 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
   const sent = [];
   const original = {};
   const buyers = {};
+  // Ids are unique in Meta, even after a test empties `sent`
+  let sentCount = 0;
 
   const buyer = async (key, phone, extra = {}) => {
     const client = await Client.create({ tenantId: org.tenantId, companyId: org.companyId, name: `Comprador ${key}`, idNumber: `N${key}${stamp}`, phone, ...extra });
@@ -90,7 +92,8 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
     process.env.ENABLE_NOTIFICATIONS = 'true';
     whatsappService.sendTemplateMessage = async (account, to, name, language, components) => {
       sent.push({ to, name, components });
-      return { messages: [{ id: `wamid.n${sent.length}.${stamp}` }] };
+      sentCount += 1;
+      return { messages: [{ id: `wamid.n${sentCount}.${stamp}` }] };
     };
 
     await buyer('soon', '3002220001');
@@ -409,6 +412,84 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
     await member(otherCompany._id, 'there');
     const accountants = await projectAccountants({ tenantId: org.tenantId, companyId: org.companyId });
     expect(accountants.map((a) => a.accountId.fullName)).toEqual(['Contador here']);
+  });
+
+  it('keeps the notices a buyer got in the chat of the project, with their delivery status', async () => {
+    const auth = (req) => req.set('Authorization', `Bearer ${org.token}`);
+    const { client } = await buyer('chat', '300 222 0031', { validationToken: 'old' });
+    const chat = async () => (await auth(request(app).get(`/api/whatsapp/history/${client._id}?companyId=${org.companyId}`))).body.data;
+    const values = { clientName: 'Comprador chat', validationUrl: 'https://app.test/p/x/validate-client?token=private-token' };
+    const savedTemplates = whatsappService.getTemplates;
+    whatsappService.getTemplates = async () => [{
+      name: 'operix_validar_datos', language: 'es', status: 'APPROVED',
+      components: [{ type: 'BODY', text: 'Hola {{1}}, confirma tus datos.' }, { type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Confirmar mis datos' }] }],
+    }];
+    try {
+      const result = await sendCompanyNotice({ company: await company(), to: client.phone, clientId: client._id, notice: 'validar_datos', values });
+      expect(result.success).toBe(true);
+      const [message, ...rest] = await chat();
+      expect(rest).toHaveLength(0);
+      expect(message).toMatchObject({
+        direction: 'outbound', type: 'template', context: 'notice', status: 'sent', waId: result.data.messages[0].id,
+        rendered: { text: 'Hola Comprador chat, confirma tus datos.', buttons: ['Confirmar mis datos'] },
+      });
+      // The private link of the button is for the buyer only
+      expect(JSON.stringify(message)).not.toContain('private-token');
+
+      const list = (await auth(request(app).get(`/api/whatsapp/conversations?companyId=${org.companyId}`))).body.data;
+      const mine = list.filter((c) => String(c.clientId?._id) === String(client._id));
+      expect(mine).toHaveLength(1);
+      expect(mine[0]).toMatchObject({ waId: '573002220031', lastMessage: 'Aviso: Confirmar datos', unreadCount: 0 });
+
+      // A second notice goes to the same chat; the access code never does
+      await sendCompanyNotice({ company: await company(), to: client.phone, chatClientId: client._id, notice: 'bienvenida', values });
+      await sendCompanyNotice({ company: await company(), to: client.phone, clientId: client._id, notice: 'codigo', values: { code: '482913' } });
+      const all = await chat();
+      expect(all.map((x) => x.templateName)).toEqual(['operix_validar_datos', 'operix_bienvenida']);
+      expect(JSON.stringify(all)).not.toContain('482913');
+
+      // A notice Meta refuses is not in the chat
+      const send = whatsappService.sendTemplateMessage;
+      whatsappService.sendTemplateMessage = async () => { throw new Error('refused'); };
+      try {
+        await sendCompanyNotice({ company: await company(), to: client.phone, clientId: client._id, notice: 'bienvenida', values });
+      } finally { whatsappService.sendTemplateMessage = send; }
+      expect(await chat()).toHaveLength(2);
+    } finally {
+      whatsappService.getTemplates = savedTemplates;
+    }
+  });
+
+  it('keeps the reminders of the queue in the chat of their buyer', async () => {
+    const reminder = await ScheduledNotice.findOne({ clientId: buyers.soon.client._id, status: 'sent', notice: 'cuota_por_vencer' }).lean();
+    const message = await Message.findOne({ waId: reminder.waMessageId }).lean();
+    expect(message).toMatchObject({ templateName: 'operix_cuota_por_vencer', context: 'notice' });
+    const conversation = await Conversation.findById(message.conversationId).lean();
+    expect(String(conversation.clientId)).toBe(String(buyers.soon.client._id));
+  });
+
+  it('says what really went out when the welcome is resent', async () => {
+    const auth = (req) => req.set('Authorization', `Bearer ${org.token}`);
+    const q = `companyId=${org.companyId}`;
+    const { client } = await buyer('resend', '3002220032');
+    const resend = (id) => auth(request(app).post(`/api/clients/resend-welcome/${id}?${q}`));
+    const ok = await resend(client._id);
+    expect(ok.statusCode).toBe(200);
+    expect(ok.body).toMatchObject({ message: 'Bienvenida reenviada por WhatsApp.', data: { sent: ['WhatsApp'], held: false } });
+    await auth(request(app).put(`/api/whatsapp/notices/validar_datos?${q}`)).send({ enabled: false, reason: 'test reason' });
+    try {
+      const held = await resend(client._id);
+      expect(held.statusCode).toBe(200);
+      expect(held.body.data).toEqual({ sent: [], held: true });
+      expect(held.body.message).toBe('El WhatsApp no salió: este proyecto tiene apagado el aviso. Quedó en Plantillas WA › «Enviar manualmente».');
+    } finally {
+      await auth(request(app).put(`/api/whatsapp/notices/validar_datos?${q}`)).send({ enabled: true });
+      await ScheduledNotice.updateMany({ companyId: org.companyId, status: 'held' }, { status: 'skipped', skipReason: 'test' });
+    }
+    const nobody = await buyer('nocontact', undefined);
+    const none = await resend(nobody.client._id);
+    expect(none.statusCode).toBe(502);
+    expect(none.body.message).toBe('El comprador no tiene celular ni correo.');
   });
 
   it('says what a photo or an audio is instead of its type', () => {

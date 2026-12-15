@@ -41,11 +41,13 @@ const messageSchema = new mongoose.Schema({
     enum: ['sent', 'delivered', 'read', 'failed', 'received'],
     default: 'sent'
   },
+  // Meta's reason when status is failed
+  error: String,
   senderId: { // Admin user who sent the message, if outbound
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'
   },
-  // Who sent an outbound message that did not come from Operix: 'whatsapp_app' (the phone, coexistence)
+  // Where an outbound message came from: 'panel', 'notice' (an operix_* notice) or 'whatsapp_app' (the phone, coexistence)
   context: String,
   templateName: String,
   templateLanguage: String,

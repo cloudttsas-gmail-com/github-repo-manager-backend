@@ -315,6 +315,9 @@ export const sendPaymentPlanEmail = async (client, quotas, contract, companyId, 
  */
 export const resendWelcomeNotification = async (client, tenantId, companyId) => {
   try {
+    // What happened on each channel (null: the buyer has no such contact), so the panel never says «sent» when it was not
+    const outcome = { email: null, whatsapp: null };
+
     // Force generate new validation token
     client.validationToken = crypto.randomBytes(32).toString('hex');
     await client.save();
@@ -363,13 +366,13 @@ export const resendWelcomeNotification = async (client, tenantId, companyId) => 
         </div>
       `;
       
-      await sendEmail(client.email, subject, emailHtml);
+      outcome.email = await sendEmail(client.email, subject, emailHtml);
       console.log(`[CLIENT_AUTH_HELPER] Resent welcome validation email to: ${client.email}`);
     }
 
     // WhatsApp from the company's number
     if (client.phone) {
-      await sendCompanyNotice({
+      outcome.whatsapp = await sendCompanyNotice({
         company,
         to: client.phone,
         clientId: client._id,
@@ -378,6 +381,7 @@ export const resendWelcomeNotification = async (client, tenantId, companyId) => 
         values: { clientName: client.name, property: await buyerProperty(client, companyId, company), validationUrl },
       });
     }
+    return outcome;
   } catch (error) {
     console.error('[CLIENT_AUTH_HELPER] Error in resendWelcomeNotification:', error);
     throw error;

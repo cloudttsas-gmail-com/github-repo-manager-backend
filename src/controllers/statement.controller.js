@@ -86,6 +86,7 @@ export const deliverStatement = async ({ loaded, channel, source, req, actor, no
     result = await sendCompanyNotice({
       company,
       to: destination,
+      chatClientId: client._id,
       notice: 'estado_cuenta',
       force,
       // Sent from the panel by a person: the import review pause never stops it
