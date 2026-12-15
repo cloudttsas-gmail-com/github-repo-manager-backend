@@ -1,6 +1,7 @@
 import express from 'express';
 import { protect, checkPermission, checkAnyPermission } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import {
@@ -12,6 +13,7 @@ const router = express.Router();
 
 router.use(protect);
 router.use(tenantMiddleware);
+router.use(requireBusinessType('real_estate'));
 router.use(companyMiddleware);
 
 const canFollow = checkAnyPermission([PERMISSIONS.CARTERA_DASHBOARD, PERMISSIONS.CONTRATOS_LEGAL]);

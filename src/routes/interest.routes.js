@@ -1,6 +1,7 @@
 import express from 'express';
 import { protect, restrictTo, checkAnyPermission } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import Tenant from '../models/Tenant.js';
@@ -54,7 +55,7 @@ router.post('/usury', restrictTo('superadmin'), async (req, res) => {
 });
 
 const AGENCY_EDITORS = ['tenant_admin', 'superadmin'];
-const projectScope = [tenantMiddleware, companyMiddleware];
+const projectScope = [tenantMiddleware, requireBusinessType('real_estate'), companyMiddleware];
 
 const policyAnswer = (tenant, company) => ({
   tenant: tenant?.interestPolicy || {},

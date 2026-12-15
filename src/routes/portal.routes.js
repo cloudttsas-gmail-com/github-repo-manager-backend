@@ -14,6 +14,7 @@ import {
 import { getPortalStatementExcel, sendPortalStatementEmail } from '../controllers/statement.controller.js';
 import { protect, restrictTo } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 
 const router = express.Router();
 
@@ -41,6 +42,7 @@ router.use(restrictTo('cliente'));
 
 // Apply tenant context if needed (usually tenantId is in the user object)
 router.use(tenantMiddleware);
+router.use(requireBusinessType('real_estate'));
 
 router.get('/home', getPortalHome);
 router.get('/summary', getPortalSummary);

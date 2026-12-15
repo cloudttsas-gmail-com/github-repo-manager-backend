@@ -23,6 +23,7 @@ import {
 import { protect, checkPermission, checkAnyPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { uploadDocument, uploadSupportFile } from '../middleware/upload.js';
 import validate from '../middleware/validate.js';
@@ -36,6 +37,7 @@ const router = express.Router();
 
 router.use(protect);
 router.use(tenantMiddleware);
+router.use(requireBusinessType('real_estate'));
 
 // «Cambiar plazo de la inicial»: cartera, sales or legal; sellers only on their own clients (service).
 // Static paths go before the /:id ones.

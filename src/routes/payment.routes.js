@@ -5,6 +5,7 @@ import { getOverdueStats } from '../controllers/statement.controller.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 
 const router = express.Router();
@@ -12,6 +13,7 @@ const router = express.Router();
 // All payment routes require auth and tenant context
 router.use(protect);
 router.use(tenantMiddleware);
+router.use(requireBusinessType('real_estate'));
 
 // Multer config for manual payment captures (images)
 const upload = multer({

@@ -10,6 +10,7 @@ import { overdueByContract } from '../services/arrears.service.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import mongoose from 'mongoose';
 import { bogotaMonth, lastBogotaMonths } from '../utils/dates.js';
@@ -27,6 +28,7 @@ const ledgerScope = ({ tenantId, companyId, role, userId }) => ({
 
 router.use(protect);
 router.use(tenantMiddleware);
+router.use(requireBusinessType('real_estate'));
 
 // Dashboard summary — company-scoped
 router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DASHBOARD), async (req, res) => {

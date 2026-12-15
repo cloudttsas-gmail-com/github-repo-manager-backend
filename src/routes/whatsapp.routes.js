@@ -29,6 +29,7 @@ import {
 } from '../controllers/whatsapp.controller.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import AppError from '../utils/AppError.js';
@@ -43,6 +44,7 @@ router.post('/webhook', handleWebhook);
 // Protected routes (called by CRM)
 router.use(protect);
 router.use(tenantMiddleware);
+router.use(requireBusinessType('real_estate'));
 
 // The buyer's portal account belongs to the same tenant, but never uses the company's WhatsApp
 router.use((req, res, next) => (
