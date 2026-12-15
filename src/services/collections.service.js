@@ -2,8 +2,9 @@ import mongoose from 'mongoose';
 import Contract, { CONTRACT_TERMINATED, isContractClosed } from '../models/Contract.js';
 import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
-import { quotaPaidAmount, quotaPendingAmount, isQuotaOverdue } from './statementSummary.service.js';
+import { quotaPaidAmount, quotaPendingAmount, isOverdueAt } from './statementSummary.service.js';
 import { graceRules } from './businessCalendar.service.js';
+import { overdueCutoff } from '../utils/businessDays.js';
 
 /**
  * One rule for the money of a project, used by Inicio, Cartera, Clientes, the financial report,
@@ -122,7 +123,7 @@ export const collectedByBank = (entries, from, to) => {
  * money the quotas don't show yet (their pending amounts add up to more than the balance).
  */
 export const contractBalance = (contract, quotas, now = new Date()) => {
-  const rules = graceRules(contract.companyId || quotas[0]?.companyId);
+  const cutoff = overdueCutoff(now, graceRules(contract.companyId || quotas[0]?.companyId));
   const totalValue = contract.totalValue || quotas.reduce((sum, q) => sum + (q.value || 0), 0);
   const paid = contractPaid(contract, quotas);
   const balance = Math.max(0, totalValue - paid);
@@ -132,7 +133,7 @@ export const contractBalance = (contract, quotas, now = new Date()) => {
   for (const q of quotas) {
     const pending = quotaPendingAmount(q);
     if (pending <= 0) continue;
-    if (isQuotaOverdue(q, now, rules)) overdue += pending;
+    if (isOverdueAt(q, cutoff)) overdue += pending;
     else {
       upcoming += pending;
       upcomingQuotas += 1;

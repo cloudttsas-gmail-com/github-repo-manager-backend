@@ -47,7 +47,10 @@ export const quotaPendingAmount = (q) => {
 
 /** Overdue by the calendar of the quota's project (whether Saturday is a payment day). */
 export const isQuotaOverdue = (q, now = new Date(), rules = graceRules(q.companyId)) =>
-  quotaPendingAmount(q) > 0 && !!q.dueDate && new Date(q.dueDate) < overdueCutoff(now, rules);
+  isOverdueAt(q, overdueCutoff(now, rules));
+
+/** The same rule with the cutoff already worked out: it is slow to repeat for every quota of a project. */
+export const isOverdueAt = (q, cutoff) => quotaPendingAmount(q) > 0 && !!q.dueDate && new Date(q.dueDate) < cutoff;
 
 /** pagada | mora | abonada | pendiente | anulada */
 export const quotaState = (q, now = new Date(), rules = graceRules(q.companyId)) => {
