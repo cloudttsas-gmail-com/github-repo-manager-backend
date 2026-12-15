@@ -5,6 +5,8 @@ import {
   logout,
   getMe,
   selectTenant,
+  switchTenant,
+  getBusinesses,
   refreshTokenHandler,
   verifyClientOtp,
   requestClientPasswordReset,
@@ -46,6 +48,8 @@ router.post('/logout', logout);
 router.get('/me', protect, getMe);
 router.get('/client-projects', protect, getClientProjects);
 router.post('/switch-client', protect, switchClient);
+router.get('/businesses', protect, getBusinesses);
+router.post('/switch-tenant', protect, switchTenant);
 router.put('/client-password', protect, changeClientPassword);
 
 export default router;
