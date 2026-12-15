@@ -24,6 +24,7 @@ import {
   clearTokenCookies,
 } from '../utils/jwt.js';
 import { clientIpOf } from '../utils/actor.js';
+import { MEMBERSHIP_TENANT_FIELDS, teamMembershipsOf } from '../services/businesses.service.js';
 
 /**
  * Build JWT payload for a given membership.
@@ -169,8 +170,6 @@ const maskPhone = (phone) => {
   return value.length > 4 ? '*'.repeat(value.length - 4) + value.slice(-4) : value;
 };
 
-const MEMBERSHIP_TENANT_FIELDS = 'name status businessType activeModules subscriptionStart subscriptionEnd';
-
 /**
  * Send a buyer's code by WhatsApp. A person with properties in several projects has one client
  * (and one membership) per project; the code goes to the first one with a phone, and once inside
@@ -229,6 +228,18 @@ const consumeBuyerCode = async (otpToken, otpCode, purpose) => {
 
 /** Open the buyer session of one membership */
 const openBuyerSession = async (res, account, membership) => {
+  const payload = await buildTokenPayload(account, membership);
+  const accessToken = generateAccessToken(payload);
+  const refreshToken = generateRefreshToken(account._id);
+  setTokenCookies(res, accessToken, refreshToken);
+  return res.json({
+    success: true,
+    data: { user: buildUserResponse(account, membership), accessToken },
+  });
+};
+
+/** Open the team session of one membership: cookies and the user with a new access token */
+const openTeamSession = async (res, account, membership) => {
   const payload = await buildTokenPayload(account, membership);
   const accessToken = generateAccessToken(payload);
   const refreshToken = generateRefreshToken(account._id);
@@ -584,17 +595,55 @@ export const selectTenant = async (req, res, next) => {
       return next(new AppError('Esta inmobiliaria está suspendida', 403));
     }
 
-    const payload = await buildTokenPayload(account, membership);
-    const accessToken = generateAccessToken(payload);
-    const refreshToken = generateRefreshToken(account._id);
+    return await openTeamSession(res, account, membership);
+  } catch (error) {
+    next(error);
+  }
+};
 
-    setTokenCookies(res, accessToken, refreshToken);
+/**
+ * POST /auth/switch-tenant { tenantId }
+ * Opens another business of the signed-in account without asking for the password again.
+ * The membership comes from the database, never from the token or the body.
+ */
+export const switchTenant = async (req, res, next) => {
+  try {
+    if (req.user.role === 'cliente') return next(new AppError('Solo para el equipo', 403));
+    const { tenantId } = req.body || {};
+    if (typeof tenantId !== 'string' || !mongoose.isValidObjectId(tenantId)) {
+      return next(new AppError('Elige a qué negocio quieres cambiar', 400));
+    }
+    const account = await UserAccount.findById(req.user.accountId);
+    if (!account || account.status !== 'active') {
+      return next(new AppError('Tu cuenta no está activa. Inicia sesión de nuevo.', 401));
+    }
+    const membership = (await teamMembershipsOf(account._id))
+      .find((m) => String(m.tenantId._id) === tenantId);
+    if (!membership) return next(new AppError('No tienes acceso activo a ese negocio', 403));
+    return await openTeamSession(res, account, membership);
+  } catch (error) {
+    next(error);
+  }
+};
 
+/**
+ * GET /auth/businesses
+ * The businesses the signed-in account can open, with the one of this session marked.
+ */
+export const getBusinesses = async (req, res, next) => {
+  try {
+    if (req.user.role === 'cliente') return next(new AppError('Solo para el equipo', 403));
+    const memberships = await teamMembershipsOf(req.user.accountId);
     res.json({
       success: true,
       data: {
-        user: buildUserResponse(account, membership),
-        accessToken,
+        businesses: memberships.map((m) => ({
+          tenantId: m.tenantId._id.toString(),
+          name: m.tenantId.name,
+          businessType: businessTypeOf(m.tenantId),
+          role: m.role,
+          current: m.tenantId._id.toString() === String(req.user.tenantId),
+        })),
       },
     });
   } catch (error) {
