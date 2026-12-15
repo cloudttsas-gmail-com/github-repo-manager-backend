@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import Client from '../models/Client.js';
 import CallLog from '../models/CallLog.js';
 import { protect } from '../middleware/auth.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 
 const router = express.Router();
 
@@ -11,7 +12,7 @@ const router = express.Router();
  * Guarda el registro de una llamada finalizada (llamado desde el frontend al colgar).
  * Upsert por conversationId para no duplicar registros.
  */
-router.post('/call-logs', protect, async (req, res) => {
+router.post('/call-logs', protect, requireBusinessType('real_estate'), async (req, res) => {
   try {
     const {
       clientId,
@@ -73,7 +74,7 @@ router.post('/call-logs', protect, async (req, res) => {
  * Historial de llamadas de un cliente (autenticado con JWT, tal como está configurado).
  * Excluye registros en progreso (in_progress) que aún no terminaron.
  */
-router.get('/call-logs/client/:clientId', protect, async (req, res) => {
+router.get('/call-logs/client/:clientId', protect, requireBusinessType('real_estate'), async (req, res) => {
   try {
     const { clientId } = req.params;
     const page = parseInt(req.query.page) || 1;
