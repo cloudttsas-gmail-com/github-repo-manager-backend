@@ -112,6 +112,10 @@ export const diagnoseProject = async (companyId) => {
   const orphanParts = payments.filter((p) => p.status === 'APROBADO')
     .flatMap((p) => (p.quotas || []).filter((part) => part.amount > 0 && !quotaById.has(String(part.quotaId))));
 
+  // Dates no real plan has (a year read wrong in an import): they break the arrears and the months
+  const implausible = (d) => d && (new Date(d).getUTCFullYear() < 2000 || new Date(d).getUTCFullYear() > 2100);
+  const badDates = ledger.quotas.filter((q) => implausible(q.dueDate) || implausible(q.paymentDate));
+
   // Money on quotas that no payment explains, with and without a date of its own
   const quotaOnly = ledger.entries.filter((e) => e.source === 'quota');
 
@@ -140,6 +144,12 @@ export const diagnoseProject = async (companyId) => {
     incompletePlans: { contracts: incomplete.length, missing: money(incomplete, (r) => r.missing), fix: 'pending' },
     overPlanned: { contracts: overPlanned.length, excess: money(overPlanned, (r) => r.excess), fix: null },
     orphanPaymentParts: { count: orphanParts.length, amount: money(orphanParts, (part) => part.amount), fix: null },
+    implausibleDates: {
+      quotas: badDates.length,
+      contracts: new Set(badDates.map((q) => String(q.contract))).size,
+      years: [...new Set(badDates.flatMap((q) => [q.dueDate, q.paymentDate]).filter(implausible).map((d) => new Date(d).getUTCFullYear()))].sort((x, y) => x - y).slice(0, MAX_EXAMPLES),
+      fix: 'import',
+    },
   };
 };
 

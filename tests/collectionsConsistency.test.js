@@ -366,5 +366,13 @@ describe('Salud de datos: Siigo money beyond the plan stays as Siigo money', () 
     const again = await fix();
     expect(again.body.data.fixes.siigo_to_quotas).toMatchObject({ applied: 0 });
     expect(await PaymentAttempt.countDocuments({ companyId: owner.companyId, source: 'siigo' })).toBe(1);
+
+    // A due date with a year read wrong (year 206) never breaks Inicio or the report: the diagnosis shows it
+    await Quota.create({ ...scope, contract: contract._id, number: 2, type: 'normal', value: 500000, amountPaid: 0, status: 'mora', dueDate: new Date(Date.UTC(206, 2, 15, 17)) });
+    const withBadDate = await root(request(app).get(`/api/dashboard/summary?companyId=${owner.companyId}`));
+    expect(withBadDate.statusCode).toBe(200);
+    expect((await root(request(app).get(`/api/reports/advanced?companyId=${owner.companyId}`))).statusCode).toBe(200);
+    const diagnosis = await root(request(app).get(`/api/platform/data-health?companyId=${owner.companyId}`));
+    expect(diagnosis.body.data.implausibleDates).toMatchObject({ quotas: 1, contracts: 1, years: [206] });
   });
 });
