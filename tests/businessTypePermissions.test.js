@@ -4,7 +4,7 @@ import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import Tenant from '../src/models/Tenant.js';
 import { generateAccessToken } from '../src/utils/jwt.js';
-import { protect } from '../src/middleware/auth.js';
+import { protect, checkPermission, checkAnyPermission } from '../src/middleware/auth.js';
 import { tenantMiddleware } from '../src/middleware/tenant.js';
 import {
   PERMISSIONS as P, ROLE_PERMISSIONS, TEAM_ROLES_BY_TYPE, hasPermission, canAssignRole,
@@ -106,6 +106,7 @@ describe('permissions by business type (API)', () => {
   it('POST refuses a role outside the list in a residential tenant', async () => {
     const res = await request(app).post('/api/admin-users/create').set(auth(ctx.resAdmin)).send(body('a', 'vendedor'));
     expect(res.statusCode).toBe(403);
+    expect(res.body.message).toBe('No puedes asignar ese rol');
     expect(await UserAccount.findOne({ email: `new.a.${stamp}@btperm.test` })).toBeNull();
   });
 
@@ -118,6 +119,7 @@ describe('permissions by business type (API)', () => {
     const res = await request(app).put(`/api/admin-users/update/${ctx.resAccountant.user._id}`)
       .set(auth(ctx.resAdmin)).send({ role: 'vendedor' });
     expect(res.statusCode).toBe(403);
+    expect(res.body.message).toBe('No puedes asignar ese rol');
     expect((await User.findById(ctx.resAccountant.user._id)).role).toBe('contador');
   });
 
@@ -125,14 +127,37 @@ describe('permissions by business type (API)', () => {
     const post = await request(app).post('/api/admin-users/create').set(auth(ctx.root))
       .send({ ...body('c', 'vendedor'), tenantId: String(ctx.residential._id) });
     expect(post.statusCode).toBe(403);
+    expect(post.body.message).toBe('No puedes asignar ese rol');
     const put = await request(app).put(`/api/admin-users/update/${ctx.resAccountant.user._id}?tenantId=${ctx.residential._id}`)
       .set(auth(ctx.root)).send({ role: 'vendedor' });
     expect(put.statusCode).toBe(403);
+    expect(put.body.message).toBe('No puedes asignar ese rol');
   });
 
-  it('a member of a residential tenant does not get real estate permissions', async () => {
-    const res = await request(app).get('/api/admin-users/all').set(auth(ctx.resSeller));
+  it('a residential tenant_admin is refused a real estate permission on a route, a real estate one is not', async () => {
+    const res = await request(app).get('/api/transactions').set(auth(ctx.resAdmin));
     expect(res.statusCode).toBe(403);
+    const realEstate = await request(app).get('/api/transactions').set(auth(ctx.reAdmin));
+    expect(realEstate.statusCode).not.toBe(403);
+  });
+
+  // Called directly, so the answer does not depend on what a route does besides the permission
+  const run = (middleware, businessType) => {
+    const req = { user: { role: 'tenant_admin', businessType } };
+    return new Promise((resolve) => middleware(req, {}, resolve));
+  };
+
+  it('checkPermission answers by the business type in req.user', async () => {
+    expect(await run(checkPermission(P.LOTES_VIEW), 'residential_complex')).toMatchObject({ statusCode: 403 });
+    expect(await run(checkPermission(P.LOTES_VIEW), 'real_estate')).toBeUndefined();
+    expect(await run(checkPermission(P.LOTES_VIEW), undefined)).toBeUndefined();
+    expect(await run(checkPermission(P.EQUIPO_VIEW), 'residential_complex')).toBeUndefined();
+  });
+
+  it('checkAnyPermission answers by the business type in req.user', async () => {
+    expect(await run(checkAnyPermission([P.LOTES_VIEW]), 'residential_complex')).toMatchObject({ statusCode: 403 });
+    expect(await run(checkAnyPermission([P.LOTES_VIEW]), 'real_estate')).toBeUndefined();
+    expect(await run(checkAnyPermission([P.LOTES_VIEW, P.EQUIPO_VIEW]), 'residential_complex')).toBeUndefined();
   });
 
   it('real estate keeps assigning its roles', async () => {
