@@ -153,7 +153,7 @@ export const sendHeldNotices = async (company, notice, ids, actor, now = new Dat
         results.push({ id: String(doc._id), result: 'skipped', reason: prepared.skipReason });
         continue;
       }
-      const sent = await sendCompanyNotice({ company, to: prepared.phone, notice: prepared.send, values: prepared.values, force: true });
+      const sent = await sendCompanyNotice({ company, to: prepared.phone, notice: prepared.send, values: prepared.values, force: true, chatClientId: doc.clientId });
       const template = `operix_${prepared.send}`;
       if (!sent.success) {
         await ScheduledNotice.updateOne({ _id: doc._id }, { status: 'failed', error: String(sent.error || 'Meta no aceptó el mensaje').slice(0, 500), sentAt: null, phone: prepared.phone, template, sentBy: actor });

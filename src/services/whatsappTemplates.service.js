@@ -13,6 +13,7 @@ import { isNoticeEnabled, switchKeyOf } from './noticeSwitches.service.js';
 import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.service.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
 import { isImportReviewPaused } from './importReview.service.js';
+import { recordNoticeInChat } from './noticeChat.service.js';
 
 /**
  * WhatsApp notices of each company to its buyers.
@@ -546,9 +547,12 @@ const holdNotice = async ({ company, to, notice, values, clientId }) => {
  * which is what the manual send does).
  * `manual` marks a send a person started right away (statement from the panel, team access, resent welcome):
  * it is never stopped by the import review pause, but the project switches apply as they always did.
+ * `clientId` applies the buyer's exclusions; `chatClientId` only says whose chat keeps the notice.
  * Same result shape as sendWhatsApp: { success, provider, error } and never throws.
  */
-export const sendCompanyNotice = async ({ company, to, notice, values, force = false, manual = false, clientId = null }) => {
+export const sendCompanyNotice = async ({
+  company, to, notice, values, force = false, manual = false, clientId = null, chatClientId = clientId,
+}) => {
   if (process.env.ENABLE_NOTIFICATIONS !== 'true') {
     console.log(`[WHATSAPP DISABLED] Would have sent the ${notice} notice of ${company?.name || 'a company'}`);
     return { success: true, provider: 'disabled' };
@@ -593,6 +597,9 @@ export const sendCompanyNotice = async ({ company, to, notice, values, force = f
     const { templateName, components } = await noticeMessage(company, notice, values);
     requested = true;
     const data = await whatsappService.sendTemplateMessage(account, to, templateName, LANGUAGE, components);
+    await recordNoticeInChat({
+      company, to, notice, templateName, language: LANGUAGE, components, clientId: chatClientId, waMessageId: data?.messages?.[0]?.id,
+    });
     return { success: true, provider: 'meta', data };
   } catch (error) {
     console.error(`[WHATSAPP NOTICE] ${notice} was not sent:`, error.message);
