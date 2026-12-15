@@ -692,6 +692,22 @@ router.post('/resend-plan/:contractId', companyMiddleware, checkPermission(PERMI
   }
 });
 
+/** What the panel says after resending the welcome: which channels went out and why the others did not. */
+const resendWelcomeMessage = ({ email, whatsapp }) => {
+  if ([email, whatsapp].some((r) => r?.provider === 'disabled')) {
+    return { sent: [], held: false, message: 'Los avisos están apagados en este servidor: no se envió nada.' };
+  }
+  const sent = [email?.success && 'correo', whatsapp?.success && 'WhatsApp'].filter(Boolean);
+  const held = Boolean(whatsapp?.held);
+  const notes = [];
+  if (held) {
+    notes.push(`El WhatsApp no salió: ${whatsapp.clientExcluded ? 'este comprador está excluido del envío automático de este aviso' : 'este proyecto tiene apagado el aviso'}. Quedó en Plantillas WA › «Enviar manualmente».`);
+  } else if (whatsapp && !whatsapp.success) notes.push(`El WhatsApp no salió: ${whatsapp.error || 'Meta no aceptó el mensaje'}.`);
+  if (email && !email.success) notes.push('El correo no salió.');
+  if (!email && !whatsapp) notes.push('El comprador no tiene celular ni correo.');
+  return { sent, held, message: [sent.length ? `Bienvenida reenviada por ${sent.join(' y ')}.` : '', ...notes].filter(Boolean).join(' ') };
+};
+
 // POST /clients/resend-welcome/:clientId
 router.post('/resend-welcome/:clientId', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_DETAILS), async (req, res) => {
   try {
@@ -704,16 +720,17 @@ router.post('/resend-welcome/:clientId', companyMiddleware, checkPermission(PERM
     }
 
     const { resendWelcomeNotification } = await import('../utils/clientAuthHelper.js');
-    await resendWelcomeNotification(client, tenantId, companyId);
+    const outcome = resendWelcomeMessage(await resendWelcomeNotification(client, tenantId, companyId));
 
     await logAudit(req, {
       action: 'RESEND_WELCOME_VALIDATION',
       module: 'CLIENTS',
       targetId: client._id,
-      details: { name: client.name }
+      details: { name: client.name, sent: outcome.sent, held: outcome.held }
     });
 
-    res.json({ success: true, message: 'Mensaje de bienvenida y validación de datos reenviado exitosamente' });
+    if (!outcome.sent.length && !outcome.held) return res.status(502).json({ success: false, message: outcome.message });
+    res.json({ success: true, message: outcome.message, data: { sent: outcome.sent, held: outcome.held } });
   } catch (error) {
     console.error('Error in resend-welcome:', error);
     res.status(500).json({ success: false, message: error.message });

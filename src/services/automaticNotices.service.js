@@ -342,7 +342,7 @@ export const deliver = async (notice, company, policy, now) => {
   const prepared = await prepareDelivery(notice, company, policy, now);
   if (prepared.skipReason) return skip(notice, prepared.skipReason);
   const { phone, send, values, template } = prepared;
-  const result = await sendCompanyNotice({ company, to: phone, notice: send, values, force: true });
+  const result = await sendCompanyNotice({ company, to: phone, notice: send, values, force: true, chatClientId: notice.clientId });
   // Outside production only some numbers may get messages (WHATSAPP_ALLOWED_RECIPIENTS)
   if (notice.manual && result.code === RECIPIENT_NOT_ALLOWED) return finishAs(notice, { status: 'skipped', skipReason: RECIPIENT_NOT_ALLOWED, sentAt: null, phone, template });
   if (!result.success) {
