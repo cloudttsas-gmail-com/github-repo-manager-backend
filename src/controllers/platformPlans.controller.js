@@ -3,8 +3,8 @@ import PricingPlan from '../models/PricingPlan.js';
 import Company from '../models/Company.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
-import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE } from '../config/businessTypes.js';
-import { crossovers, quote, validateNewPlan, validatePlanChanges, validatePricing } from '../services/pricingRules.js';
+import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, businessTypeOf } from '../config/businessTypes.js';
+import { crossovers, planNameTaken, quote, validateNewPlan, validatePlanChanges, validatePricing } from '../services/pricingRules.js';
 import { businessTypeOfCompany, loadPlans, listProjectCharges, projectChargeOf } from '../services/pricing.service.js';
 
 /**
@@ -83,12 +83,15 @@ export const createPlan = async (req, res, next) => {
 /** PUT /api/platform/plans/:key: edits the values of a plan; the audit log keeps before and after. */
 export const updatePlan = async (req, res, next) => {
   try {
-    await loadPlans();
+    const all = await loadPlans();
     const plan = await PricingPlan.findOne({ key: String(req.params.key) });
     if (!plan) return next(new AppError('Plan no encontrado', 404));
 
     const { changes, errors } = validatePlanChanges(plan.toObject(), req.body || {});
     if (errors.length) return next(new AppError(errors.join('. '), 400));
+    if (changes.name && planNameTaken(all, businessTypeOf(plan), changes.name, plan.key)) {
+      return next(new AppError('Ya existe un plan con ese nombre', 400));
+    }
     if (!Object.keys(changes).length) return res.json({ success: true, data: { plan } });
 
     const before = {};

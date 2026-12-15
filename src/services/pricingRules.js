@@ -215,6 +215,10 @@ export const validatePlanChanges = (plan, body = {}) => {
 
 const slugOf = (name) => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
+/** Whether another plan of the product already has the name (ignoring case and accents). */
+export const planNameTaken = (plans, businessType, name, exceptKey) => plansFor(plans, businessType)
+  .some((p) => p.key !== exceptKey && slugOf(p.name) === slugOf(name));
+
 /**
  * Checks a new plan. Returns { plan, errors }; `plans` are all the stored ones. The name is unique within
  * the product (ignoring case and accents); the key comes from it, with the `conjunto-` prefix for a
@@ -226,17 +230,21 @@ export const validateNewPlan = (body = {}, plans = []) => {
   if (!BUSINESS_TYPES.includes(businessType)) return { plan: null, errors: ['El tipo de negocio no es válido'] };
 
   const name = typeof body.name === 'string' ? body.name.trim() : '';
-  const key = name && `${businessType === 'residential_complex' ? 'conjunto-' : ''}${slugOf(name)}`;
+  let key = name && `${businessType === 'residential_complex' ? 'conjunto-' : ''}${slugOf(name)}`;
   if (!name || name.length > 40 || !slugOf(name)) {
     errors.push('El nombre del plan es obligatorio (máximo 40 caracteres)');
-  } else if (plansFor(plans, businessType).some((p) => slugOf(p.name) === slugOf(name)) || plans.some((p) => p.key === key)) {
+  } else if (planNameTaken(plans, businessType, name)) {
     errors.push('Ya existe un plan con ese nombre');
+  } else {
+    // The key is unique in the whole collection: another product's plan may already use it
+    const base = key;
+    for (let n = 2; plans.some((p) => p.key === key); n += 1) key = `${base}-${n}`;
   }
 
   const values = {};
   for (const field of PLAN_NUMBER_FIELDS.filter((f) => f !== 'order')) {
-    // base and includedUnits are required; the rest start at 0
-    const value = body[field] === undefined && !['base', 'includedUnits'].includes(field) ? 0 : body[field];
+    // The prices and the included units are required (a missing extraUnit would mean free units); executives and users start at 0
+    const value = body[field] === undefined && ['executives', 'users'].includes(field) ? 0 : body[field];
     if (!isWholeAmount(value)) errors.push(`${field} debe ser un número entero mayor o igual a 0`);
     else values[field] = value;
   }
