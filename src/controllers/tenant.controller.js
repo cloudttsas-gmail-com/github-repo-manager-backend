@@ -1,9 +1,10 @@
+import mongoose from 'mongoose';
 import Tenant from '../models/Tenant.js';
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import Company from '../models/Company.js';
 import AppError from '../utils/AppError.js';
-import { businessTypeOf } from '../config/businessTypes.js';
+import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, businessTypeOf } from '../config/businessTypes.js';
 import { notifyStatusChange, sendWelcome, whatsappNumber } from '../services/tenantMessages.service.js';
 
 /**
@@ -13,6 +14,8 @@ import { notifyStatusChange, sendWelcome, whatsappNumber } from '../services/ten
  * cannot go out the tenant is still created and `welcome.reason` says why («Reenviar bienvenida»).
  * marketingOptIn: the inmobiliaria accepts Operix's news.
  * projectName: the name of its first project; without one the project takes the inmobiliaria's name.
+ * businessType: real_estate (default) or residential_complex (one apartments project named after it).
+ * useExistingAccount: true reuses the account of an email that already exists (409 ACCOUNT_EXISTS asks for it).
  */
 export const createTenantWithAdmin = async (req, res, next) => {
   try {
@@ -30,74 +33,120 @@ export const createTenantWithAdmin = async (req, res, next) => {
       adminPhone,
       marketingOptIn,
       projectName,
+      businessType: requestedType,
+      useExistingAccount,
     } = req.body;
 
-    if (!tenantName || !fullName || !email || !password) {
+    if (!tenantName || !email) {
       return next(new AppError('All fields are required', 400));
     }
+    // Checked before anything is written: the type cannot change once the tenant exists
+    const businessType = requestedType ?? DEFAULT_BUSINESS_TYPE;
+    if (!BUSINESS_TYPES.includes(businessType)) {
+      return next(new AppError('El tipo de negocio no es válido.', 400));
+    }
+
+    // The email as the model stores it (lowercase, trimmed), so " Ana@X.com" finds ana@x.com
+    const accountEmail = String(email).trim().toLowerCase();
+    const existingAccount = await UserAccount.findOne({ email: accountEmail });
+
+    if (existingAccount) {
+      if (existingAccount.status !== 'active' || existingAccount.noAccess) {
+        return next(new AppError('Esa cuenta no puede entrar a Operix. Actívala primero o usa otro correo.', 400));
+      }
+      // Never silently attach a business to someone's account: the superadmin confirms it first.
+      // A platform account (superadmin) is allowed, as in createUser, which only blocks it for a tenant admin
+      if (useExistingAccount !== true) {
+        const memberships = await User.find({ accountId: existingAccount._id, status: 'active', role: { $ne: 'cliente' } }).populate('tenantId', 'name').lean();
+        const businesses = [...new Set(memberships.map((m) => m.tenantId?.name).filter(Boolean))];
+        return res.status(409).json({
+          success: false,
+          code: 'ACCOUNT_EXISTS',
+          message: 'Ya existe una cuenta con ese correo.',
+          data: { fullName: existingAccount.fullName, businesses },
+        });
+      }
+    } else if (!fullName || !password) {
+      // A new account (also when useExistingAccount came true but nobody has that email)
+      return next(new AppError('All fields are required', 400));
+    }
+
     const adminWhatsApp = whatsappNumber(adminPhone);
     if (!adminWhatsApp) {
       return next(new AppError('Escribe el WhatsApp del administrador: un celular colombiano de 10 dígitos o un número con su indicativo (+).', 400));
     }
 
-    // Check if email already registered globally
-    const existingAccount = await UserAccount.findOne({ email });
-    if (existingAccount) {
-      return next(new AppError('This email is already registered in the platform', 400));
+    const isComplex = businessType === 'residential_complex';
+    // A complex has one project, named after it and always apartments; the body's project fields do not apply
+    const firstProjectName = isComplex ? tenantName : (String(projectName || '').trim() || tenantName);
+    // With a slug, as /auth/register: the unique index takes a single project without one
+    const baseSlug = String(firstProjectName).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '') || 'proyecto';
+
+    // Tenant, account, membership and project go together: a failed one leaves nothing behind
+    const session = await mongoose.startSession();
+    let newTenant; let account; let membership; let defaultCompany;
+    try {
+      await session.withTransaction(async () => {
+        [newTenant] = await Tenant.create([{
+          name: tenantName,
+          status: 'active',
+          businessType,
+          nit: nit,
+          address: tenantAddress,
+          phone: tenantPhone,
+          email: tenantEmail,
+          platformMessages: marketingOptIn === true ? { marketingOptIn: true, marketingOptInAt: new Date() } : { marketingOptIn: false },
+        }], { session });
+
+        if (existingAccount) {
+          account = existingAccount;
+          // Password, name and document stay as they are; the phone only fills a gap
+          if (!account.phone) {
+            await UserAccount.updateOne({ _id: account._id }, { phone: adminWhatsApp }, { session });
+            account.phone = adminWhatsApp;
+          }
+        } else {
+          [account] = await UserAccount.create([{
+            email: accountEmail,
+            passwordHash: password,
+            fullName,
+            documentoIdentidad,
+            phone: adminWhatsApp,
+            role: 'user',
+          }], { session });
+        }
+
+        [membership] = await User.create([{
+          accountId: account._id,
+          tenantId: newTenant._id,
+          role: 'tenant_admin',
+        }], { session });
+
+        [defaultCompany] = await Company.create([{
+          tenantId: newTenant._id,
+          name: firstProjectName,
+          slug: `${baseSlug}-${Date.now().toString().slice(-6)}`,
+          nit: nit,
+          address: tenantAddress,
+          phone: tenantPhone,
+          email: tenantEmail,
+          propertyType: isComplex ? 'apartamentos' : (propertyType || 'lotes'),
+        }], { session });
+      });
+    } finally {
+      await session.endSession();
     }
 
-    // 1. Create the Tenant
-    const newTenant = await Tenant.create({
-      name: tenantName,
-      status: 'active',
-      nit: nit,
-      address: tenantAddress,
-      phone: tenantPhone,
-      email: tenantEmail,
-      platformMessages: marketingOptIn === true ? { marketingOptIn: true, marketingOptInAt: new Date() } : { marketingOptIn: false },
-    });
-
-    // 2. Create the UserAccount
-    const newAccount = await UserAccount.create({
-      email,
-      passwordHash: password,
-      fullName,
-      documentoIdentidad,
-      phone: adminWhatsApp,
-      role: 'user',
-    });
-
-    // 3. Create the User membership (tenant_admin)
-    const membership = await User.create({
-      accountId: newAccount._id,
-      tenantId: newTenant._id,
-      role: 'tenant_admin',
-    });
-
-    // 4. Create a default Company for this new Enterprise
-    // With a slug, as /auth/register: the unique index takes a single project without one
-    const firstProjectName = String(projectName || '').trim() || tenantName;
-    const baseSlug = String(firstProjectName).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '') || 'proyecto';
-    const defaultCompany = await Company.create({
-      tenantId: newTenant._id,
-      name: firstProjectName,
-      slug: `${baseSlug}-${Date.now().toString().slice(-6)}`,
-      nit: nit,
-      address: tenantAddress,
-      phone: tenantPhone,
-      email: tenantEmail,
-      propertyType: propertyType || 'lotes',
-    });
-
-    // 5. Operix's welcome, from Operix's number; a failure never undoes the creation
-    const welcome = await sendWelcome(newTenant, { account: newAccount, passwordLink: true, actor: req.user });
+    // Operix's welcome, from Operix's number; a failure never undoes the creation.
+    // An existing account keeps its password: the welcome only links to the sign-in
+    const welcome = await sendWelcome(newTenant, { account, passwordLink: !existingAccount, actor: req.user });
 
     res.status(201).json({
       success: true,
       message: 'Enterprise and Admin created successfully',
       data: {
         tenant: newTenant,
-        admin: newAccount,
+        admin: account,
         membership,
         company: defaultCompany,
         welcome,

@@ -110,6 +110,10 @@ export const createCompany = async (req, res, next) => {
     if (!name) {
       return next(new AppError('Company name is required', 400));
     }
+    // req.user.businessType is the resolved tenant's, also the one a superadmin chose
+    if (req.user.businessType === 'residential_complex') {
+      return next(new AppError('Un conjunto tiene un solo proyecto. Las torres se crean como parte de él.', 409));
+    }
     // The superadmin creates the project in the inmobiliaria it names (tenantMiddleware set it as the
     // context); without one it would land in the platform's own tenant
     if (req.user.role === 'superadmin' && !req.body.tenantId) {
