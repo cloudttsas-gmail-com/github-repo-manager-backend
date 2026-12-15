@@ -88,7 +88,7 @@ router.put('/policy', ...projectScope, async (req, res, next) => {
     if (scope === 'tenant' && !AGENCY_EDITORS.includes(req.user.role)) {
       return res.status(403).json({ success: false, message: 'Solo el dueño de la inmobiliaria cambia sus valores por defecto.' });
     }
-    if (scope === 'project' && !hasPermission(req.user.role, PERMISSIONS.CONFIG_TENANT)) {
+    if (scope === 'project' && !hasPermission(req.user.role, PERMISSIONS.CONFIG_TENANT, req.user.businessType)) {
       return res.status(403).json({ success: false, message: 'No tienes permiso para configurar el proyecto.' });
     }
     const [tenant, company, usury] = await Promise.all([
