@@ -5,6 +5,7 @@ import Contract, { CONTRACT_TERMINATED, NOT_TERMINATED } from '../models/Contrac
 import { protect, checkPermission } from '../middleware/auth.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { logAudit } from '../utils/auditLogger.js';
 
@@ -29,6 +30,7 @@ const router = express.Router();
 // All client routes require auth + tenant
 router.use(protect);
 router.use(tenantMiddleware);
+router.use(requireBusinessType('real_estate'));
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

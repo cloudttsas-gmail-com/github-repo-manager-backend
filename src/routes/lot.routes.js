@@ -19,6 +19,7 @@ import {
 import { protect, checkPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import upload from '../middleware/upload.js';
 import validate from '../middleware/validate.js';
@@ -38,6 +39,7 @@ router.get('/catalog/:companyId', getLotsPublic);
 // Protected routes
 router.use(protect);
 router.use(tenantMiddleware);
+router.use(requireBusinessType('real_estate'));
 
 // All lot operations require company context
 router.route('/')

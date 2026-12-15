@@ -2,12 +2,14 @@ import express from 'express';
 import KnowledgeBase from '../models/KnowledgeBase.js';
 import { protect } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 
 const router = express.Router();
 
 router.use(protect);
 router.use(tenantMiddleware);
+router.use(requireBusinessType('real_estate'));
 
 /**
  * GET /api/knowledge?companyId=xxx&categoria=pagos&search=...

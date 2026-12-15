@@ -15,12 +15,14 @@ import {
 import { protect, checkPermission, checkAnyPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 
 const router = express.Router();
 
 router.use(protect);
 router.use(tenantMiddleware);
+router.use(requireBusinessType('real_estate'));
 router.use(companyMiddleware);
 
 // Contract templates of the active project: whoever configures the project edits them; those who

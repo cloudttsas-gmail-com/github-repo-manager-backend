@@ -5,6 +5,7 @@ import Contract from '../models/Contract.js';
 import CollectionAction, { ACTION_CHANNELS, ACTION_RESULTS } from '../models/CollectionAction.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
+import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { parseBusinessDate } from '../utils/dates.js';
@@ -15,6 +16,7 @@ const router = express.Router();
 
 router.use(protect);
 router.use(tenantMiddleware);
+router.use(requireBusinessType('real_estate'));
 
 /** Installments an agreement can have */
 const MAX_INSTALLMENTS = 12;
