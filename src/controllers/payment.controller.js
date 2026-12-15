@@ -319,7 +319,6 @@ export const approvePayment = async (req, res, next) => {
     }
 
     const applied = [];
-    const notifyQuotaIds = [];
     let unapplied = 0;
     try {
       if (!claimed.receiptNumber) {
@@ -330,9 +329,8 @@ export const approvePayment = async (req, res, next) => {
         // A payment created from quotas that already had the money (legacy migration):
         // approving it only confirms it
         applied.push(...attempt.quotas.map((q) => ({ quotaId: q.quotaId, amount: q.amount })));
-        notifyQuotaIds.push(...attempt.quotas.map((q) => q.quotaId));
         await Quota.updateMany(
-          { _id: { $in: notifyQuotaIds }, tenantId, companyId },
+          { _id: { $in: applied.map((entry) => entry.quotaId) }, tenantId, companyId },
           { $set: { receiptNumber: claimed.receiptNumber } },
         );
       } else {
@@ -370,7 +368,6 @@ export const approvePayment = async (req, res, next) => {
               receiptNumber: claimed.receiptNumber,
             },
           });
-          notifyQuotaIds.push(...result.notifyQuotaIds);
           unapplied += result.unapplied;
         }
       }
@@ -409,7 +406,7 @@ export const approvePayment = async (req, res, next) => {
     // Send notifications
     try {
       const { sendConsolidatedPaymentNotifications } = await import('../utils/consolidatedNotifications.js');
-      await sendConsolidatedPaymentNotifications(req, notifyQuotaIds, companyId, claimed);
+      await sendConsolidatedPaymentNotifications(req, applied.map((entry) => entry.quotaId), companyId, claimed);
     } catch (notificationError) {
       console.error('[LOG][APPROVE_PAYMENT] Error al enviar notificaciones consolidadas:', notificationError);
     }
@@ -633,7 +630,7 @@ export const registerManualPayment = async (req, res, next) => {
 
     // Admin payments are auto-approved. If there is a payment excess, it cascades sequentially.
     const quotaPendingValue = quota.value - (quota.amountPaid || 0);
-    const { applied: quotasToRecord, notifyQuotaIds: paidQuotasAccumulator, unapplied } = toQuotas > 0
+    const { applied: quotasToRecord, unapplied } = toQuotas > 0
       ? await applyPaymentToQuotas({
         startQuota: quota,
         amount: toQuotas,
@@ -649,7 +646,7 @@ export const registerManualPayment = async (req, res, next) => {
         },
       })
       // All of it went to interest: the payment still points to the quota it was made for
-      : { applied: [{ quotaId: quota._id, amount: 0 }], notifyQuotaIds: [quota._id], unapplied: 0 };
+      : { applied: [{ quotaId: quota._id, amount: 0 }], unapplied: 0 };
 
     // Immediately create the PaymentAttempt as approved
     let manualAttempt = null;
@@ -687,7 +684,7 @@ export const registerManualPayment = async (req, res, next) => {
 
     try {
       const { sendConsolidatedPaymentNotifications } = await import('../utils/consolidatedNotifications.js');
-      await sendConsolidatedPaymentNotifications(req, paidQuotasAccumulator, companyId, manualAttempt);
+      await sendConsolidatedPaymentNotifications(req, quotasToRecord.map((entry) => entry.quotaId), companyId, manualAttempt);
     } catch (error) {
       console.error('[LOG][REGISTER_MANUAL_PAYMENT] Error sending consolidated notifications:', error);
     }
@@ -712,7 +709,7 @@ export const registerManualPayment = async (req, res, next) => {
         bank, 
         cuotaNumber: quota.number,
         paymentMethod,
-        approvedCount: paidQuotasAccumulator.length
+        approvedCount: quotasToRecord.length
       }
     });
 

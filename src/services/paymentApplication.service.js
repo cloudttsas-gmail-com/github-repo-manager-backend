@@ -20,14 +20,12 @@ export const isAppliedToQuotas = (attempt) => {
  * Applies a payment to a contract: first to startQuota, then the excess in cascade to the
  * next pending or overdue quotas of the same contract (initial quotas first, then by number).
  * `applied` is filled as each quota is saved, so a caller can revert a partial application.
- * Returns the applied entries ({ quotaId, amount }), the quotas to notify (the start quota and
- * the ones fully paid by the cascade) and the amount left over once the contract is paid.
+ * Returns the applied entries ({ quotaId, amount }) and the amount left over once the contract is paid.
  */
 export const applyPaymentToQuotas = async ({ startQuota, amount, tenantId, companyId, payment, applied = [] }) => {
-  const notifyQuotaIds = [];
   let remaining = amount;
 
-  const credit = async (quota, observations, isStart) => {
+  const credit = async (quota, observations) => {
     // A cancelled quota (terminated contract) never takes money
     if (quota.status === QUOTA_CANCELLED) return;
     const pending = Math.max(0, quota.value - (quota.amountPaid || 0));
@@ -45,11 +43,10 @@ export const applyPaymentToQuotas = async ({ startQuota, amount, tenantId, compa
     await quota.save();
 
     applied.push({ quotaId: quota._id, amount: part });
-    if (isStart || quota.status === 'pagado') notifyQuotaIds.push(quota._id);
     remaining -= part;
   };
 
-  await credit(startQuota, payment.observations, true);
+  await credit(startQuota, payment.observations);
 
   if (remaining > 0) {
     const nextQuotas = await Quota.find({
@@ -62,7 +59,7 @@ export const applyPaymentToQuotas = async ({ startQuota, amount, tenantId, compa
 
     for (const quota of nextQuotas) {
       if (remaining <= 0) break;
-      await credit(quota, `${payment.observations || ''} (Abono por excedente de la cuota #${startQuota.number})`.trim(), false);
+      await credit(quota, `${payment.observations || ''} (Abono por excedente de la cuota #${startQuota.number})`.trim());
     }
   }
 
@@ -70,7 +67,7 @@ export const applyPaymentToQuotas = async ({ startQuota, amount, tenantId, compa
   // still points to the quota it was made for
   if (applied.length === 0) applied.push({ quotaId: startQuota._id, amount: 0 });
 
-  return { applied, notifyQuotaIds, unapplied: remaining };
+  return { applied, unapplied: remaining };
 };
 
 /**

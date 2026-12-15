@@ -8,15 +8,14 @@ import { quotaLabel } from '../services/statementSummary.service.js';
 import { publicLinkUrl, signReceiptUrl } from './publicLinks.js';
 
 /**
- * Send a single consolidated notification when multiple quotas are paid/processed in cascade.
+ * Send a single consolidated notification for a payment, with every quota it was recorded on.
  * `attempt` (the payment) gives the receipt of the whole payment and what it put on each quota,
  * partial ones included; without it, the first quota's receipt and what each quota has paid.
  */
-export const sendConsolidatedPaymentNotifications = async (req, paidQuotaIds, companyId, attempt = null) => {
+export const sendConsolidatedPaymentNotifications = async (req, quotaIds, companyId, attempt = null) => {
   try {
-    if (!paidQuotaIds || paidQuotaIds.length === 0) return false;
+    if (!quotaIds || quotaIds.length === 0) return false;
 
-    const quotaIds = attempt ? attempt.quotas.map((entry) => entry.quotaId) : paidQuotaIds;
     const quotas = await Quota.find({ _id: { $in: quotaIds } })
       .populate({
         path: 'contract',
