@@ -1,6 +1,7 @@
 import Company, { WHATSAPP_CONNECTION_FIELDS } from '../models/Company.js';
 import Tenant from '../models/Tenant.js';
 import AppError from '../utils/AppError.js';
+import { businessTypeOf } from '../config/businessTypes.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { validatePricing } from '../services/pricingRules.js';
 import { loadPlans } from '../services/pricing.service.js';
@@ -13,13 +14,13 @@ import { loadPlans } from '../services/pricing.service.js';
 export const getCompanies = async (req, res, next) => {
   try {
     if (req.user.role === 'superadmin' && req.query.scope === 'all') {
-      const tenants = await Tenant.find({}, 'name status').lean();
+      const tenants = await Tenant.find({}, 'name status businessType').lean();
       const tenantById = new Map(tenants.map((t) => [String(t._id), t]));
       const companies = (await Company.find({}).sort({ name: 1 }))
         .filter((c) => tenantById.has(String(c.tenantId)))
         .map((c) => {
           const tenant = tenantById.get(String(c.tenantId));
-          return { ...c.toJSON(), tenantName: tenant.name, tenantStatus: tenant.status };
+          return { ...c.toJSON(), tenantName: tenant.name, tenantStatus: tenant.status, tenantBusinessType: businessTypeOf(tenant) };
         });
       return res.json({ success: true, data: { companies } });
     }

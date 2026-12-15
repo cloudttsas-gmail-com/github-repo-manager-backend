@@ -3,6 +3,7 @@ import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import Company from '../models/Company.js';
 import AppError from '../utils/AppError.js';
+import { businessTypeOf } from '../config/businessTypes.js';
 import { notifyStatusChange, sendWelcome, whatsappNumber } from '../services/tenantMessages.service.js';
 
 /**
@@ -135,11 +136,17 @@ export const updateTenant = async (req, res, next) => {
       address,
       phone,
       email,
+      businessType,
     } = req.body;
 
     const tenant = await Tenant.findById(id);
     if (!tenant) {
       return next(new AppError('Tenant not found', 404));
+    }
+
+    // Fixed at creation: the same value is harmless, another one is refused before saving anything
+    if (businessType !== undefined && businessType !== businessTypeOf(tenant)) {
+      return next(new AppError('El tipo de negocio no se puede cambiar después de crear la empresa.', 400));
     }
 
     const statusBefore = tenant.status;
