@@ -20,7 +20,9 @@ import { collectionLedger, contractPaid, siigoPaid, incompletePlans } from './co
  *   money (partial payments). They are marked approved, as the quota already shows them.
  * - siigo_to_quotas: Siigo's money of 2024 and 2025 beyond what the quotas hold is put on the
  *   oldest unpaid quotas (initial first, then by number) as one approved payment with no known date,
- *   so the quotas, the arrears and the statement show the balance Siigo says.
+ *   so the quotas, the arrears and the statement show the balance Siigo says. What no unpaid quota
+ *   can take (a plan that doesn't reach the contract value) stays as Siigo money with no month;
+ *   running the fix again once the plan is completed puts it on the new quotas.
  *
  * Plans that don't reach the contract value are not fixed here: they go to Pendientes, for the
  * people who can edit the plan.
@@ -246,8 +248,9 @@ export const fixProject = async (companyId, { fixes = [], dryRun = true, userId 
         contractId: contract._id,
         clientId: contract.client,
         quotas: parts.map(({ quotaId, amount }) => ({ quotaId, amount })),
-        amount: gap,
-        unappliedAmount: left > 0 ? left : 0,
+        // Only what lands on quotas: the rest stays as Siigo money (no month) until the plan is
+        // completed, and running this fix again puts it on the new quotas
+        amount: used,
         paymentType: 'OTRO',
         banco: 'Siigo (años anteriores)',
         paymentMethod: 'Siigo',

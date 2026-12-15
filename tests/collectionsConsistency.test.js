@@ -325,3 +325,46 @@ describe('Salud de datos: diagnosis and fixes, dry run first', () => {
     expect(exported.statusCode).toBe(200);
   });
 });
+
+// Siigo says more was paid than the unpaid quotas can take (the plan doesn't reach the value)
+describe('Salud de datos: Siigo money beyond the plan stays as Siigo money', () => {
+  let owner;
+  let platform;
+  let rootToken;
+  const root = (req) => req.set('Authorization', `Bearer ${rootToken}`);
+
+  afterAll(async () => {
+    await AuditLog.deleteMany({ action: 'DATA_HEALTH_FIX', targetId: owner?.companyId });
+    await cleanTenant(owner?.tenantId);
+    await Tenant.deleteMany({ _id: platform?._id });
+    await User.deleteMany({ tenantId: platform?._id });
+    await UserAccount.deleteMany({ email: /consistency\.test$/ });
+  });
+
+  it('puts on the quotas only what they can take; the payment records just that, and running again changes nothing', async () => {
+    owner = await register('siigoplan');
+    const scope = { tenantId: owner.tenantId, companyId: owner.companyId };
+    platform = await Tenant.create({ name: `System Platform B ${stamp}`, status: 'active' });
+    const account = await UserAccount.create({ email: `root2.${stamp}@consistency.test`, passwordHash: password, fullName: 'Root', role: 'superadmin' });
+    const member = await User.create({ accountId: account._id, tenantId: platform._id, role: 'superadmin' });
+    rootToken = generateAccessToken({ accountId: account._id, userId: member._id, tenantId: platform._id, role: 'superadmin' });
+    const buyer = await Client.create({ ...scope, name: 'Comprador plan corto', idNumber: `P${stamp}`, phone: '3000000005' });
+    const contract = await Contract.create({ ...scope, client: buyer._id, lot: new mongoose.Types.ObjectId(), totalValue: 3000000, status: 'ACTIVO', recaudadoSiigo2025: 2000000 });
+    await Quota.create({ ...scope, contract: contract._id, number: 1, type: 'normal', value: 1000000, amountPaid: 0, status: 'mora', dueDate: dayOf(-3, 10) });
+
+    const fix = () => root(request(app).post('/api/platform/data-health/fix'))
+      .send({ companyId: owner.companyId, fixes: ['siigo_to_quotas'], dryRun: false });
+    const first = await fix();
+    expect(first.body.data.fixes.siigo_to_quotas).toMatchObject({ contracts: 1, applied: 1000000, withoutQuotaToTake: 1000000 });
+    const payment = await PaymentAttempt.findOne({ companyId: owner.companyId, source: 'siigo' }).lean();
+    expect(payment).toMatchObject({ amount: 1000000, dateUnknown: true });
+    expect(payment.unappliedAmount || 0).toBe(0);
+
+    const summary = await root(request(app).get(`/api/dashboard/summary?companyId=${owner.companyId}`));
+    expect(summary.body.data.cartera).toMatchObject({ totalRecaudado: 2000000, saldoVencido: 0, saldoSinPlan: 1000000 });
+
+    const again = await fix();
+    expect(again.body.data.fixes.siigo_to_quotas).toMatchObject({ applied: 0 });
+    expect(await PaymentAttempt.countDocuments({ companyId: owner.companyId, source: 'siigo' })).toBe(1);
+  });
+});
