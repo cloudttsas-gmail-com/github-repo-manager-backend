@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE } from '../config/businessTypes.js';
 
 /**
  * An Operix plan charged per project (Administración › Plataforma › Planes). Global, one document per
@@ -17,6 +18,8 @@ const tiersSchema = new mongoose.Schema({
 const pricingPlanSchema = new mongoose.Schema({
   key: { type: String, required: true, unique: true, trim: true, lowercase: true },
   name: { type: String, required: true, trim: true, maxlength: 40 },
+  // The product the plan is charged to; plans stored before the field existed are real estate
+  businessType: { type: String, enum: BUSINESS_TYPES, default: DEFAULT_BUSINESS_TYPE },
   order: { type: Number, default: 0 },
   active: { type: Boolean, default: true },
   base: { type: Number, required: true, min: 0 },

@@ -5,7 +5,8 @@ import Tenant from '../models/Tenant.js';
 import Lot from '../models/Lot.js';
 import Contract, { NOT_TERMINATED } from '../models/Contract.js';
 import Quota, { UNPAID_QUOTA_STATUSES } from '../models/Quota.js';
-import { DEFAULT_PRICING_PLANS, projectCharge } from './pricingRules.js';
+import { businessTypeOf } from '../config/businessTypes.js';
+import { DEFAULT_PRICING_PLANS, plansFor, projectCharge } from './pricingRules.js';
 
 /**
  * Operix plans per project: the database side of services/pricingRules.js (seed of the plans, active
@@ -28,15 +29,18 @@ export const ensurePricingPlans = async () => {
   return { created: result?.upsertedCount || 0 };
 };
 
-/** Every plan, in order; seeds the initial ones if one of them is missing. */
-export const loadPlans = async () => {
+/**
+ * The plans of one product, in order (every plan when `businessType` is omitted). Seeds the initial ones
+ * if one of them is missing; they are real estate plans, so a residential complex starts without any.
+ */
+export const loadPlans = async (businessType) => {
   let plans = await PricingPlan.find().sort({ order: 1, key: 1 }).lean();
   const keys = new Set(plans.map((p) => p.key));
   if (DEFAULT_PRICING_PLANS.some((p) => !keys.has(p.key))) {
     await ensurePricingPlans();
     plans = await PricingPlan.find().sort({ order: 1, key: 1 }).lean();
   }
-  return plans;
+  return businessType ? plansFor(plans, businessType) : plans;
 };
 
 /**
@@ -108,6 +112,9 @@ export const activeUnitsByCompany = async (companyIds) => {
 
 const EMPTY_UNITS = { total: 0, disponible: 0, separado: 0, vendido: 0 };
 
+// A residential complex has no billable units yet (phase 1 counts its apartments), whatever lots exist
+const unitsOf = (businessType, units, companyId) => (businessType === 'residential_complex' ? EMPTY_UNITS : units.get(String(companyId)) || EMPTY_UNITS);
+
 /**
  * Every project of every inmobiliaria with its active units, mode, effective plan and monthly
  * estimate (Plataforma › Planes). Inactive projects are listed but left out of the total.
@@ -118,33 +125,40 @@ export const listProjectCharges = async () => {
     Company.find().select('name slug tenantId status propertyType pricing createdAt').sort({ name: 1 }).lean(),
   ]);
   const [tenants, units] = await Promise.all([
-    Tenant.find({ _id: { $in: [...new Set(companies.map((c) => String(c.tenantId)))] } }).select('name').lean(),
+    Tenant.find({ _id: { $in: [...new Set(companies.map((c) => String(c.tenantId)))] } }).select('name businessType').lean(),
     activeUnitsByCompany(),
   ]);
   const tenantNames = new Map(tenants.map((t) => [String(t._id), t.name]));
+  const tenantTypes = new Map(tenants.map((t) => [String(t._id), businessTypeOf(t)]));
 
   const projects = companies.map((c) => {
-    const activeUnits = units.get(String(c._id)) || EMPTY_UNITS;
+    const businessType = tenantTypes.get(String(c.tenantId)) || businessTypeOf(null);
+    const activeUnits = unitsOf(businessType, units, c._id);
     return {
       _id: c._id,
       name: c.name,
       slug: c.slug,
       status: c.status,
       propertyType: c.propertyType,
+      businessType,
       tenantId: c.tenantId,
       tenantName: tenantNames.get(String(c.tenantId)) || null,
       activeUnits,
       pricing: c.pricing?.mode ? c.pricing : { mode: 'auto' },
-      charge: projectCharge(plans, c.pricing, activeUnits.total),
+      charge: projectCharge(plansFor(plans, businessType), c.pricing, activeUnits.total),
     };
   });
   const monthlyTotal = projects.filter((p) => p.status !== 'inactive').reduce((sum, p) => sum + p.charge.total, 0);
   return { projects, monthlyTotal };
 };
 
+/** The business type of the tenant a project belongs to. */
+export const businessTypeOfCompany = async (company) => businessTypeOf(await Tenant.findById(company.tenantId).select('businessType').lean());
+
 /** One project's row of listProjectCharges. */
 export const projectChargeOf = async (company) => {
-  const plans = await loadPlans();
-  const units = (await activeUnitsByCompany([company._id])).get(String(company._id)) || EMPTY_UNITS;
+  const businessType = await businessTypeOfCompany(company);
+  const plans = await loadPlans(businessType);
+  const units = unitsOf(businessType, await activeUnitsByCompany([company._id]), company._id);
   return { activeUnits: units, charge: projectCharge(plans, company.pricing, units.total) };
 };

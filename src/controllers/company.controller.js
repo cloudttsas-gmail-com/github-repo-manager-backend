@@ -123,7 +123,7 @@ export const createCompany = async (req, res, next) => {
     // Only the superadmin chooses the Operix plan of a new project; otherwise it starts in auto
     let chosen = { mode: 'auto' };
     if (req.user.role === 'superadmin' && req.body.pricing) {
-      const checked = validatePricing(req.body.pricing, await loadPlans());
+      const checked = validatePricing(req.body.pricing, await loadPlans(req.user.businessType));
       if (checked.errors.length) return next(new AppError(checked.errors.join('. '), 400));
       chosen = checked.pricing;
     }

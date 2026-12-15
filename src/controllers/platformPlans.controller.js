@@ -3,8 +3,9 @@ import PricingPlan from '../models/PricingPlan.js';
 import Company from '../models/Company.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
-import { crossovers, quote, validatePlanChanges, validatePricing } from '../services/pricingRules.js';
-import { loadPlans, listProjectCharges, projectChargeOf } from '../services/pricing.service.js';
+import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE } from '../config/businessTypes.js';
+import { crossovers, quote, validateNewPlan, validatePlanChanges, validatePricing } from '../services/pricingRules.js';
+import { businessTypeOfCompany, loadPlans, listProjectCharges, projectChargeOf } from '../services/pricing.service.js';
 
 /**
  * Administración › Plataforma › Planes (superadmin only, see platformPlans.routes.js): Operix plans per
@@ -23,24 +24,57 @@ const pricingOf = (company) => {
   return { mode: p.mode, ...(p.planKey && { planKey: p.planKey }), ...(p.custom && Object.keys(p.custom).length && { custom: p.custom }) };
 };
 
-/** GET /api/platform/plans: every plan in order and where each flat plan starts paying off. */
+/** The product asked for in the query (real estate when omitted), or null if it is unknown. */
+const queryBusinessType = (req) => {
+  const { businessType = DEFAULT_BUSINESS_TYPE } = req.query;
+  return BUSINESS_TYPES.includes(businessType) ? businessType : null;
+};
+
+/** GET /api/platform/plans?businessType=: the plans of a product in order and where each flat plan starts paying off. */
 export const listPlans = async (req, res, next) => {
   try {
-    const plans = await loadPlans();
+    const businessType = queryBusinessType(req);
+    if (!businessType) return next(new AppError('El tipo de negocio no es válido', 400));
+    const plans = await loadPlans(businessType);
     res.json({ success: true, data: { plans, crossovers: crossovers(plans) } });
   } catch (error) {
     next(error);
   }
 };
 
-/** GET /api/platform/plans/quote?units=: cost of every active plan for the units and the best one. */
+/** GET /api/platform/plans/quote?units=&businessType=: cost of every active plan of a product for the units and the best one. */
 export const quotePlans = async (req, res, next) => {
   try {
+    const businessType = queryBusinessType(req);
+    if (!businessType) return next(new AppError('El tipo de negocio no es válido', 400));
     const units = Number(req.query.units);
     if (!Number.isInteger(units) || units < 0 || units > MAX_QUOTE_UNITS) {
       return next(new AppError(`Escribe un número entero de unidades entre 0 y ${MAX_QUOTE_UNITS}`, 400));
     }
-    res.json({ success: true, data: quote(await loadPlans(), units) });
+    res.json({ success: true, data: quote(await loadPlans(businessType), units) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** POST /api/platform/plans: creates a plan of a product; the audit log keeps the values. */
+export const createPlan = async (req, res, next) => {
+  try {
+    const { plan: values, errors } = validateNewPlan(req.body || {}, await loadPlans());
+    if (errors.length) return next(new AppError(errors.join('. '), 400));
+
+    let plan;
+    try {
+      plan = await PricingPlan.create({ ...values, updatedBy: req.user.accountId || req.user._id });
+    } catch (error) {
+      // Two creations at the same time with the same name
+      if (error.code === 11000) return next(new AppError('Ya existe un plan con ese nombre', 400));
+      throw error;
+    }
+    const { key, name, ...after } = values;
+    await audit(req, 'CREATE_PLAN', plan.key, { name: plan.name, before: null, after });
+
+    res.status(201).json({ success: true, data: { plan } });
   } catch (error) {
     next(error);
   }
@@ -89,7 +123,7 @@ export const setProjectPlan = async (req, res, next) => {
     const company = await Company.findById(req.params.id);
     if (!company) return next(new AppError('Proyecto no encontrado', 404));
 
-    const { pricing, errors } = validatePricing(req.body || {}, await loadPlans());
+    const { pricing, errors } = validatePricing(req.body || {}, await loadPlans(await businessTypeOfCompany(company)));
     if (errors.length) return next(new AppError(errors.join('. '), 400));
 
     const before = pricingOf(company);
