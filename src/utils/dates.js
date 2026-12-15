@@ -25,7 +25,8 @@ export const MONTH_NAMES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio
 const MONTH_SHORT = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEPT', 'OCT', 'NOV', 'DIC'];
 
 /** YYYY-MM-DD of an instant in Bogotá. */
-export const bogotaYmd = (date = new Date()) => new Date(date).toLocaleDateString('en-CA', { timeZone: TIME_ZONE });
+export const bogotaYmd = (date = new Date()) => new Date(date).toLocaleDateString('en-CA', { timeZone: TIME_ZONE })
+  .replace(/^\d{1,3}(?=-)/, (y) => y.padStart(4, '0')); // a year under 1000 (a wrong imported date) keeps 4 digits
 
 /** Midnight in Bogotá of a YYYY-MM-DD day. */
 export const bogotaDayStart = (ymd) => new Date(`${ymd}T00:00:00-05:00`);

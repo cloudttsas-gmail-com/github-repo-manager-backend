@@ -46,7 +46,8 @@ export const colombianHolidays = (y) => {
 /** YYYY-MM-DD of an instant in Bogotá; a YYYY-MM-DD string is returned as it is. */
 const toDay = (value) => {
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
-  return new Date(value).toLocaleDateString('en-CA', { timeZone: TIME_ZONE });
+  // A year under 1000 comes out as «206-03-15»: padded, so a wrong imported date never breaks the day math
+  return new Date(value).toLocaleDateString('en-CA', { timeZone: TIME_ZONE }).replace(/^\d{1,3}(?=-)/, (y) => y.padStart(4, '0'));
 };
 const dayToUtc = (ymd) => new Date(`${ymd}T00:00:00Z`);
 const shiftDay = (ymd, days) => addDays(dayToUtc(ymd), days).toISOString().slice(0, 10);

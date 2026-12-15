@@ -28,7 +28,8 @@ import { graceRules } from './businessCalendar.service.js';
 const TIME_ZONE = 'America/Bogota';
 
 /** YYYY-MM-DD of a date in Bogotá. */
-export const bogotaDay = (date) => new Date(date).toLocaleDateString('en-CA', { timeZone: TIME_ZONE });
+export const bogotaDay = (date) => new Date(date).toLocaleDateString('en-CA', { timeZone: TIME_ZONE })
+  .replace(/^\d{1,3}(?=-)/, (y) => y.padStart(4, '0')); // a year under 1000 (a wrong imported date) keeps 4 digits
 
 /** Midnight in Bogotá of the day `now` falls on; earlier due dates are overdue. */
 export const startOfBogotaDay = (now = new Date()) => new Date(`${bogotaDay(now)}T00:00:00-05:00`);
