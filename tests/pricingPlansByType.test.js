@@ -87,9 +87,17 @@ describe('Pricing plans by business type', () => {
         businessType: 'residential_complex', key: 'conjunto-premium-unico', name: 'Premium Único', order: 2, active: true,
         base: 150000, includedUnits: 60, extraUnit: 2000, executives: 1, users: 5,
       });
-      const estate = validateNewPlan({ businessType: 'real_estate', name: 'Plus', base: 1, includedUnits: 1 }, plans);
+      const estate = validateNewPlan({ businessType: 'real_estate', name: 'Plus', base: 1, includedUnits: 1, extraUnit: 0 }, plans);
       expect(estate.plan).toMatchObject({ key: 'plus', order: 5, extraUnit: 0, executives: 0, users: 0 });
 
+      // A missing extra unit price would mean free units: it is required, an explicit 0 is valid
+      for (const businessType of ['real_estate', 'residential_complex']) {
+        const { extraUnit, ...withoutExtra } = { ...basic, businessType, name: 'Sin extra' };
+        expect(validateNewPlan(withoutExtra, plans).errors).toEqual(['extraUnit debe ser un número entero mayor o igual a 0']);
+        expect(validateNewPlan({ ...withoutExtra, extraUnit: 0 }, plans).errors).toEqual([]);
+      }
+      // Only the key collides (another product's plan has it): the key gets a suffix
+      expect(validateNewPlan({ ...basic, businessType: 'real_estate', name: 'Conjunto Básico' }, plans).plan.key).toBe('conjunto-basico-2');
       expect(validateNewPlan({ ...basic, name: 'BASICO' }, plans).errors).toEqual(['Ya existe un plan con ese nombre']);
       expect(validateNewPlan({ ...basic, name: 'Torre' }, plans).errors).toEqual([]);
       expect(validateNewPlan({ ...basic, businessType: 'other' }, plans).errors).toEqual(['El tipo de negocio no es válido']);
@@ -163,6 +171,22 @@ describe('Pricing plans by business type', () => {
     expect(estate.statusCode).toBe(201);
     expect(estate.body.data.plan).toMatchObject({ key: 'basico', order: 5 });
     await PricingPlan.deleteOne({ key: 'basico' });
+  });
+
+  it('PUT refuses a name already used in the product, but not the plan own name or another product name', async () => {
+    const put = (key, body) => ctx.superadmin(request(app).put(`${POST}/${key}`)).send(body);
+    expect((await put('cimiento', { name: 'ESTRUCTURA' })).statusCode).toBe(400);
+    expect((await put('cimiento', { name: 'Cimiento' })).statusCode).toBe(200);
+    expect((await put('cimiento', { name: 'CIMIENTO', base: 490000 })).statusCode).toBe(200);
+    expect((await put('conjunto-basico', { name: 'Cimiento' })).statusCode).toBe(200);
+    expect((await put('conjunto-basico', { name: 'Básico' })).statusCode).toBe(200);
+  });
+
+  it('two parallel POSTs with the same name give one 201 and one 400', async () => {
+    const send = () => ctx.superadmin(request(app).post(POST)).send({ ...basic, name: 'Plan extra' });
+    const statuses = (await Promise.all([send(), send()])).map((r) => r.statusCode).sort();
+    expect(statuses).toEqual([201, 400]);
+    expect(await PricingPlan.countDocuments({ key: 'conjunto-plan-extra' })).toBe(1);
   });
 
   it('a cheaper residential plan never changes a real estate project, and the other way round', async () => {
