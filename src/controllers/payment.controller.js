@@ -738,31 +738,32 @@ export const resendReceipt = async (req, res, next) => {
     const { tenantId, companyId } = req.user;
     const { id: paramId } = req.params;
 
-    let quota = await Quota.findOne({ _id: paramId, tenantId, companyId });
+    const quota = await Quota.findOne({ _id: paramId, tenantId, companyId });
+    let attempt = null;
 
     if (!quota) {
       // Check if paramId belongs to a PaymentAttempt
-      const attempt = await PaymentAttempt.findOne({ _id: paramId, tenantId, companyId });
+      attempt = await PaymentAttempt.findOne({ _id: paramId, tenantId, companyId });
       if (attempt) {
         if (attempt.status !== 'APROBADO') {
           return next(new AppError('Solo se pueden reenviar recibos de pagos aprobados', 400));
         }
-        const quotaId = attempt.quotas?.[0]?.quotaId;
-        if (quotaId) {
-          quota = await Quota.findOne({ _id: quotaId, tenantId, companyId });
-        }
       }
     }
 
-    if (!quota) {
+    if (!quota && !attempt) {
       return next(new AppError('Pago no encontrado', 404));
     }
 
-    if (quota.status !== 'pagado') {
+    if (quota && quota.status !== 'pagado') {
       return next(new AppError('Solo se pueden reenviar recibos de pagos aprobados', 400));
     }
 
-    const sent = await sendPaymentNotifications(req, quota._id, companyId);
+    // A payment is resent whole, with every quota it reached
+    const { sendConsolidatedPaymentNotifications } = await import('../utils/consolidatedNotifications.js');
+    const sent = attempt
+      ? await sendConsolidatedPaymentNotifications(req, attempt.quotas.map((entry) => entry.quotaId), companyId, attempt)
+      : await sendPaymentNotifications(req, quota._id, companyId);
     
     if (!sent) {
       return next(new AppError('No se pudo enviar el recibo. Verifique que el cliente tenga datos de contacto.', 400));
@@ -771,8 +772,8 @@ export const resendReceipt = async (req, res, next) => {
     await logAudit(req, {
       action: 'RESEND_RECEIPT',
       module: 'PAYMENTS',
-      targetId: quota._id,
-      details: { cuotaNumber: quota.number }
+      targetId: (quota || attempt)._id,
+      details: quota ? { cuotaNumber: quota.number } : { amount: attempt.amount, receiptNumber: attempt.receiptNumber },
     });
 
     res.json({

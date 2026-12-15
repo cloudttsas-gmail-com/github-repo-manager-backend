@@ -9,13 +9,15 @@ import { publicLinkUrl, signReceiptUrl } from './publicLinks.js';
 
 /**
  * Send a single consolidated notification when multiple quotas are paid/processed in cascade.
- * `attempt` (the payment) gives the receipt of the whole payment; without it, the first quota's.
+ * `attempt` (the payment) gives the receipt of the whole payment and what it put on each quota,
+ * partial ones included; without it, the first quota's receipt and what each quota has paid.
  */
 export const sendConsolidatedPaymentNotifications = async (req, paidQuotaIds, companyId, attempt = null) => {
   try {
     if (!paidQuotaIds || paidQuotaIds.length === 0) return false;
 
-    const quotas = await Quota.find({ _id: { $in: paidQuotaIds } })
+    const quotaIds = attempt ? attempt.quotas.map((entry) => entry.quotaId) : paidQuotaIds;
+    const quotas = await Quota.find({ _id: { $in: quotaIds } })
       .populate({
         path: 'contract',
         populate: [
@@ -40,17 +42,24 @@ export const sendConsolidatedPaymentNotifications = async (req, paidQuotaIds, co
     const statementUrl = publicLinkUrl('statement', contract._id, apiUrl);
 
     // Ensure all quotas have receiptUrl set
-    const totalAmount = quotas.reduce((sum, q) => sum + (q.amountPaid || q.value), 0);
-    const quotaDetailsList = [];
-
     for (const q of quotas) {
       const signedUrl = q.receiptUrl ? signReceiptUrl(q.receiptUrl) : publicLinkUrl('receipt', q._id, apiUrl);
       if (q.receiptUrl !== signedUrl) {
         q.receiptUrl = signedUrl;
         await Quota.findByIdAndUpdate(q._id, { receiptUrl: q.receiptUrl });
       }
-      quotaDetailsList.push(`${quotaLabel(q)}: $${(q.amountPaid || q.value).toLocaleString('es-CO', { maximumFractionDigits: 0 })}`);
     }
+
+    // What the payment covered: the late interest first, then each quota, then what no quota took
+    const paidOn = (q) => (attempt
+      ? attempt.quotas.reduce((sum, entry) => (String(entry.quotaId) === String(q._id) ? sum + entry.amount : sum), 0)
+      : q.amountPaid || q.value);
+    const rows = [
+      { label: 'Intereses de mora', amount: attempt?.lateInterestPaid || 0 },
+      ...quotas.map((q) => ({ label: quotaLabel(q), amount: paidOn(q), receiptUrl: q.receiptUrl })),
+      { label: 'Sin aplicar a cuotas', amount: attempt?.unappliedAmount || 0 },
+    ].filter((row) => row.amount > 0);
+    const totalAmount = attempt?.amount || rows.reduce((sum, row) => sum + row.amount, 0);
 
     // WhatsApp from the company's number, with the receipt of the whole payment attached
     if (client.phone) {
@@ -61,7 +70,7 @@ export const sendConsolidatedPaymentNotifications = async (req, paidQuotaIds, co
         notice: 'pago_recibido',
         values: {
           clientName: client.name,
-          amount: money(attempt?.amount || totalAmount),
+          amount: money(totalAmount),
           date: shortDate(attempt?.fechaPago || firstQuota.paymentDate || new Date()),
           property: propertyName(contract.lot, company?.propertyType),
           receiptNumber: attempt?.receiptNumber || firstQuota.receiptNumber,
@@ -74,11 +83,11 @@ export const sendConsolidatedPaymentNotifications = async (req, paidQuotaIds, co
     // Send Consolidated Email
     if (client.email) {
       const subject = `Comprobante de Pago Consolidado - ${agency}`;
-      const quotaRowsHtml = quotas.map(q => `
+      const quotaRowsHtml = rows.map((row) => `
         <tr style="border-bottom: 1px solid #e2e8f0;">
-          <td style="padding: 10px; font-weight: bold;">${quotaLabel(q)}</td>
-          <td style="padding: 10px; text-align: right;">$${(q.amountPaid || q.value).toLocaleString('es-CO', { maximumFractionDigits: 0 })}</td>
-          <td style="padding: 10px; text-align: center;"><a href="${q.receiptUrl}" style="color: #0284c7; text-decoration: none; font-weight: bold;">Ver Recibo</a></td>
+          <td style="padding: 10px; font-weight: bold;">${row.label}</td>
+          <td style="padding: 10px; text-align: right;">$${row.amount.toLocaleString('es-CO', { maximumFractionDigits: 0 })}</td>
+          <td style="padding: 10px; text-align: center;">${row.receiptUrl ? `<a href="${row.receiptUrl}" style="color: #0284c7; text-decoration: none; font-weight: bold;">Ver Recibo</a>` : ''}</td>
         </tr>
       `).join('');
 
