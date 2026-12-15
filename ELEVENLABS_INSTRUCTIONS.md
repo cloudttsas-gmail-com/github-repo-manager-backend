@@ -1,5 +1,7 @@
 # ElevenLabs - Configuración del Agente de Llamadas IA
 
+> **En pausa.** Las rutas `/api/ai/agent-tools/*` se quitaron de la API el 15 de diciembre de 2026: no filtraban por inmobiliaria y aceptaban un secreto escrito en el código. Esta guía queda como referencia. Antes de reactivar el agente hay que rehacer las rutas con un secreto obligatorio y filtro por proyecto.
+
 Guía oficial para configurar el agente de voz en el Dashboard de ElevenLabs. Contiene el System Prompt, los esquemas JSON de las Tools y las directrices de comportamiento.
 
 ---
