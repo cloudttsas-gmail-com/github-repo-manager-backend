@@ -118,6 +118,20 @@ describe('Businesses of an account and switch-tenant', () => {
     });
   });
 
+  describe('a team account that is also a buyer in another tenant', () => {
+    it('omits that tenant from the list and refuses to switch to it', async () => {
+      const buyerOf = await User.create({ accountId: owner._id, tenantId: foreignTenant, role: 'cliente', clientId: new mongoose.Types.ObjectId() });
+      try {
+        const list = await request(app).get('/api/auth/businesses').set(bearer(tokenOf(ownerRe)));
+        expect(list.body.data.businesses.map((b) => b.tenantId)).not.toContain(foreignTenant);
+        const res = await request(app).post('/api/auth/switch-tenant').set(bearer(tokenOf(ownerRe))).send({ tenantId: foreignTenant });
+        expect(res.statusCode).toBe(403);
+      } finally {
+        await User.deleteOne({ _id: buyerOf._id });
+      }
+    });
+  });
+
   describe('POST /api/auth/switch-tenant', () => {
     const switchTo = (token, tenantId) => request(app).post('/api/auth/switch-tenant').set(bearer(token)).send({ tenantId });
 
@@ -163,6 +177,12 @@ describe('Businesses of an account and switch-tenant', () => {
       expect(jwt.verify(res.body.data.accessToken, process.env.JWT_SECRET).role).toBe('tenant_admin');
       const back = await switchTo(res.body.data.accessToken, String(root.tenantId));
       expect(jwt.verify(back.body.data.accessToken, process.env.JWT_SECRET).role).toBe('superadmin');
+    });
+
+    it('accepts the tenantId in uppercase hex, as select-tenant does', async () => {
+      const res = await switchTo(tokenOf(ownerRe), resTenant.toUpperCase());
+      expect(res.statusCode).toBe(200);
+      expect(jwt.verify(res.body.data.accessToken, process.env.JWT_SECRET).tenantId).toBe(resTenant);
     });
 
     it('refuses a business without access, an inactive access or a suspended business with 403', async () => {
