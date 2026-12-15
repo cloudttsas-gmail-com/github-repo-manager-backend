@@ -43,11 +43,16 @@ export const colombianHolidays = (y) => {
   return set;
 };
 
+// One formatter for every call: creating it is what takes the time, and these run once per quota
+const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE });
+
 /** YYYY-MM-DD of an instant in Bogotá; a YYYY-MM-DD string is returned as it is. */
 const toDay = (value) => {
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   // A year under 1000 comes out as «206-03-15»: padded, so a wrong imported date never breaks the day math
-  return new Date(value).toLocaleDateString('en-CA', { timeZone: TIME_ZONE }).replace(/^\d{1,3}(?=-)/, (y) => y.padStart(4, '0'));
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Invalid Date';
+  return dayFormat.format(date).replace(/^\d{1,3}(?=-)/, (y) => y.padStart(4, '0'));
 };
 const dayToUtc = (ymd) => new Date(`${ymd}T00:00:00Z`);
 const shiftDay = (ymd, days) => addDays(dayToUtc(ymd), days).toISOString().slice(0, 10);
