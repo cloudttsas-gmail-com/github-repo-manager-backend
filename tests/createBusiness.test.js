@@ -1,5 +1,6 @@
 import { jest } from '@jest/globals';
 import request from 'supertest';
+import mongoose from 'mongoose';
 
 // Nothing is sent: the welcome is recorded instead (what it was sent to and whether it carries a password link)
 const welcomes = [];
@@ -41,7 +42,13 @@ describe('Create a business for a new or an existing account', () => {
     tenantNames.push(body.tenantName);
     return sa(request(app).post('/api/tenants/create-with-admin')).send(body);
   };
-  const counts = async () => [await Tenant.countDocuments({ name: { $in: tenantNames } }), await User.countDocuments({}), await Company.countDocuments({})];
+  // Only this test's records: its tenants by name and the memberships of its accounts
+  const counts = async () => {
+    const tenants = await Tenant.find({ name: { $in: tenantNames } }).select('_id');
+    const accounts = await UserAccount.find({ email: /@create-business\.test$/ }).select('_id');
+    const ids = tenants.map((t) => t._id);
+    return [tenants.length, await User.countDocuments({ $or: [{ tenantId: { $in: ids } }, { accountId: { $in: accounts.map((a) => a._id) } }] }), await Company.countDocuments({ tenantId: { $in: ids } })];
+  };
 
   beforeAll(async () => {
     const reg = (email, key) => request(app).post('/api/auth/register').send({
@@ -200,9 +207,32 @@ describe('Create a business for a new or an existing account', () => {
   });
 
   it('lets a platform account (superadmin) be reused, as createUser does for a superadmin', async () => {
+    // Registration gives a plain membership: make it a real platform one
+    await User.updateOne({ accountId: (await UserAccount.findOne({ email: superEmail }))._id }, { role: 'superadmin' });
     const res = await create({ email: superEmail, useExistingAccount: true, fullName: undefined, password: undefined });
     expect(res.statusCode).toBe(201);
     expect(await UserAccount.countDocuments({ email: superEmail })).toBe(1);
+    const account = await UserAccount.findOne({ email: superEmail });
+    expect(await User.countDocuments({ accountId: account._id, role: 'superadmin' })).toBe(1);
+    const login = await request(app).post('/api/auth/login').send({ email: superEmail, password });
+    expect(login.body.data.requiresTenantSelection).toBe(true);
+    const names = login.body.data.memberships.map((m) => m.tenantName);
+    expect(names).toContain(`Seed super ${stamp}`);
+    expect(names).toContain(res.body.data.tenant.name);
+  });
+
+  it('keeps the owner phone when the transaction is retried after a transient error', async () => {
+    const email = `retry.${stamp}@create-business.test`;
+    await UserAccount.create({ email, passwordHash: password, fullName: 'Sin Celular' });
+    // The first attempt fails after the phone update; the driver runs the callback again
+    const error = new mongoose.mongo.MongoServerError({ message: 'transient' });
+    error.addErrorLabel('TransientTransactionError');
+    const spy = jest.spyOn(Company, 'create').mockImplementationOnce(async () => { throw error; });
+    const res = await create({ email, useExistingAccount: true, fullName: undefined, password: undefined });
+    spy.mockRestore();
+    expect(res.statusCode).toBe(201);
+    expect((await UserAccount.findOne({ email })).phone).toBe('+573001234567');
+    expect(res.body.data.admin.phone).toBe('+573001234567');
   });
 
   it('leaves no half-created records when the project or the tenant is invalid', async () => {

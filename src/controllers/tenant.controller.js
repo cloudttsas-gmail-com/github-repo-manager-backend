@@ -76,6 +76,9 @@ export const createTenantWithAdmin = async (req, res, next) => {
       return next(new AppError('Escribe el WhatsApp del administrador: un celular colombiano de 10 dígitos o un número con su indicativo (+).', 400));
     }
 
+    // Decided once, outside the transaction: a retried callback must not see a phone it never saved
+    const fillsPhone = Boolean(existingAccount) && !existingAccount.phone;
+
     const isComplex = businessType === 'residential_complex';
     // A complex has one project, named after it and always apartments; the body's project fields do not apply
     const firstProjectName = isComplex ? tenantName : (String(projectName || '').trim() || tenantName);
@@ -101,9 +104,9 @@ export const createTenantWithAdmin = async (req, res, next) => {
         if (existingAccount) {
           account = existingAccount;
           // Password, name and document stay as they are; the phone only fills a gap
-          if (!account.phone) {
-            await UserAccount.updateOne({ _id: account._id }, { phone: adminWhatsApp }, { session });
-            account.phone = adminWhatsApp;
+          if (fillsPhone) {
+            // The filter keeps a phone saved in the meantime
+            await UserAccount.updateOne({ _id: account._id, $or: [{ phone: { $exists: false } }, { phone: null }, { phone: '' }] }, { phone: adminWhatsApp }, { session });
           }
         } else {
           [account] = await UserAccount.create([{
@@ -136,6 +139,9 @@ export const createTenantWithAdmin = async (req, res, next) => {
     } finally {
       await session.endSession();
     }
+
+    // Set in memory only once the update is committed
+    if (fillsPhone) account.phone = adminWhatsApp;
 
     // Operix's welcome, from Operix's number; a failure never undoes the creation.
     // An existing account keeps its password: the welcome only links to the sign-in
