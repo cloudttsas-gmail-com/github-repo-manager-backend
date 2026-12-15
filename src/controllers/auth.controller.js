@@ -226,20 +226,8 @@ const consumeBuyerCode = async (otpToken, otpCode, purpose) => {
   return vToken;
 };
 
-/** Open the buyer session of one membership */
-const openBuyerSession = async (res, account, membership) => {
-  const payload = await buildTokenPayload(account, membership);
-  const accessToken = generateAccessToken(payload);
-  const refreshToken = generateRefreshToken(account._id);
-  setTokenCookies(res, accessToken, refreshToken);
-  return res.json({
-    success: true,
-    data: { user: buildUserResponse(account, membership), accessToken },
-  });
-};
-
-/** Open the team session of one membership: cookies and the user with a new access token */
-const openTeamSession = async (res, account, membership) => {
+/** Open the session of one membership (team or buyer): cookies and the user with a new access token */
+const openSession = async (res, account, membership) => {
   const payload = await buildTokenPayload(account, membership);
   const accessToken = generateAccessToken(payload);
   const refreshToken = generateRefreshToken(account._id);
@@ -427,7 +415,7 @@ export const verifyClientOtp = async (req, res, next) => {
     // Only a sign-in code opens the portal (not one asked for a payment or a statement)
     const vToken = await consumeBuyerCode(otpToken, otpCode, 'login');
     const { membership, account } = await buyerOfCode(vToken);
-    return openBuyerSession(res, account, membership);
+    return openSession(res, account, membership);
   } catch (error) {
     next(error);
   }
@@ -479,7 +467,7 @@ export const resetClientPassword = async (req, res, next) => {
     const withPassword = await UserAccount.findById(account._id).select('+passwordHash');
     withPassword.passwordHash = password;
     await withPassword.save({ validateBeforeSave: false });
-    return openBuyerSession(res, account, membership);
+    return openSession(res, account, membership);
   } catch (error) {
     next(error);
   }
@@ -525,7 +513,7 @@ export const switchClient = async (req, res, next) => {
     if (!account || account.status !== 'active') {
       return next(new AppError('Tu acceso al portal no está activo. Pídele ayuda a tu inmobiliaria.', 401));
     }
-    return openBuyerSession(res, account, membership);
+    return openSession(res, account, membership);
   } catch (error) {
     next(error);
   }
@@ -595,7 +583,7 @@ export const selectTenant = async (req, res, next) => {
       return next(new AppError('Esta inmobiliaria está suspendida', 403));
     }
 
-    return await openTeamSession(res, account, membership);
+    return await openSession(res, account, membership);
   } catch (error) {
     next(error);
   }
@@ -618,9 +606,9 @@ export const switchTenant = async (req, res, next) => {
       return next(new AppError('Tu cuenta no está activa. Inicia sesión de nuevo.', 401));
     }
     const membership = (await teamMembershipsOf(account._id))
-      .find((m) => String(m.tenantId._id) === tenantId);
+      .find((m) => m.tenantId._id.equals(tenantId));
     if (!membership) return next(new AppError('No tienes acceso activo a ese negocio', 403));
-    return await openTeamSession(res, account, membership);
+    return await openSession(res, account, membership);
   } catch (error) {
     next(error);
   }
