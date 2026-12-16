@@ -56,6 +56,10 @@ export const verifyRefreshToken = (token) => {
   return jwt.verify(token, process.env.JWT_REFRESH_SECRET);
 };
 
+/** A token issued before Operix replaced the account's password no longer opens anything (iat is in seconds). */
+export const isTokenReplaced = (decoded, account) => Boolean(account.passwordReplacedAt)
+  && decoded.iat * 1000 <= account.passwordReplacedAt.getTime();
+
 export const setTokenCookies = (res, accessToken, refreshToken) => {
   const isProduction = process.env.NODE_ENV === 'production';
   // If COOKIE_SECURE is explicitly false, respect it (useful for local testing with HTTPS if needed)

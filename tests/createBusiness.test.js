@@ -19,7 +19,9 @@ import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import Tenant from '../src/models/Tenant.js';
 import Company from '../src/models/Company.js';
-import { generateAccessToken } from '../src/utils/jwt.js';
+import { generateAccessToken, generateRefreshToken, generateTenantSelectionToken } from '../src/utils/jwt.js';
+import { issuePasswordSetupToken } from '../src/utils/passwordSetup.js';
+import { issueEmailChange } from '../src/utils/emailChange.js';
 
 // Creating a residential complex and reusing the account of an owner who already has one
 describe('Create a business for a new or an existing account', () => {
@@ -117,7 +119,7 @@ describe('Create a business for a new or an existing account', () => {
     const res = await create({ email: `  ${ownerEmail.toUpperCase()} `, password: undefined, fullName: undefined });
     expect(res.statusCode).toBe(409);
     expect(res.body.code).toBe('ACCOUNT_EXISTS');
-    expect(res.body.data).toEqual({ fullName: 'Admin owner', businesses: [`Seed owner ${stamp}`] });
+    expect(res.body.data).toEqual({ fullName: 'Admin owner', businesses: [`Seed owner ${stamp}`], needsPassword: false });
     expect(await counts()).toEqual([before[0], before[1], before[2]]);
     expect(welcomes).toHaveLength(0);
   });
@@ -174,13 +176,112 @@ describe('Create a business for a new or an existing account', () => {
     await User.create({ accountId: buyer._id, tenantId: tenant._id, role: 'cliente' });
     const first = await create({ email: buyer.email, fullName: undefined, password: undefined });
     expect(first.statusCode).toBe(409);
-    expect(first.body.data).toEqual({ fullName: 'Comprador Uno', businesses: [] });
+    expect(first.body.data).toEqual({ fullName: 'Comprador Uno', businesses: [], needsPassword: true });
     const res = await create({ email: buyer.email, useExistingAccount: true, fullName: undefined, password: undefined });
     expect(res.statusCode).toBe(201);
     expect(await User.countDocuments({ accountId: buyer._id })).toBe(2);
     expect(await User.countDocuments({ accountId: buyer._id, role: 'cliente' })).toBe(1);
     await Company.deleteMany({ tenantId: tenant._id });
     await Tenant.deleteOne({ _id: tenant._id });
+  });
+
+  describe('an account whose password may still be its ID number', () => {
+    const buyers = [];
+    const buyerTenants = [];
+    // A buyer as the portal creates it: its ID number is the user and the password
+    const buyerAccount = async (extra = {}) => {
+      const document = `${stamp}${buyers.length}`;
+      const tenant = await Tenant.create({ name: `Buyer ${document}`, status: 'active' });
+      const account = await UserAccount.create({ email: `buyer.${document}@create-business.test`, passwordHash: document, fullName: 'Comprador Dos', documentoIdentidad: document, ...extra });
+      await User.create({ accountId: account._id, tenantId: tenant._id, role: 'cliente' });
+      buyers.push(account);
+      buyerTenants.push(tenant._id);
+      return { account, document };
+    };
+    const hashOf = async (id) => (await UserAccount.findById(id).select('+passwordHash')).passwordHash;
+    const reuse = (account) => create({ email: account.email, useExistingAccount: true, fullName: undefined, password: undefined });
+    const login = (user, pass) => request(app).post('/api/auth/login').send({ email: user, password: pass });
+
+    afterAll(() => Tenant.deleteMany({ _id: { $in: buyerTenants } }));
+
+    it('replaces it: the ID number no longer signs in, the link creates the password and the panel opens with it', async () => {
+      const { account, document } = await buyerAccount();
+      expect((await create({ email: account.email })).body.data.needsPassword).toBe(true);
+      const res = await reuse(account);
+      expect(res.statusCode).toBe(201);
+      expect(res.body.data.passwordLink).toBe(true);
+      expect(welcomes[0]).toMatchObject({ accountId: String(account._id), passwordLink: true });
+      expect((await login(document, document)).statusCode).toBe(401);
+      expect((await login(account.email, document)).statusCode).toBe(401);
+
+      const token = await issuePasswordSetupToken(account._id);
+      expect((await request(app).post('/api/auth/password-setup').send({ token, password: 'NuevaClave2026' })).statusCode).toBe(200);
+      const opened = await login(account.email, 'NuevaClave2026');
+      expect(opened.statusCode).toBe(200);
+      expect(opened.body.data.user.businessType).toBe('real_estate');
+      // A second business later: the password is already the person's own
+      const hash = await hashOf(account._id);
+      const again = await reuse(account);
+      expect(again.body.data.passwordLink).toBe(false);
+      expect(await hashOf(account._id)).toBe(hash);
+    });
+
+    it('ends what was opened with the old password: sessions, team selection and pending links', async () => {
+      const { account } = await buyerAccount();
+      const membership = await User.findOne({ accountId: account._id });
+      const access = generateAccessToken({ accountId: account._id, userId: membership._id, tenantId: membership.tenantId, role: 'cliente' });
+      const refresh = generateRefreshToken(account._id);
+      const selection = generateTenantSelectionToken(account._id);
+      const setup = await issuePasswordSetupToken(account._id);
+      const emailLink = await issueEmailChange({ accountId: account._id, email: `other.${stamp}@create-business.test`, tenantId: membership.tenantId, role: 'cliente' });
+      const me = () => request(app).get('/api/auth/me').set('Authorization', `Bearer ${access}`);
+      expect((await me()).statusCode).toBe(200);
+
+      const res = await reuse(account);
+      expect(res.statusCode).toBe(201);
+      const tenantId = res.body.data.tenant._id;
+      expect((await me()).statusCode).toBe(401);
+      expect((await request(app).post('/api/auth/refresh').set('Cookie', `refreshToken=${refresh}`).send({ tenantId })).statusCode).toBe(401);
+      expect((await request(app).post('/api/auth/select-tenant').send({ selectionToken: selection, tenantId })).statusCode).toBe(401);
+      expect((await request(app).get(`/api/auth/password-setup/${setup}`)).statusCode).toBe(400);
+      expect((await request(app).post('/api/auth/confirm-email').send({ token: emailLink })).statusCode).toBe(400);
+    });
+
+    it('keeps the password of a buyer who created it with a link', async () => {
+      const { account } = await buyerAccount({ passwordCreatedAt: new Date() });
+      const hash = await hashOf(account._id);
+      expect((await create({ email: account.email })).body.data.needsPassword).toBe(false);
+      expect((await reuse(account)).body.data.passwordLink).toBe(false);
+      expect(await hashOf(account._id)).toBe(hash);
+      expect(welcomes[0].passwordLink).toBe(false);
+    });
+
+    it('a deactivated team access does not count as working in a team', async () => {
+      const { account } = await buyerAccount();
+      await User.updateOne({ accountId: account._id }, { role: 'vendedor', status: 'inactive' });
+      expect((await create({ email: account.email })).body.data.needsPassword).toBe(true);
+    });
+
+    it('leaves the password and the open sessions as they were when the creation is rolled back', async () => {
+      const { account, document } = await buyerAccount();
+      const hash = await hashOf(account._id);
+      const spy = jest.spyOn(Company, 'create').mockImplementationOnce(async () => { throw new Error('boom'); });
+      const res = await reuse(account);
+      spy.mockRestore();
+      expect(res.statusCode).toBe(500);
+      const after = await UserAccount.findById(account._id).select('+passwordHash');
+      expect(after.passwordHash).toBe(hash);
+      expect(after.passwordReplacedAt).toBeUndefined();
+      expect(await after.comparePassword(document)).toBe(true);
+      expect(welcomes).toHaveLength(0);
+    });
+  });
+
+  it('returns only the id, name and email of the account', async () => {
+    const created = await create();
+    expect(Object.keys(created.body.data.admin).sort()).toEqual(['_id', 'email', 'fullName']);
+    const reused = await create({ email: ownerLower, useExistingAccount: true });
+    expect(reused.body.data.admin).toEqual({ _id: expect.any(String), email: ownerLower, fullName: 'Admin owner' });
   });
 
   it('refuses an inactive account or one without access, even when confirmed', async () => {
@@ -232,7 +333,6 @@ describe('Create a business for a new or an existing account', () => {
     spy.mockRestore();
     expect(res.statusCode).toBe(201);
     expect((await UserAccount.findOne({ email })).phone).toBe('+573001234567');
-    expect(res.body.data.admin.phone).toBe('+573001234567');
   });
 
   it('leaves no half-created records when the project or the tenant is invalid', async () => {

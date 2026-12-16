@@ -1,5 +1,5 @@
 import AppError from '../utils/AppError.js';
-import { verifyAccessToken } from '../utils/jwt.js';
+import { isTokenReplaced, verifyAccessToken } from '../utils/jwt.js';
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 
@@ -35,6 +35,9 @@ export const protect = async (req, res, next) => {
     }
     if (account.status !== 'active') {
       return next(new AppError('User account is deactivated', 401));
+    }
+    if (isTokenReplaced(decoded, account)) {
+      return next(new AppError('Tu sesión venció. Inicia sesión de nuevo.', 401));
     }
 
     // A deactivated access to the inmobiliaria ends the open session too, not when the token expires
