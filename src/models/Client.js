@@ -49,10 +49,17 @@ const clientSchema = new mongoose.Schema({
     ref: 'User',
     required: false,
   },
+  // The link that confirms the contact data (utils/validationLink.js). It is secret: no query brings it
+  // unless it asks for it, and it only travels in the message to the buyer
   validationToken: {
     type: String,
     unique: true,
     sparse: true,
+    select: false,
+  },
+  validationTokenExpiresAt: {
+    type: Date,
+    select: false,
   },
   isEmailVerified: {
     type: Boolean,

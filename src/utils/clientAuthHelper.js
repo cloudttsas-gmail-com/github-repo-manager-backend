@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
 import Company from '../models/Company.js';
@@ -7,6 +6,7 @@ import { sendEmail } from './notifications.js';
 import { errorForLog } from './logPrivacy.js';
 import { isTeamAccount, opensAnotherTenant } from './sharedAccount.js';
 import { agencyName, inProject } from './agency.js';
+import { createValidationLink, VALIDATION_LINK_DAYS } from './validationLink.js';
 import { quotaLabel, quotaState, QUOTA_STATE_LABELS } from '../services/statementSummary.service.js';
 import { sendCompanyNotice, propertyName } from '../services/whatsappTemplates.service.js';
 
@@ -28,23 +28,12 @@ const PASSWORD_HINTS = {
 
 export const registerPortalUserForClient = async (client, tenantId, companyId, passwordInput = null, quotas = null, contract = null) => {
   try {
-    // 1. Generate validation token for the client if they don't have one
-    if (!client.validationToken) {
-      client.validationToken = crypto.randomBytes(32).toString('hex');
-      await client.save();
-    }
-
     const company = await Company.findById(companyId);
     const agency = await agencyName(company, 'Inmobiliaria');
     const inside = inProject(company, agency);
     const project = inside ? ` ${inside}` : '';
-    const companySlug = company?.slug || companyId.toString();
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3002';
-    
-    // Unique validation link
-    const validationUrl = `${frontendUrl}/p/${companySlug}/validate-client?token=${client.validationToken}`;
 
-    // 2. Check if a User membership for this client already exists
+    // 1. Check if a User membership for this client already exists
     const existingMembership = await User.findOne({
       tenantId,
       role: 'cliente',
@@ -55,6 +44,10 @@ export const registerPortalUserForClient = async (client, tenantId, companyId, p
       console.log(`[CLIENT_AUTH_HELPER] Client portal user already exists for client: ${client._id}`);
       return;
     }
+
+    // 2. The link to confirm the contact data, which goes in the welcome
+    const companySlug = company?.slug || companyId.toString();
+    const validationUrl = await createValidationLink(client, companySlug);
 
     // 3. Create or find UserAccount
     let account = null;
@@ -184,7 +177,8 @@ export const registerPortalUserForClient = async (client, tenantId, companyId, p
 
           <p style="font-size: 13px; color: #64748b;">
             O copia y pega esta dirección en tu navegador:<br>
-            <a href="${validationUrl}" style="color: #0284c7; word-break: break-all;">${validationUrl}</a>
+            <a href="${validationUrl}" style="color: #0284c7; word-break: break-all;">${validationUrl}</a><br>
+            El enlace vence en ${VALIDATION_LINK_DAYS} días.
           </p>
 
           <p style="font-size: 12px; color: #94a3b8; border-top: 1px solid #f1f5f9; padding-top: 15px; margin-top: 25px;">
@@ -322,17 +316,11 @@ export const resendWelcomeNotification = async (client, tenantId, companyId) => 
     // What happened on each channel (null: the buyer has no such contact), so the panel never says «sent» when it was not
     const outcome = { email: null, whatsapp: null };
 
-    // Force generate new validation token
-    client.validationToken = crypto.randomBytes(32).toString('hex');
-    await client.save();
-
     const company = await Company.findById(companyId);
     const agency = await agencyName(company, 'Inmobiliaria');
-    const companySlug = company?.slug || companyId.toString();
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3002';
-    
-    // Unique validation link
-    const validationUrl = `${frontendUrl}/p/${companySlug}/validate-client?token=${client.validationToken}`;
+
+    // A new link: the one sent before opens no more
+    const validationUrl = await createValidationLink(client, company?.slug || companyId.toString());
 
     // Email Notification
     if (client.email) {
@@ -360,7 +348,8 @@ export const resendWelcomeNotification = async (client, tenantId, companyId) => 
 
           <p style="font-size: 13px; color: #64748b;">
             O copia y pega esta dirección en tu navegador:<br>
-            <a href="${validationUrl}" style="color: #0284c7; word-break: break-all;">${validationUrl}</a>
+            <a href="${validationUrl}" style="color: #0284c7; word-break: break-all;">${validationUrl}</a><br>
+            El enlace vence en ${VALIDATION_LINK_DAYS} días.
           </p>
 
           <p style="font-size: 12px; color: #94a3b8; border-top: 1px solid #f1f5f9; padding-top: 15px; margin-top: 25px;">

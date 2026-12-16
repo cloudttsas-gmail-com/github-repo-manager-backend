@@ -27,6 +27,7 @@ const withoutValidationToken = (client) => {
   if (!client) return client;
   const plain = typeof client.toObject === 'function' ? client.toObject() : { ...client };
   delete plain.validationToken;
+  delete plain.validationTokenExpiresAt;
   return plain;
 };
 

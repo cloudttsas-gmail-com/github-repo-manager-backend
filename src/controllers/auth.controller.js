@@ -25,6 +25,7 @@ import {
   clearTokenCookies,
 } from '../utils/jwt.js';
 import { clientIpOf } from '../utils/actor.js';
+import { consumeOTPCode } from '../utils/otpHelper.js';
 import { canResetByPhone, isSamePhone } from '../utils/sharedAccount.js';
 import { MEMBERSHIP_TENANT_FIELDS, teamMembershipsOf } from '../services/businesses.service.js';
 import { companyFor, tenantFor } from '../utils/companyView.js';
@@ -203,30 +204,6 @@ const activeClientMemberships = async (accountId) => {
   const memberships = await User.find({ accountId, role: 'cliente', status: 'active' })
     .populate('tenantId', MEMBERSHIP_TENANT_FIELDS);
   return memberships.filter((m) => m.tenantId && m.tenantId.status !== 'suspended' && m.clientId);
-};
-
-/** Verify a buyer's code for one purpose; the token burns after five wrong codes */
-const consumeBuyerCode = async (otpToken, otpCode, purpose) => {
-  if (typeof otpToken !== 'string' || !otpToken || !otpCode) {
-    throw new AppError('Escribe el código de verificación', 400);
-  }
-  const VerificationToken = (await import('../models/VerificationToken.js')).default;
-  const vToken = await VerificationToken.findOne({
-    token: otpToken,
-    purpose,
-    isUsed: false,
-    expiresAt: { $gt: new Date() },
-  });
-  if (!vToken) throw new AppError('Código de verificación incorrecto o expirado', 400);
-  if (!codesMatch(vToken.code, otpCode)) {
-    vToken.attempts = (vToken.attempts || 0) + 1;
-    if (vToken.attempts >= MAX_OTP_ATTEMPTS) vToken.isUsed = true;
-    await vToken.save();
-    throw new AppError('Código de verificación incorrecto o expirado', 400);
-  }
-  vToken.isUsed = true;
-  await vToken.save();
-  return vToken;
 };
 
 /** The refresh token of a session: a buyer's renews only that portal, a team one only the teams */
@@ -408,14 +385,6 @@ export const login = async (req, res, next) => {
   }
 };
 
-const MAX_OTP_ATTEMPTS = 5;
-
-const codesMatch = (expected, received) => {
-  const a = Buffer.from(String(expected));
-  const b = Buffer.from(String(received));
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
-};
-
 /**
  * POST /auth/verify-client-otp
  * The session is issued for the client the code was sent to, never for ids sent in the body.
@@ -424,7 +393,7 @@ export const verifyClientOtp = async (req, res, next) => {
   try {
     const { otpCode, otpToken } = req.body;
     // Only a sign-in code opens the portal (not one asked for a payment or a statement)
-    const vToken = await consumeBuyerCode(otpToken, otpCode, 'login');
+    const vToken = await consumeOTPCode(otpToken, otpCode, { purpose: 'login' });
     const { membership, account } = await buyerOfCode(vToken);
     return openSession(res, account, membership);
   } catch (error) {
@@ -473,7 +442,7 @@ export const resetClientPassword = async (req, res, next) => {
     if (typeof password !== 'string' || password.length < MIN_PORTAL_PASSWORD) {
       return next(new AppError(`La contraseña debe tener al menos ${MIN_PORTAL_PASSWORD} caracteres`, 400));
     }
-    const vToken = await consumeBuyerCode(otpToken, otpCode, 'password_reset');
+    const vToken = await consumeOTPCode(otpToken, otpCode, { purpose: 'password_reset' });
     const { membership, account } = await buyerOfCode(vToken);
     // Again: the account may have joined a team since the code was sent
     if (!(await canResetByPhone(account))) return next(new AppError('Código de verificación incorrecto o expirado', 400));

@@ -3,7 +3,8 @@ import XLSX from 'xlsx';
 
 /** A bank as the app receives it: which other companies turned it off stays on the server. */
 const bankView = (bank) => {
-  const { disabledByCompanies: _, ...data } = bank.toObject();
+  const data = bank.toObject();
+  delete data.disabledByCompanies;
   return data;
 };
 

@@ -61,6 +61,14 @@ router.get('/:companySlug/client-validation/:token', async (req, res, next) => {
     next(err);
   }
 });
+router.post('/:companySlug/client-validation/code', async (req, res, next) => {
+  try {
+    const { sendContactChangeCode } = await import('../controllers/public.controller.js');
+    await sendContactChangeCode(req, res, next);
+  } catch (err) {
+    next(err);
+  }
+});
 router.post('/:companySlug/client-validation/confirm', async (req, res, next) => {
   try {
     const { confirmClientValidation } = await import('../controllers/public.controller.js');

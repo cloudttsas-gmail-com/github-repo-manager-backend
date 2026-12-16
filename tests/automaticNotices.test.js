@@ -25,6 +25,7 @@ import {
 } from '../src/services/automaticNotices.service.js';
 import { DEFAULT_TEMPLATES, quotaNumberText, sendCompanyNotice } from '../src/services/whatsappTemplates.service.js';
 import { projectAccountants } from '../src/services/commission.service.js';
+import { registerPortalUserForClient, resendWelcomeNotification } from '../src/utils/clientAuthHelper.js';
 import { mediaMessageText } from '../src/controllers/whatsapp.controller.js';
 
 const stamp = Date.now();
@@ -458,6 +459,22 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
     } finally {
       whatsappService.getTemplates = savedTemplates;
     }
+  });
+
+  it('a new buyer gets the welcome by WhatsApp, with the address of their project', async () => {
+    const client = await Client.create({ tenantId: org.tenantId, companyId: org.companyId, name: 'Comprador nuevo', idNumber: `NEW${stamp}`, phone: '3002220041' });
+    sent.length = 0;
+    await registerPortalUserForClient(client, org.tenantId, org.companyId);
+    expect(sent.map((x) => x.name)).toEqual(['operix_bienvenida']);
+    expect(JSON.stringify(sent[0].components)).toContain(`notices-${stamp}`);
+  });
+
+  it('asking the buyer to confirm the data sends a link of this project', async () => {
+    const client = await Client.findOne({ tenantId: org.tenantId, phone: '3002220041' });
+    sent.length = 0;
+    await resendWelcomeNotification(client, org.tenantId, org.companyId);
+    expect(sent.map((x) => x.name)).toEqual(['operix_validar_datos']);
+    expect(JSON.stringify(sent[0].components)).toContain(client.validationToken);
   });
 
   it('keeps the reminders of the queue in the chat of their buyer', async () => {
