@@ -10,6 +10,7 @@ import { sendCompanyNotice } from '../services/whatsappTemplates.service.js';
 
 const OTP_WINDOW_MS = 10 * 60 * 1000;
 const MAX_OTPS_PER_WINDOW = 3;
+const MAX_OTP_ATTEMPTS = 5;
 
 export const sendOTPCode = async (tenantId, companyId, clientId, type, destination, agency, purpose = 'payment') => {
   // Anyone who knows an id number can ask for a code, so cap how many reach the same client.
@@ -45,6 +46,7 @@ export const sendOTPCode = async (tenantId, companyId, clientId, type, destinati
     statement: 'consultar tu estado de cuenta',
     payment: 'reportar el pago de tu inmueble',
     password_reset: 'cambiar la contraseña de tu portal de cliente',
+    contact_change: 'cambiar tu celular o tu correo',
   };
   const emailAction = EMAIL_ACTIONS[purpose] || EMAIL_ACTIONS.payment;
 
@@ -82,4 +84,36 @@ export const sendOTPCode = async (tenantId, companyId, clientId, type, destinati
   }
 
   return token;
+};
+
+const codesMatch = (expected, received) => {
+  const a = Buffer.from(String(expected));
+  const b = Buffer.from(String(received));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+};
+
+/**
+ * Verify a buyer's code and spend it. `where` says what it must have been asked for (purpose) and, when
+ * the caller already knows the buyer, by whom (clientId). The token burns after five wrong codes.
+ */
+export const consumeOTPCode = async (otpToken, otpCode, where) => {
+  if (typeof otpToken !== 'string' || !otpToken || !otpCode) {
+    throw new AppError('Escribe el código de verificación', 400);
+  }
+  const verification = await VerificationToken.findOne({
+    ...where,
+    token: otpToken,
+    isUsed: false,
+    expiresAt: { $gt: new Date() },
+  });
+  if (!verification) throw new AppError('Código de verificación incorrecto o expirado', 400);
+  if (!codesMatch(verification.code, otpCode)) {
+    verification.attempts = (verification.attempts || 0) + 1;
+    if (verification.attempts >= MAX_OTP_ATTEMPTS) verification.isUsed = true;
+    await verification.save();
+    throw new AppError('Código de verificación incorrecto o expirado', 400);
+  }
+  verification.isUsed = true;
+  await verification.save();
+  return verification;
 };

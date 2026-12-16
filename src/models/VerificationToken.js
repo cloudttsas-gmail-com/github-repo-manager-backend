@@ -34,10 +34,10 @@ const verificationTokenSchema = new mongoose.Schema({
     type: String,
     required: true,
   },
-  // What the code was asked for; the message names it (payment, login, statement or password reset)
+  // What the code was asked for; the message names it, and it is only good for that
   purpose: {
     type: String,
-    enum: ['payment', 'login', 'statement', 'password_reset'],
+    enum: ['payment', 'login', 'statement', 'password_reset', 'contact_change'],
     default: 'payment',
   },
   isUsed: {

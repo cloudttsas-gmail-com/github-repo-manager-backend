@@ -93,7 +93,7 @@ const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}
   const aggregatePipeline = [
     { $match: matchQuery },
     // The data-validation token is a secret link of the buyer: never in list responses
-    { $unset: 'validationToken' },
+    { $unset: ['validationToken', 'validationTokenExpiresAt'] },
     // Join with Contracts (a terminated one owes nothing and does not count in the totals)
     {
       $lookup: {
@@ -407,7 +407,7 @@ router.get('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_DETAI
     }
 
     // The data-validation token is a secret link of the buyer: never in the panel's responses
-    const client = await Client.findOne(query).select('-validationToken');
+    const client = await Client.findOne(query);
     if (!client) {
       return res.status(404).json({ success: false, message: 'Cliente no encontrado' });
     }
@@ -530,6 +530,7 @@ router.post('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_CREATE)
     // The data-validation token only travels in the message to the buyer
     const created = client.toObject();
     delete created.validationToken;
+    delete created.validationTokenExpiresAt;
     res.status(201).json({ success: true, data: created });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -548,7 +549,7 @@ router.put('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_EDIT)
       { _id: id, tenantId, companyId },
       { name, idNumber, phone, email, address, behavior },
       { new: true, runValidators: true }
-    ).select('-validationToken');
+    );
 
     if (!client) {
       return res.status(404).json({ success: false, message: 'Cliente no encontrado' });

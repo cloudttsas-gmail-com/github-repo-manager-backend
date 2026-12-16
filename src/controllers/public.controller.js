@@ -16,6 +16,8 @@ import { parseBusinessDate } from '../utils/dates.js';
 import { resolveBankChoice } from '../utils/bankAccounts.js';
 import { parsePositiveAmount } from '../utils/math.js';
 import { errorForLog } from '../utils/logPrivacy.js';
+import { isSamePhone } from '../utils/sharedAccount.js';
+import { clientOfValidationLink, closeValidationLink } from '../utils/validationLink.js';
 
 /**
  * Generate a dynamic PDF receipt for a paid quota (Public endpoint)
@@ -521,6 +523,8 @@ export const verifyOTPCodePublic = async (req, res, next) => {
     const verification = await VerificationToken.findOne({
       token: String(token),
       companyId: company._id,
+      // What sendOTPCodePublic asks them for: a code for another thing does not open the contracts
+      purpose: { $in: ['payment', 'statement'] },
       isUsed: false,
       expiresAt: { $gt: new Date() }
     });
@@ -598,26 +602,21 @@ export const verifyOTPCodePublic = async (req, res, next) => {
   }
 };
 
+/** The buyer of a link to confirm the contact data, in the company of the page */
+const openValidationLink = async (companySlug, token) => {
+  const company = await Company.findOne({ slug: companySlug });
+  if (!company) throw new AppError('Proyecto no encontrado', 404);
+  const client = await clientOfValidationLink(token, company._id);
+  if (!client) throw new AppError('Este enlace ya no es válido o venció.', 404);
+  return { company, client };
+};
+
 /**
  * Retrieve client details by verification token (Client Validation Flow)
  */
 export const getClientByValidationToken = async (req, res, next) => {
   try {
-    const { companySlug, token } = req.params;
-
-    const company = await Company.findOne({ slug: companySlug });
-    if (!company) {
-      return next(new AppError('Proyecto no encontrado', 404));
-    }
-
-    const client = await Client.findOne({
-      validationToken: token,
-      companyId: company._id
-    });
-
-    if (!client) {
-      return next(new AppError('Enlace de validación inválido o expirado', 404));
-    }
+    const { client } = await openValidationLink(req.params.companySlug, req.params.token);
 
     res.json({
       success: true,
@@ -636,49 +635,74 @@ export const getClientByValidationToken = async (req, res, next) => {
 };
 
 /**
- * Confirm and save validated client info
+ * POST /api/public/:companySlug/client-validation/code  { token, channel: 'phone' | 'email' }
+ * The link may reach someone else, so changing the phone or the email also takes a code sent to one of
+ * the two already registered. A buyer who no longer has either asks the company to correct them.
+ */
+export const sendContactChangeCode = async (req, res, next) => {
+  try {
+    const { token, channel } = req.body;
+    const { company, client } = await openValidationLink(req.params.companySlug, token);
+    if (!['phone', 'email'].includes(channel)) {
+      return next(new AppError('Elige si quieres el código por WhatsApp o por correo', 400));
+    }
+    const destination = client[channel];
+    if (!destination) {
+      return next(new AppError(`No tienes un ${channel === 'email' ? 'correo' : 'celular'} registrado. Elige el otro medio.`, 400));
+    }
+    const { sendOTPCode } = await import('../utils/otpHelper.js');
+    const otpToken = await sendOTPCode(client.tenantId, company._id, client._id, channel, destination, await agencyName(company), 'contact_change');
+    res.json({
+      success: true,
+      message: `Te enviamos un código al ${channel === 'email' ? 'correo' : 'WhatsApp'} que tenías registrado.`,
+      data: { otpToken }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Confirm the contact data of the buyer. As it is, the link is enough; changing it takes a code
+ * (sendContactChangeCode), and what changed stays unverified.
  */
 export const confirmClientValidation = async (req, res, next) => {
   try {
-    const { companySlug } = req.params;
-    const { token, email, phone } = req.body;
+    const { token, otpToken, code } = req.body;
+    const { client } = await openValidationLink(req.params.companySlug, token);
 
-    if (!token) {
-      return next(new AppError('Token es requerido', 400));
-    }
-
-    const company = await Company.findOne({ slug: companySlug });
-    if (!company) {
-      return next(new AppError('Proyecto no encontrado', 404));
-    }
-
-    const client = await Client.findOne({
-      validationToken: token,
-      companyId: company._id
-    });
-
-    if (!client) {
-      return next(new AppError('Enlace de validación inválido', 404));
-    }
-
-    let emailChanged = false;
-    let phoneChanged = false;
+    const email = String(req.body.email || '').trim();
+    const phone = String(req.body.phone || '').trim();
+    const emailChanged = email !== '' && email.toLowerCase() !== (client.email || '').toLowerCase();
+    const phoneChanged = phone !== '' && !isSamePhone(phone, client.phone);
     const previousEmail = client.email;
 
-    if (email && email.toLowerCase() !== (client.email || '').toLowerCase()) {
-      client.email = email;
-      emailChanged = true;
+    // Before the code, which is for one use
+    if (emailChanged && !/^\S+@\S+\.\S+$/.test(email)) {
+      return next(new AppError('Escribe un correo electrónico válido', 400));
     }
-    if (phone && phone !== client.phone) {
-      client.phone = phone;
-      phoneChanged = true;
+    if (phoneChanged && !/^\d{10,15}$/.test(phone.replace(/\D/g, ''))) {
+      return next(new AppError('Escribe un número de celular válido', 400));
     }
 
-    client.isEmailVerified = true;
-    client.isPhoneVerified = true;
+    if (emailChanged || phoneChanged) {
+      if (!otpToken || !code) {
+        return next(new AppError(
+          'Para cambiar tu celular o tu correo necesitas un código, que enviamos a uno de los que ya tienes registrados. Si ya no usas ninguno, pide a tu inmobiliaria que los corrija.',
+          403,
+          { codeRequired: true },
+        ));
+      }
+      const { consumeOTPCode } = await import('../utils/otpHelper.js');
+      await consumeOTPCode(otpToken, code, { purpose: 'contact_change', clientId: client._id });
+    }
 
-    // Reset validation token so it's a one-time link, but keep it so they can't reuse
-    client.validationToken = undefined; 
+    if (emailChanged) client.email = email;
+    if (phoneChanged) client.phone = phone;
+    client.isEmailVerified = !emailChanged;
+    client.isPhoneVerified = !phoneChanged;
+
+    closeValidationLink(client);
     await client.save();
 
     // The buyer signs in with the confirmed email

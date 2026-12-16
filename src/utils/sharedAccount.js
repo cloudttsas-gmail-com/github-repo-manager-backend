@@ -20,9 +20,9 @@ export const isTeamAccount = async (account) => Boolean(
   await User.exists({ accountId: account._id, role: { $ne: 'cliente' } }),
 ) || isPlatformAccount(account);
 
-const phoneKey = (phone) => String(phone || '').replace(/\D/g, '').slice(-10);
+const phoneKey = (phone) => String(phone || '').replace(/\D/g, '').replace(/^57(?=\d{10}$)/, '');
 
-/** The same mobile, with or without the country code. An empty one is the same as none. */
+/** The same mobile, with or without the 57 of Colombia. An empty one is the same as none. */
 export const isSamePhone = (a, b) => phoneKey(a) !== '' && phoneKey(a) === phoneKey(b);
 
 /**
