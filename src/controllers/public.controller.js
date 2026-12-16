@@ -1,5 +1,4 @@
 import { agencyName, receiptParties } from '../utils/agency.js';
-import crypto from 'crypto';
 import { isValidPublicLink, allowsUnsignedLink } from '../utils/publicLinks.js';
 import Client from '../models/Client.js';
 import Company from '../models/Company.js';
@@ -533,12 +532,8 @@ export const verifyOTPCodePublic = async (req, res, next) => {
       return next(new AppError('Código incorrecto, expirado o ya utilizado', 400));
     }
 
-    const expected = Buffer.from(String(verification.code));
-    const received = Buffer.from(String(code));
-    if (expected.length !== received.length || !crypto.timingSafeEqual(expected, received)) {
-      verification.attempts = (verification.attempts || 0) + 1;
-      if (verification.attempts >= 5) verification.isUsed = true;
-      await verification.save();
+    const { tryOTPCode } = await import('../utils/otpHelper.js');
+    if (!(await tryOTPCode(verification._id, code))) {
       return next(new AppError('Código incorrecto, expirado o ya utilizado', 400));
     }
 
@@ -636,8 +631,9 @@ export const getClientByValidationToken = async (req, res, next) => {
 
 /**
  * POST /api/public/:companySlug/client-validation/code  { token, channel: 'phone' | 'email' }
- * The link may reach someone else, so changing the phone or the email also takes a code sent to one of
- * the two already registered. A buyer who no longer has either asks the company to correct them.
+ * The link may reach someone else, so changing the phone or the email also takes a code sent to the
+ * data already registered (contactChangeChannels). A buyer who no longer has it asks the company to
+ * correct it.
  */
 export const sendContactChangeCode = async (req, res, next) => {
   try {
@@ -663,6 +659,13 @@ export const sendContactChangeCode = async (req, res, next) => {
 };
 
 /**
+ * Where the code for a change may go. The phone opens the portal, so it only changes with a code sent to
+ * the one before: the registered email may be of someone else, who then received this link too.
+ */
+const contactChangeChannels = (client, phoneChanged) => (phoneChanged ? ['phone'] : ['phone', 'email'])
+  .filter((channel) => client[channel]);
+
+/**
  * Confirm the contact data of the buyer. As it is, the link is enough; changing it takes a code
  * (sendContactChangeCode), and what changed stays unverified.
  */
@@ -686,15 +689,18 @@ export const confirmClientValidation = async (req, res, next) => {
     }
 
     if (emailChanged || phoneChanged) {
+      const channels = contactChangeChannels(client, phoneChanged);
       if (!otpToken || !code) {
         return next(new AppError(
-          'Para cambiar tu celular o tu correo necesitas un código, que enviamos a uno de los que ya tienes registrados. Si ya no usas ninguno, pide a tu inmobiliaria que los corrija.',
+          phoneChanged
+            ? 'Para cambiar tu celular necesitas un código, que enviamos por WhatsApp al que tienes registrado. Si ya no lo usas, pide a tu inmobiliaria que lo corrija.'
+            : 'Para cambiar tu correo necesitas un código, que enviamos al celular o al correo que tienes registrado. Si ya no usas ninguno, pide a tu inmobiliaria que lo corrija.',
           403,
-          { codeRequired: true },
+          { codeRequired: true, channels },
         ));
       }
       const { consumeOTPCode } = await import('../utils/otpHelper.js');
-      await consumeOTPCode(otpToken, code, { purpose: 'contact_change', clientId: client._id });
+      await consumeOTPCode(otpToken, code, { purpose: 'contact_change', clientId: client._id, type: { $in: channels } });
     }
 
     if (emailChanged) client.email = email;
@@ -705,20 +711,25 @@ export const confirmClientValidation = async (req, res, next) => {
     closeValidationLink(client);
     await client.save();
 
-    // The buyer signs in with the confirmed email
+    // The buyer signs in with the confirmed email, unless another account has it or they enter another company
+    let signInEmailKept = false;
     if (emailChanged) {
       try {
         const { syncPortalAccount } = await import('../utils/portalAccount.js');
-        await syncPortalAccount(client, { previousEmail });
+        signInEmailKept = (await syncPortalAccount(client, { previousEmail })).skipped.includes('email');
       } catch (syncError) {
+        signInEmailKept = true;
         console.error('[CLIENT_VALIDATION] Could not update the portal account:', errorForLog(syncError));
       }
     }
 
     res.json({
       success: true,
-      message: 'Tus datos de contacto han sido validados e ingresados exitosamente.',
+      message: signInEmailKept
+        ? 'Guardamos tus datos. Para entrar a tu portal usa tu documento o el correo de antes: el nuevo es solo para los avisos.'
+        : 'Tus datos de contacto han sido validados e ingresados exitosamente.',
       data: {
+        signInEmailKept,
         email: client.email,
         phone: client.phone,
         isEmailVerified: client.isEmailVerified,
