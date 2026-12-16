@@ -11,7 +11,7 @@ jest.unstable_mockModule('../src/utils/notifications.js', () => ({
 const { default: app } = await import('../src/app.js');
 const { PLATFORM_TEMPLATES, refreshServerWhatsApp } = await import('../src/services/platformWhatsapp.service.js');
 const {
-  TENANT_TEMPLATES, AUTOMATIC_KINDS, tenantRecipient, runSubscriptionNotices, applyMarketingOptOut, fillTemplateBody, longDate,
+  TENANT_TEMPLATES, AUTOMATIC_KINDS, tenantRecipient, runSubscriptionNotices, applyMarketingOptOut, fillTemplateBody, longDate, COMPLEX_WHATSAPP_KINDS,
 } = await import('../src/services/tenantMessages.service.js');
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
@@ -537,7 +537,7 @@ describe('Operix messages to the inmobiliarias', () => {
       expect(sent()).toHaveLength(0);
     });
 
-    it('gets the subscription notices only by email, once, with the same dates and its own text', async () => {
+    it('gets the notice before the end only by email and the expired one on both channels, once, with the same dates', async () => {
       const now = new Date('2026-12-10T15:00:00-05:00');
       const soon = await complex({ adminPhone: '3101120001', subscriptionEnd: new Date('2026-12-15T00:00:00Z') });
       const ended = await complex({ adminPhone: '3101120002', subscriptionEnd: new Date('2026-12-09T00:00:00Z') });
@@ -550,31 +550,41 @@ describe('Operix messages to the inmobiliarias', () => {
       expect(soonMail.html).toContain(`Hola Laura, el plan de ${soon.name} en Operix vence el 15 de diciembre de 2026. Responde este correo para renovarlo.`);
       expect(endedMail.html).toContain(`Hola Laura, el plan de ${ended.name} en Operix venció el 9 de diciembre de 2026. Responde este correo para renovarlo.`);
       [soonMail, endedMail].forEach(expectComplexMail);
-      expect(sent().filter((m) => ['573101120001', '573101120002'].includes(m.to))).toHaveLength(0);
-      expect(await PlatformMessage.countDocuments({ tenantId: { $in: [soon._id, ended._id] }, channel: 'whatsapp' })).toBe(0);
+      const whatsapps = sent().filter((m) => ['573101120001', '573101120002'].includes(m.to));
+      expect(whatsapps.map((m) => [m.to, m.template.name])).toEqual([['573101120002', 'plataforma_suscripcion_vencida']]);
+      expect(await PlatformMessage.countDocuments({ tenantId: soon._id, channel: 'whatsapp' })).toBe(0);
     });
 
-    it('is told by email that its account was suspended and reactivated', async () => {
-      const tenant = await complex();
+    it('is told by WhatsApp and email that its account was suspended and reactivated', async () => {
+      const tenant = await complex({ adminPhone: '3101120003' });
       const email = await adminEmailOf(tenant);
       const setStatus = (status) => as('superadmin', request(app).put(`/api/tenants/${tenant._id}`)).send({ status });
       const suspended = await setStatus('suspended');
-      expect(Object.keys(suspended.body.data.platformMessage.channels)).toEqual(['email']);
+      expect(Object.keys(suspended.body.data.platformMessage.channels)).toEqual(['whatsapp', 'email']);
       await setStatus('active');
       const [first, second] = mailTo(email);
       expect(first.html).toContain(`Hola Laura, la cuenta de ${tenant.name} en Operix está suspendida y tu equipo no puede entrar. Responde este correo para reactivarla.`);
       expect(second.html).toContain(`Hola Laura, la cuenta de ${tenant.name} en Operix está activa otra vez.`);
       [first, second].forEach(expectComplexMail);
-      expect(sent()).toHaveLength(0);
+      expect(sent().map((m) => [m.to, m.template.name])).toEqual([
+        ['573101120003', 'plataforma_cuenta_suspendida'], ['573101120003', 'plataforma_cuenta_reactivada'],
+      ]);
     });
 
-    it('says the email is off when the settings leave only WhatsApp', async () => {
-      const set = (email) => as('superadmin', request(app).put('/api/platform/messages/settings')).send({ channels: { suspended: { email } } });
+    it('the approved texts it gets by WhatsApp say nothing of real estate, and the others stay closed', () => {
+      for (const kind of AUTOMATIC_KINDS) {
+        const { body } = PLATFORM_TEMPLATES[TENANT_TEMPLATES[kind]];
+        expect([kind, REAL_ESTATE_WORDS.test(body)]).toEqual([kind, !COMPLEX_WHATSAPP_KINDS.includes(kind)]);
+      }
+    });
+
+    it('says the email is off when a message it only gets by email has that channel off', async () => {
+      const set = (email) => as('superadmin', request(app).put('/api/platform/messages/settings')).send({ channels: { welcome: { email } } });
       await set(false);
       try {
         const tenant = await complex();
-        const res = await as('superadmin', request(app).put(`/api/tenants/${tenant._id}`)).send({ status: 'suspended' });
-        expect(res.body.data.platformMessage).toEqual({ sent: false, reason: 'A un conjunto Operix solo le escribe por correo, y ese canal está apagado para este mensaje.', channels: {} });
+        const res = await as('superadmin', request(app).post(`/api/platform/messages/tenants/${tenant._id}/welcome`));
+        expect(res.body.data).toMatchObject({ sent: false, reason: 'A un conjunto ese mensaje solo le llega por correo, y ese canal está apagado.', channels: {} });
         expect(sent()).toHaveLength(0);
       } finally {
         await set(true);
