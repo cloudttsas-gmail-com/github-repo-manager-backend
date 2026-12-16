@@ -552,11 +552,6 @@ export const registerManualPayment = async (req, res, next) => {
 
     console.log('[LOG][REGISTER_MANUAL_PAYMENT] Solicitud de pago manual recibida:', {
       quotaId,
-      amount,
-      bank,
-      observations,
-      paymentDate,
-      fechaPago,
       paymentMethod,
       tenantId,
       companyId,
@@ -618,7 +613,6 @@ export const registerManualPayment = async (req, res, next) => {
     if (file) {
       const { uploadToR2 } = await import('../utils/storage.js');
       captureUrl = await uploadToR2(file, 'payments');
-      console.log('[LOG][REGISTER_MANUAL_PAYMENT] Archivo subido exitosamente:', captureUrl);
     }
 
     console.log('[LOG][REGISTER_MANUAL_PAYMENT] Fecha determinada para registro de pago:', finalPaymentDate);

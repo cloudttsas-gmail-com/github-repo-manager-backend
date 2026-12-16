@@ -401,7 +401,6 @@ export const reportPortalPayment = async (req, res, next) => {
     let captureUrl = null;
     if (file) {
       captureUrl = await uploadToR2(file, 'payments');
-      console.log('[LOG][PORTAL_REPORT_PAYMENT] Archivo subido exitosamente:', captureUrl);
     }
 
     const targetDate = parseBusinessDate(fechaPago);

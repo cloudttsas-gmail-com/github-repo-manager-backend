@@ -24,9 +24,11 @@ assertTestDatabase(process.env.MONGODB_URI);
   'RESEND_API_KEY', 'SENDME_API_KEY', 'GEMINI_API_KEY',
   'WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_WABA_ID', 'WHATSAPP_PROVIDER', 'WHATSAPP_VERIFY_TOKEN',
   'META_APP_ID', 'META_APP_SECRET', 'META_CONFIG_ID',
-  'R2_ENDPOINT', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME',
+  'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET_NAME',
 ].forEach((name) => { process.env[name] = ''; });
 process.env.ENABLE_NOTIFICATIONS = 'false';
+// Without an endpoint the storage client would look for the bucket in AWS
+process.env.R2_ENDPOINT = 'http://127.0.0.1:9';
 
 // Keys that only sign and encrypt inside the tests
 process.env.JWT_SECRET ||= 'operix-test-access';
