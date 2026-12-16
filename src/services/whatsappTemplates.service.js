@@ -3,6 +3,7 @@ import { RECIPIENT_NOT_ALLOWED } from '../utils/recipientAllowlist.js';
 import { GRAPH_API_URL } from '../config/meta.js';
 import { whatsappService } from './whatsapp.service.js';
 import AppError from '../utils/AppError.js';
+import { readSecret } from '../utils/secretBox.js';
 import { agencyName, inProject } from '../utils/agency.js';
 import { recordVersion } from './templateHistory.service.js';
 import Lot from '../models/Lot.js';
@@ -35,7 +36,8 @@ export const companyWhatsAppAccount = (company) => {
   const integrations = company?.integrations || {};
   if (integrations.whatsappConnectedAt && integrations.whatsappAccessToken && integrations.whatsappPhoneId) {
     return {
-      accessToken: integrations.whatsappAccessToken,
+      // Decrypted only when something is sent: most callers just ask whether there is a number
+      get accessToken() { return readSecret(integrations.whatsappAccessToken); },
       phoneNumberId: integrations.whatsappPhoneId,
       wabaId: integrations.whatsappWabaId,
       own: true,

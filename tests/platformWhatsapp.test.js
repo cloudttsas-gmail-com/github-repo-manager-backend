@@ -163,6 +163,20 @@ describe('Operix WhatsApp numbers (superadmin)', () => {
     expect((await connect('b', 'cloud', { pin: '123456' })).statusCode).toBe(409);
   });
 
+  it('a number that already belongs to a project cannot be connected to Operix (409), and Meta is not called', async () => {
+    await Company.updateOne({ _id: project._id }, { $set: { 'integrations.whatsappPhoneId': `phone-c-${stamp}` } });
+    calls = [];
+    try {
+      const res = await connect('c');
+      expect(res.statusCode).toBe(409);
+      expect(res.body.message).toMatch(/proyecto/);
+      expect(calls.some((c) => /\/(register|subscribed_apps)$/.test(c.url))).toBe(false);
+      expect(await numberOf('c')).toBeNull();
+    } finally {
+      await Company.updateOne({ _id: project._id }, { $unset: { 'integrations.whatsappPhoneId': 1 } });
+    }
+  });
+
   it('there is one sender only: choosing another replaces it, and the cached account follows at once', async () => {
     const b = await numberOf('b');
     const res = await as('superadmin', request(app).put('/api/platform/whatsapp/sender')).send({ numberId: b._id });

@@ -39,6 +39,12 @@ const reviewTemplates = (account) => reviewWaba(account, templateNames());
 /** After every change the cached sender of the whole API is read again. */
 const changed = () => refreshServerWhatsApp().catch((error) => console.error('[PLATFORM WHATSAPP] refresh failed:', error.message));
 
+const assertNoProjectHas = async (phoneNumberId) => {
+  if (await Company.exists({ 'integrations.whatsappPhoneId': String(phoneNumberId) })) {
+    throw new AppError('Ese número ya está conectado a un proyecto.', 409);
+  }
+};
+
 const findNumber = async (id) => (validId(id) ? PlatformWhatsappNumber.findById(id) : null);
 
 /** The account of the WHATSAPP_* variables, without its token. */
@@ -151,6 +157,7 @@ export const registerManualNumber = async (req, res, next) => {
     }
     if (!hasPlatformSecretsKey()) return next(new AppError('Falta la variable PLATFORM_SECRETS_KEY en el servidor: sin ella Operix no guarda el token del número.', 503));
     if (await PlatformWhatsappNumber.exists({ phoneNumberId })) return next(new AppError('Ese número ya está conectado a Operix.', 409));
+    await assertNoProjectHas(phoneNumberId);
 
     const verified = await verifyManualNumber({ accessToken, wabaId, phoneNumberId, mode, pin });
     await saveNumber(req, res, verified, 'manual');
@@ -172,7 +179,9 @@ export const connectNumber = async (req, res, next) => {
       return next(new AppError('Ese número ya está conectado a Operix.', 409));
     }
 
-    const connected = await connectMetaNumber({ code, wabaId, phoneNumberId, mode, pin: mode === 'cloud' ? String(req.body.pin) : undefined });
+    const connected = await connectMetaNumber({
+      code, wabaId, phoneNumberId, mode, pin: mode === 'cloud' ? String(req.body.pin) : undefined, checkNumber: assertNoProjectHas,
+    });
     if (await PlatformWhatsappNumber.exists({ phoneNumberId: connected.phoneNumberId })) {
       return next(new AppError('Ese número ya está conectado a Operix.', 409));
     }
