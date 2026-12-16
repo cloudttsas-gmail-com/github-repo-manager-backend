@@ -35,6 +35,7 @@ import AuditLog from '../models/AuditLog.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { assertPlatformSecretsKey, encryptSecret } from '../utils/secretBox.js';
 import { actorOf as fullActorOf } from '../utils/actor.js';
+import { errorForLog } from '../utils/logPrivacy.js';
 
 /**
  * The active project (`?companyId=`, checked by companyMiddleware) owns the WhatsApp number:
@@ -105,7 +106,7 @@ export const handleWebhook = async (req, res) => {
 
   res.status(200).send('EVENT_RECEIVED');
   processWebhookEvent(req.body).catch((error) => {
-    console.error('[WHATSAPP WEBHOOK] processing error:', error.message);
+    console.error('[WHATSAPP WEBHOOK] processing error:', errorForLog(error));
   });
 };
 
@@ -193,7 +194,7 @@ const storeChatMedia = async (company, message) => {
   if (!message?.media || message.media.url) return;
   const stored = await storeWhatsappMedia(companyWhatsAppAccount(company), message.media);
   const set = Object.fromEntries(Object.entries(stored).map(([k, v]) => [`media.${k}`, v]));
-  await Message.updateOne({ _id: message._id }, { $set: set }).catch((error) => console.error('[WHATSAPP WEBHOOK] media not saved:', error.message));
+  await Message.updateOne({ _id: message._id }, { $set: set }).catch((error) => console.error('[WHATSAPP WEBHOOK] media not saved:', errorForLog(error)));
 };
 
 const processInboundMessage = async (value, messageData) => {
@@ -237,7 +238,7 @@ const processInboundMessage = async (value, messageData) => {
     // «NO» to Operix's news (plataforma_novedades) turns them off for that inmobiliaria (found by its phone)
     if (phone && parsed.type === 'text') {
       await applyMarketingOptOut({ from: phone, text })
-        .catch((error) => console.error('[WHATSAPP WEBHOOK] opt-out not applied:', error.message));
+        .catch((error) => console.error('[WHATSAPP WEBHOOK] opt-out not applied:', errorForLog(error)));
     }
     console.log(`[WHATSAPP WEBHOOK] ${messageData.type} message to an Operix number stored in its inbox${phone ? '' : ' (sender by BSUID)'}`);
     if (stored?.media && !stored.media.url) {
@@ -1081,7 +1082,7 @@ const startDefaultTemplates = (company) => {
       const failed = results.filter((r) => r.result === 'error').length;
       console.log(`[WHATSAPP CONNECT] Default templates for project ${company._id}: ${results.length - failed} ok, ${failed} failed`);
     })
-    .catch((error) => console.error(`[WHATSAPP CONNECT] Default templates not created for project ${company._id}:`, error.message))
+    .catch((error) => console.error(`[WHATSAPP CONNECT] Default templates not created for project ${company._id}:`, errorForLog(error)))
     .finally(() => templateJobs.delete(job));
   templateJobs.add(job);
 };

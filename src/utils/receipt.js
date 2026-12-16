@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
 import { loadPdfImage } from './pdfImage.js';
+import { stackForLog } from './logPrivacy.js';
 
 /**
  * Convert number to Spanish words.
@@ -471,7 +472,7 @@ export const generateReceiptStream = async (data, res) => {
           });
         }
       } catch (err) {
-        console.error('[RECEIPT_PDF_IMAGE_ATTACH_ERROR]', err);
+        console.error('[RECEIPT_PDF_IMAGE_ATTACH_ERROR]', stackForLog(err));
         // Do not crash, print warning on fallback page
         doc.addPage({
           size: 'LETTER',

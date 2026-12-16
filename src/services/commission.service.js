@@ -8,6 +8,7 @@ import UserCompany from '../models/UserCompany.js';
 import { sendEmail } from '../utils/notifications.js';
 import { isPlaceholderEmail } from '../utils/portalAccount.js';
 import { sendCompanyNotice } from './whatsappTemplates.service.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 const roundMoney = (n) => Math.round(n);
 
@@ -284,7 +285,7 @@ const notifySellerCommissionAvailable = async (commission, activated) => {
       detail: `ya tienes una comisión disponible por $${total.toLocaleString('es-CO')}; radica tu cuenta de cobro para gestionar su pago`,
     });
   } catch (error) {
-    console.error('[COMMISSION] Error notificando comisión disponible:', error);
+    console.error('[COMMISSION] Error notificando comisión disponible:', stackForLog(error));
   }
 };
 

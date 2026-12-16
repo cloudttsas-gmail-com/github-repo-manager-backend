@@ -6,6 +6,7 @@ import { sendEmail } from '../utils/notifications.js';
 import { projectAccountants, sendTeamCommissionNotice } from '../services/commission.service.js';
 import { uploadToR2 } from '../utils/storage.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 // What the audit log keeps of a billing: which one, for how much and whose
 const auditDetails = (commission, installment, extra = {}) => ({
@@ -57,7 +58,7 @@ export const getCommissions = async (req, res, next) => {
       const { syncRetroactiveCommissions } = await import('../services/commission.service.js');
       await syncRetroactiveCommissions({ tenantId, companyId });
     } catch (syncErr) {
-      console.error('[COMMISSIONS] Auto-sync error:', syncErr);
+      console.error('[COMMISSIONS] Auto-sync error:', stackForLog(syncErr));
     }
 
     const filter = { tenantId, companyId };
@@ -117,7 +118,7 @@ const notifySeller = async (commission, message, subject, detail) => {
     }
     await sendTeamCommissionNotice({ companyId: commission.companyId, account: seller.accountId, detail });
   } catch (error) {
-    console.error('[COMMISSION] Error notificando al asesor:', error);
+    console.error('[COMMISSION] Error notificando al asesor:', stackForLog(error));
   }
 };
 
@@ -134,7 +135,7 @@ const notifyAccountants = async ({ tenantId, companyId }, message, subject, deta
       await sendTeamCommissionNotice({ companyId, account: acc.accountId, detail });
     }
   } catch (error) {
-    console.error('[COMMISSION] Error notificando a contabilidad:', error);
+    console.error('[COMMISSION] Error notificando a contabilidad:', stackForLog(error));
   }
 };
 
@@ -257,7 +258,7 @@ export const radicarComision = async (req, res, next) => {
           detail: `tu cuenta de cobro de ${milestoneLabel} quedó radicada con el n.º RAD-${String(billingSeq).padStart(4, '0')} por $${installment.amount.toLocaleString('es-CO')} y contabilidad revisará los soportes`,
         });
       } catch (waError) {
-        console.error('[COMMISSION] Error enviando WhatsApp de radicado:', waError);
+        console.error('[COMMISSION] Error enviando WhatsApp de radicado:', stackForLog(waError));
       }
     }
 

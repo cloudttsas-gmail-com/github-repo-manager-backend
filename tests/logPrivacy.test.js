@@ -1,4 +1,5 @@
 import { jest } from '@jest/globals';
+import fs from 'fs';
 import util from 'util';
 import request from 'supertest';
 
@@ -20,7 +21,8 @@ const { default: UserAccount } = await import('../src/models/UserAccount.js');
 const { default: VerificationToken } = await import('../src/models/VerificationToken.js');
 const { registerPortalUserForClient, resendWelcomeNotification, sendPaymentPlanEmail } = await import('../src/utils/clientAuthHelper.js');
 const { sendWhatsApp, sendEmail } = await import('../src/utils/notifications.js');
-const { errorForLog, pathForLog } = await import('../src/utils/logPrivacy.js');
+const { errorForLog, pathForLog, stackForLog } = await import('../src/utils/logPrivacy.js');
+const { default: errorHandler } = await import('../src/middleware/errorHandler.js');
 
 describe('Personal data stays out of the server logs', () => {
   const { stamp, createOrganization, cleanup } = organizations('logprivacy.test');
@@ -113,5 +115,28 @@ describe('Personal data stays out of the server logs', () => {
     expect(errorForLog(new Error(`No llegó a +57 ${person.phone.slice(0, 3)} ${person.phone.slice(3)}`))).toBe('Error: No llegó a [number]');
     expect(errorForLog(new Error('Contract 6b22e47a2228aa8f9aaf9d5d not found'))).toContain('6b22e47a2228aa8f9aaf9d5d');
     expect(pathForLog('/api/clients/6b22e47a2228aa8f9aaf9d5d')).toBe('/api/clients/6b22e47a2228aa8f9aaf9d5d');
+  });
+
+  it('an error that ends a request, wherever it is caught', () => {
+    const error = new Error(`No se pudo escribir a ${person.email}, documento ${person.idNumber}`);
+    const res = { status: () => ({ json: () => undefined }) };
+    errorHandler(error, { path: '/api/clients', method: 'POST', headers: {} }, res, () => undefined);
+    expect(logged()).toContain('No se pudo escribir a [email], documento [number]');
+    expectNothingPersonal();
+    // With where it failed, and nothing of what it quotes
+    expect(stackForLog(error)).toMatch(/No se pudo escribir a \[email\][\s\S]*logPrivacy\.test\.js:\d+/);
+    expect(stackForLog(undefined)).toBe('');
+  });
+
+  it('no error is printed whole: its message and its fields quote the value that failed', () => {
+    const files = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const path = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) return entry.name === 'scripts' ? [] : files(path); // run by hand, in a terminal
+      return path.endsWith('.js') ? [path] : [];
+    });
+    const whole = /console\.\w+\([^\n]*[,(]\s*(e|err|error|\w+(Err|Error))\)/;
+    const found = files('src').flatMap((path) => fs.readFileSync(path, 'utf8').split('\n')
+      .flatMap((line, i) => (whole.test(line) && !/ForLog\(/.test(line) ? [`${path}:${i + 1}`] : [])));
+    expect(found).toEqual([]);
   });
 });

@@ -20,6 +20,7 @@ import { isPlatformAccount, PLATFORM_ACCOUNT_ERROR } from '../utils/platformAcco
 import { opensAnotherTenant, SHARED_ACCOUNT_ERROR } from '../utils/sharedAccount.js';
 import { mayHaveDefaultPassword, replacePassword } from '../utils/passwordSetup.js';
 import { issueEmailChange, emailChangePath, emailNotice, escapeHtml, appUrl, EMAIL_CHANGE_HOURS } from '../utils/emailChange.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 /**
  * The cédula sent for a member: { value } normalized ('' clears it), or { error } when it is not a
@@ -963,7 +964,7 @@ export const uploadProfileImage = async (req, res, next) => {
       try {
         await deleteFromR2(account.profileImage);
       } catch (err) {
-        console.error('Error deleting old profile image:', err);
+        console.error('Error deleting old profile image:', stackForLog(err));
       }
     }
 

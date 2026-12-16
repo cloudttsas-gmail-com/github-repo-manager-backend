@@ -7,6 +7,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 const router = express.Router();
 
@@ -45,7 +46,7 @@ router.get('/', checkPermission(PERMISSIONS.CARTERA_FOLLOWUP), companyMiddleware
       data: { escalations, total, page, limit, totalPages: Math.ceil(total / limit) },
     });
   } catch (error) {
-    console.error('Error listando escalamientos:', error);
+    console.error('Error listando escalamientos:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al listar los escalamientos.' });
   }
 });
@@ -80,7 +81,7 @@ router.patch('/:id/estado', checkPermission(PERMISSIONS.COBRANZA_CAMPAIGNS), com
     await logAudit(req, { action: 'UPDATE_ESCALATION', module: 'ESCALATIONS', targetId: String(escalation._id), details: { estado } });
     res.json({ success: true, data: { escalation } });
   } catch (error) {
-    console.error('Error actualizando escalamiento:', error);
+    console.error('Error actualizando escalamiento:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al actualizar el escalamiento.' });
   }
 });

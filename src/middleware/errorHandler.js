@@ -1,4 +1,4 @@
-import { pathForLog } from '../utils/logPrivacy.js';
+import { errorForLog, pathForLog, stackForLog } from '../utils/logPrivacy.js';
 
 /**
  * Centralized Error Handler
@@ -45,8 +45,8 @@ const errorHandler = (err, req, res, next) => {
     path: pathForLog(req.path),
     method: req.method,
     statusCode,
-    message: err.message,
-    ...(process.env.NODE_ENV === 'development' ? { stack: err.stack } : {})
+    message: errorForLog(err),
+    ...(process.env.NODE_ENV === 'development' ? { stack: stackForLog(err) } : {})
   };
 
   // LOG TO CONSOLE (Always)
@@ -55,7 +55,7 @@ const errorHandler = (err, req, res, next) => {
   } else {
     // In production, you would send this to Sentry, Logtail, etc.
     // example: externalMonitor.captureException(err, { extra: logDetails });
-    console.error(`❌ [${logDetails.timestamp}] ${req.method} ${logDetails.path} - ${statusCode}: ${message}`);
+    console.error(`❌ [${logDetails.timestamp}] ${req.method} ${logDetails.path} - ${statusCode}: ${errorForLog(message)}`);
   }
 
   // 4. Send Response

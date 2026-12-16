@@ -29,6 +29,7 @@ import { consumeOTPCode } from '../utils/otpHelper.js';
 import { canResetByPhone, isSamePhone } from '../utils/sharedAccount.js';
 import { MEMBERSHIP_TENANT_FIELDS, teamMembershipsOf } from '../services/businesses.service.js';
 import { companyFor, tenantFor } from '../utils/companyView.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 /**
  * Build JWT payload for a given membership.
@@ -815,7 +816,7 @@ export const confirmEmailChange = async (req, res, next) => {
       details: { from: before.email, to: pending.email },
       ip: clientIpOf(req),
       userAgent: req.get('User-Agent'),
-    }).catch((error) => console.error('Audit Log Error:', error));
+    }).catch((error) => console.error('Audit Log Error:', stackForLog(error)));
     await sendEmail(before.email, 'Cambió tu correo de Operix', emailNotice(
       before.fullName,
       `Desde ahora entras a Operix con <b>${escapeHtml(pending.email)}</b> y la misma contraseña.`,

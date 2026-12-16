@@ -6,6 +6,7 @@ import { agencyName, inProject } from './agency.js';
 import { sendCompanyNotice, money, shortDate, propertyName } from '../services/whatsappTemplates.service.js';
 import { quotaLabel } from '../services/statementSummary.service.js';
 import { publicLinkUrl, signReceiptUrl } from './publicLinks.js';
+import { stackForLog } from './logPrivacy.js';
 
 /**
  * Send a single consolidated notification for a payment, with every quota it was recorded on.
@@ -133,7 +134,7 @@ export const sendConsolidatedPaymentNotifications = async (req, quotaIds, compan
 
     return true;
   } catch (error) {
-    console.error('Error sending consolidated payment notifications:', error);
+    console.error('Error sending consolidated payment notifications:', stackForLog(error));
     return false;
   }
 };
