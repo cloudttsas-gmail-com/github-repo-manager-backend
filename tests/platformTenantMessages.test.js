@@ -11,7 +11,7 @@ jest.unstable_mockModule('../src/utils/notifications.js', () => ({
 const { default: app } = await import('../src/app.js');
 const { PLATFORM_TEMPLATES, refreshServerWhatsApp } = await import('../src/services/platformWhatsapp.service.js');
 const {
-  TENANT_TEMPLATES, AUTOMATIC_KINDS, tenantRecipient, runSubscriptionNotices, applyMarketingOptOut, fillTemplateBody, longDate, COMPLEX_WHATSAPP_KINDS,
+  TENANT_TEMPLATES, AUTOMATIC_KINDS, tenantRecipient, runSubscriptionNotices, applyMarketingOptOut, fillTemplateBody, longDate, templateFor,
 } = await import('../src/services/tenantMessages.service.js');
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
@@ -119,7 +119,7 @@ describe('Operix messages to the inmobiliarias', () => {
 
   it('defines Operix\'s own templates for the inmobiliarias, following Meta\'s rules', () => {
     expect(Object.keys(PLATFORM_TEMPLATES)).toEqual([
-      'operix_prueba_plataforma', 'plataforma_bienvenida', 'plataforma_acceso_equipo', 'plataforma_invitacion_superadmin', 'plataforma_suscripcion_por_vencer', 'plataforma_suscripcion_vencida',
+      'operix_prueba_plataforma', 'plataforma_bienvenida', 'plataforma_bienvenida_conjunto', 'plataforma_por_vencer_conjunto', 'plataforma_acceso_equipo', 'plataforma_invitacion_superadmin', 'plataforma_suscripcion_por_vencer', 'plataforma_suscripcion_vencida',
       'plataforma_cuenta_suspendida', 'plataforma_cuenta_reactivada', 'plataforma_seguimiento', 'plataforma_novedades',
     ]);
     expect(PLATFORM_TEMPLATES.plataforma_novedades.category).toBe('MARKETING');
@@ -488,23 +488,35 @@ describe('Operix messages to the inmobiliarias', () => {
       expect(mail.html).toContain('Operix · Administración de conjuntos residenciales');
     };
 
-    it('gets its welcome only by email, with its own text and the link to create the password', async () => {
+    it('gets its welcome by WhatsApp with its own template and by email, with the same link to create the password', async () => {
       const res = await createTenant({ businessType: 'residential_complex', tenantName: `Conjunto Altos ${stamp}`, marketingOptIn: false });
       expect(res.statusCode).toBe(201);
       expect(res.body.data.passwordLink).toBe(true);
-      expect(sent()).toHaveLength(0);
       expect(res.body.data.welcome.sent).toBe(true);
-      expect(Object.keys(res.body.data.welcome.channels)).toEqual(['email']);
+      expect(Object.keys(res.body.data.welcome.channels)).toEqual(['whatsapp', 'email']);
+      expect(sent().map((m) => m.template.name)).toEqual(['plataforma_bienvenida_conjunto']);
+      expect(bodyParams(sent()[0])).toEqual(['Carlos', `Conjunto Altos ${stamp}`]);
       const [mail] = mailTo(res.body.data.admin.email);
       expectComplexMail(mail);
-      expect(mail.html).toContain(`Hola Carlos, Conjunto Altos ${stamp} ya tiene su cuenta lista en Operix. Toca el botón para crear tu contraseña y entrar. El enlace sirve una sola vez y vence en 7 días. Muy pronto podrás cargar los apartamentos y cobrar la administración. Si necesitas ayuda, responde este correo.`);
+      expect(mail.html).toContain(`Hola Carlos, ya quedó lista la cuenta de Conjunto Altos ${stamp} en Operix. Toca el botón para crear tu contraseña y entrar. El enlace sirve una sola vez y vence en 7 días. Allí puedes revisar los datos del conjunto; muy pronto podrás cargar los apartamentos y cobrar la administración. Si algo no te queda claro, responde este correo y con gusto te ayudamos.`);
       expect(mail.html).toContain('>Crear mi contraseña</a>');
       const token = mail.html.match(/create-password\/([A-Za-z0-9_-]{30,})/)[1];
+      expect(buttonParam(sent()[0])).toBe(`admin/create-password/${token}`);
       // The page of the link speaks to a complex too
       const opened = await request(app).get(`/api/auth/password-setup/${token}`);
       expect(opened.body.data).toMatchObject({ kind: 'team', businessType: 'residential_complex' });
       const rows = await PlatformMessage.find({ tenantId: res.body.data.tenant._id }).lean();
-      expect(rows.map((r) => [r.channel, r.status])).toEqual([['email', 'sent']]);
+      expect(rows.map((r) => [r.channel, r.status, r.templateName]).sort()).toEqual([
+        ['email', 'sent', 'plataforma_bienvenida'], ['whatsapp', 'sent', 'plataforma_bienvenida_conjunto'],
+      ]);
+    });
+
+    it('while Meta has not approved its template the email goes out and the WhatsApp leaves its reason', async () => {
+      templates.find((t) => t.name === 'plataforma_bienvenida_conjunto').status = 'PENDING';
+      const res = await createTenant({ businessType: 'residential_complex', tenantName: `Conjunto Espera ${stamp}` });
+      expect(res.body.data.welcome).toMatchObject({ sent: true, channels: { email: { sent: true }, whatsapp: { sent: false } } });
+      expect(res.body.data.welcome.channels.whatsapp.reason).toContain('plataforma_bienvenida_conjunto está PENDING');
+      expect(sent()).toHaveLength(0);
     });
 
     it('whose owner already has a password gets the link to sign in', async () => {
@@ -518,10 +530,10 @@ describe('Operix messages to the inmobiliarias', () => {
       expect(mail.html).toContain('Toca el botón para entrar con este correo y tu contraseña de siempre.');
       expect(mail.html).toContain('href="https://app.operix.test/admin/login"');
       expect(mail.html).toContain('>Entrar a Operix</a>');
-      expect(sent()).toHaveLength(0);
+      expect(sent().map((m) => [m.template.name, buttonParam(m)])).toEqual([['plataforma_bienvenida_conjunto', 'admin/login']]);
     });
 
-    it('«Reenviar bienvenida» goes by email too, with a password link while the replaced password was not created again', async () => {
+    it('«Reenviar bienvenida» goes by both channels, with a password link while the replaced password was not created again', async () => {
       const tenant = await complex();
       const email = await adminEmailOf(tenant);
       await UserAccount.updateOne({ email }, { lastLogin: new Date() });
@@ -529,15 +541,15 @@ describe('Operix messages to the inmobiliarias', () => {
       expect((await resend()).body.data).toMatchObject({ sent: true });
       expect(mailTo(email)[0].html).toContain('admin/login');
       await UserAccount.updateOne({ email }, { passwordReplacedAt: new Date(Date.now() - 60000) });
-      expect(Object.keys((await resend()).body.data.channels)).toEqual(['email']);
+      expect(Object.keys((await resend()).body.data.channels)).toEqual(['whatsapp', 'email']);
       expect(mailTo(email)[1].html).toContain('admin/create-password/');
       await UserAccount.updateOne({ email }, { passwordCreatedAt: new Date() });
       await resend();
       expect(mailTo(email)[2].html).toContain('admin/login');
-      expect(sent()).toHaveLength(0);
+      expect(sent().map((m) => m.template.name)).toEqual(Array(3).fill('plataforma_bienvenida_conjunto'));
     });
 
-    it('gets the notice before the end only by email and the expired one on both channels, once, with the same dates', async () => {
+    it('gets the subscription notices on both channels, once, with the same dates and its own text', async () => {
       const now = new Date('2026-12-10T15:00:00-05:00');
       const soon = await complex({ adminPhone: '3101120001', subscriptionEnd: new Date('2026-12-15T00:00:00Z') });
       const ended = await complex({ adminPhone: '3101120002', subscriptionEnd: new Date('2026-12-09T00:00:00Z') });
@@ -547,12 +559,13 @@ describe('Operix messages to the inmobiliarias', () => {
       const [endedMail, ...endedRest] = mailTo(await adminEmailOf(ended));
       expect([soonRest, endedRest]).toEqual([[], []]);
       expect(soonMail.subject).toBe(`El plan de ${soon.name} en Operix vence el 15 de diciembre de 2026`);
-      expect(soonMail.html).toContain(`Hola Laura, el plan de ${soon.name} en Operix vence el 15 de diciembre de 2026. Responde este correo para renovarlo.`);
+      expect(soonMail.html).toContain(`Hola Laura, esperamos que estés muy bien. Te recordamos que el plan de ${soon.name} en Operix vence el 15 de diciembre de 2026. Si ya lo renovaste, no te preocupes. Si necesitas ayuda con la renovación, responde este correo y con gusto te acompañamos.`);
       expect(endedMail.html).toContain(`Hola Laura, el plan de ${ended.name} en Operix venció el 9 de diciembre de 2026. Responde este correo para renovarlo.`);
       [soonMail, endedMail].forEach(expectComplexMail);
       const whatsapps = sent().filter((m) => ['573101120001', '573101120002'].includes(m.to));
-      expect(whatsapps.map((m) => [m.to, m.template.name])).toEqual([['573101120002', 'plataforma_suscripcion_vencida']]);
-      expect(await PlatformMessage.countDocuments({ tenantId: soon._id, channel: 'whatsapp' })).toBe(0);
+      expect(whatsapps.map((m) => [m.to, m.template.name]).sort()).toEqual([
+        ['573101120001', 'plataforma_por_vencer_conjunto'], ['573101120002', 'plataforma_suscripcion_vencida'],
+      ]);
     });
 
     it('is told by WhatsApp and email that its account was suspended and reactivated', async () => {
@@ -571,29 +584,18 @@ describe('Operix messages to the inmobiliarias', () => {
       ]);
     });
 
-    it('the approved texts it gets by WhatsApp say nothing of real estate, and the others stay closed', () => {
+    it('every automatic WhatsApp it gets says nothing of real estate', () => {
       for (const kind of AUTOMATIC_KINDS) {
-        const { body } = PLATFORM_TEMPLATES[TENANT_TEMPLATES[kind]];
-        expect([kind, REAL_ESTATE_WORDS.test(body)]).toEqual([kind, !COMPLEX_WHATSAPP_KINDS.includes(kind)]);
-      }
-    });
-
-    it('says the email is off when a message it only gets by email has that channel off', async () => {
-      const set = (email) => as('superadmin', request(app).put('/api/platform/messages/settings')).send({ channels: { welcome: { email } } });
-      await set(false);
-      try {
-        const tenant = await complex();
-        const res = await as('superadmin', request(app).post(`/api/platform/messages/tenants/${tenant._id}/welcome`));
-        expect(res.body.data).toMatchObject({ sent: false, reason: 'A un conjunto ese mensaje solo le llega por correo, y ese canal está apagado.', channels: {} });
-        expect(sent()).toHaveLength(0);
-      } finally {
-        await set(true);
+        const { body, fields } = PLATFORM_TEMPLATES[templateFor({ businessType: 'residential_complex' }, kind, 'whatsapp')];
+        expect(body).not.toMatch(REAL_ESTATE_WORDS);
+        expect(fields.slice(0, 2).map((f) => f.key)).toEqual(['name', 'agency']);
       }
     });
 
     it('a real estate company keeps its text, its footer and both channels', async () => {
       const res = await createTenant();
       expect(Object.keys(res.body.data.welcome.channels)).toEqual(['whatsapp', 'email']);
+      expect(sent().map((m) => m.template.name)).toEqual(['plataforma_bienvenida']);
       const [mail] = mailTo(res.body.data.admin.email);
       expect(mail.subject).toBe(`${res.body.data.tenant.name} ya tiene su cuenta en Operix`);
       expect(mail.html).toContain('Entra para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.');
