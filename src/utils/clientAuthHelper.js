@@ -4,6 +4,7 @@ import User from '../models/User.js';
 import Company from '../models/Company.js';
 import Contract from '../models/Contract.js';
 import { sendEmail } from './notifications.js';
+import { errorForLog } from './logPrivacy.js';
 import { agencyName, inProject } from './agency.js';
 import { quotaLabel, quotaState, QUOTA_STATE_LABELS } from '../services/statementSummary.service.js';
 import { sendCompanyNotice, propertyName } from '../services/whatsappTemplates.service.js';
@@ -50,7 +51,7 @@ export const registerPortalUserForClient = async (client, tenantId, companyId, p
     });
 
     if (existingMembership) {
-      console.log(`[CLIENT_AUTH_HELPER] Client portal user already exists for client: ${client.name}`);
+      console.log(`[CLIENT_AUTH_HELPER] Client portal user already exists for client: ${client._id}`);
       return;
     }
 
@@ -83,9 +84,9 @@ export const registerPortalUserForClient = async (client, tenantId, companyId, p
         fullName: client.name,
         documentoIdentidad: client.idNumber,
       });
-      console.log(`[CLIENT_AUTH_HELPER] Created UserAccount for: ${emailValue}`);
+      console.log(`[CLIENT_AUTH_HELPER] Created UserAccount: ${account._id}`);
     } else {
-      console.log(`[CLIENT_AUTH_HELPER] Found existing UserAccount for: ${account.email}`);
+      console.log(`[CLIENT_AUTH_HELPER] Found existing UserAccount: ${account._id}`);
       if (!account.documentoIdentidad && client.idNumber) {
         account.documentoIdentidad = client.idNumber;
         await account.save({ validateBeforeSave: false });
@@ -205,7 +206,7 @@ export const registerPortalUserForClient = async (client, tenantId, companyId, p
     }
 
   } catch (error) {
-    console.error('[CLIENT_AUTH_HELPER] Error registering portal user for client:', error);
+    console.error('[CLIENT_AUTH_HELPER] Error registering portal user for client:', errorForLog(error));
   }
 };
 
@@ -225,7 +226,7 @@ export const sendPaymentPlanEmail = async (client, quotas, contract, companyId, 
       const { queuePaymentPlanNotice } = await import('../services/automaticNotices.service.js');
       whatsapp = Boolean(await queuePaymentPlanNotice({ company, client, contract, quotas, updateReason }));
     } catch (error) {
-      console.error('[CLIENT_AUTH_HELPER] Error queuing the payment plan WhatsApp:', error.message);
+      console.error('[CLIENT_AUTH_HELPER] Error queuing the payment plan WhatsApp:', errorForLog(error));
     }
   }
   if (!client.email) return { sent: false, reason: 'no_email', whatsapp };
@@ -302,10 +303,10 @@ export const sendPaymentPlanEmail = async (client, quotas, contract, companyId, 
 
     const result = await sendEmail(client.email, subject, emailHtml);
     if (result && result.success === false) return { sent: false, reason: 'send_failed', whatsapp };
-    console.log(`[CLIENT_AUTH_HELPER] Payment plan email sent to: ${client.email}`);
+    console.log(`[CLIENT_AUTH_HELPER] Payment plan email sent to client: ${client._id}`);
     return { sent: true, whatsapp };
   } catch (error) {
-    console.error('[CLIENT_AUTH_HELPER] Error sending payment plan email:', error);
+    console.error('[CLIENT_AUTH_HELPER] Error sending payment plan email:', errorForLog(error));
     return { sent: false, reason: 'send_failed', whatsapp };
   }
 };
@@ -367,7 +368,7 @@ export const resendWelcomeNotification = async (client, tenantId, companyId) => 
       `;
       
       outcome.email = await sendEmail(client.email, subject, emailHtml);
-      console.log(`[CLIENT_AUTH_HELPER] Resent welcome validation email to: ${client.email}`);
+      console.log(`[CLIENT_AUTH_HELPER] Resent welcome validation email to client: ${client._id}`);
     }
 
     // WhatsApp from the company's number
@@ -383,7 +384,7 @@ export const resendWelcomeNotification = async (client, tenantId, companyId) => 
     }
     return outcome;
   } catch (error) {
-    console.error('[CLIENT_AUTH_HELPER] Error in resendWelcomeNotification:', error);
+    console.error('[CLIENT_AUTH_HELPER] Error in resendWelcomeNotification:', errorForLog(error));
     throw error;
   }
 };

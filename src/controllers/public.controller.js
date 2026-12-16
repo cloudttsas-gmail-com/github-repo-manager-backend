@@ -15,6 +15,7 @@ import { loadStatement, toStatementPdfData, lotLabel } from '../services/stateme
 import { parseBusinessDate } from '../utils/dates.js';
 import { resolveBankChoice } from '../utils/bankAccounts.js';
 import { parsePositiveAmount } from '../utils/math.js';
+import { errorForLog } from '../utils/logPrivacy.js';
 
 /**
  * Generate a dynamic PDF receipt for a paid quota (Public endpoint)
@@ -298,15 +299,7 @@ export const reportPayment = async (req, res, next) => {
 
     console.log('[LOG][PUBLIC_REPORT_PAYMENT] Petición recibida:', {
       quotaId,
-      amount,
-      bank,
-      observations,
-      paymentDate,
-      fechaPago,
       paymentMethod,
-      phone,
-      email,
-      otpToken,
       hasFile: !!file
     });
 
@@ -347,24 +340,12 @@ export const reportPayment = async (req, res, next) => {
       return next(new AppError('Este contrato está terminado: ya no recibe pagos. Si tienes dudas, escríbele a la inmobiliaria.', 400));
     }
 
-    console.log('[LOG][PUBLIC_REPORT_PAYMENT] Cuota encontrada antes de actualizar:', {
-      quotaId: quota._id,
-      contract: quota.contract,
-      number: quota.number,
-      value: quota.value,
-      amountPaid: quota.amountPaid,
-      status: quota.status,
-      prevPaymentDate: quota.paymentDate
-    });
-
     let captureUrl = null;
     if (file) {
       captureUrl = await uploadToR2(file, 'payments');
-      console.log('[LOG][PUBLIC_REPORT_PAYMENT] Archivo subido exitosamente:', captureUrl);
     }
 
     const targetDate = parseBusinessDate(paymentDate || fechaPago);
-    console.log('[LOG][PUBLIC_REPORT_PAYMENT] Fecha determinada para el pago:', targetDate);
 
     // A negative, zero or non-numeric amount used to be taken as the full quota value
     const paymentAmount = parsePositiveAmount(amount);
@@ -431,7 +412,7 @@ export const reportPayment = async (req, res, next) => {
       message: 'Pago reportado exitosamente. Pendiente de aprobación.',
     });
   } catch (error) {
-    console.error('[LOG][PUBLIC_REPORT_PAYMENT] Error crítico:', error);
+    console.error('[LOG][PUBLIC_REPORT_PAYMENT] Error crítico:', errorForLog(error));
     next(error);
   }
 };
@@ -706,7 +687,7 @@ export const confirmClientValidation = async (req, res, next) => {
         const { syncPortalAccount } = await import('../utils/portalAccount.js');
         await syncPortalAccount(client, { previousEmail });
       } catch (syncError) {
-        console.error('[CLIENT_VALIDATION] Could not update the portal account:', syncError.message);
+        console.error('[CLIENT_VALIDATION] Could not update the portal account:', errorForLog(syncError));
       }
     }
 

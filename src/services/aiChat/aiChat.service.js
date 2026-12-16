@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import { COLLECTIONS_SCHEMA } from './schemaContext.js';
 import { validateQuery, convertObjectIds } from './queryValidator.js';
 import AppError from '../../utils/AppError.js';
+import { errorForLog } from '../../utils/logPrivacy.js';
 
 export class AIChatService {
   /** True when GEMINI_API_KEY is set; without it the API still starts and the assistant answers 503. */
@@ -36,16 +37,11 @@ export class AIChatService {
       // 1. Generar la especificación de la consulta (Pipeline de MongoDB)
       const querySpec = await this._generateQuerySpec(question, history);
       
-      console.log('--- AI GENERATED QUERY ---');
-      console.log('Collection:', querySpec.collection);
-      console.log('Pipeline:', JSON.stringify(querySpec.pipeline, null, 2));
-
       // 2. Validar y Saneamiento (Capa de seguridad crítica)
       const validatedSpec = validateQuery(querySpec, tenantId, companyId);
       
-      console.log('--- VALIDATED & SECURED QUERY ---');
-      console.log('Final Pipeline:', JSON.stringify(validatedSpec.pipeline, null, 2));
-      console.log('---------------------------');
+      // The pipeline carries what was asked for (a name, a document): only its shape is logged
+      console.log('[AI CHAT] Query on', validatedSpec.collection, (validatedSpec.pipeline || []).map((stage) => Object.keys(stage)[0]).join(' > '));
 
       // 3. Ejecutar la consulta en la base de datos
       const rawResults = await this._executePipeline(validatedSpec);
@@ -64,7 +60,7 @@ export class AIChatService {
         _debug: process.env.NODE_ENV === 'development' ? validatedSpec : undefined
       };
     } catch (error) {
-      console.error('AI Chat Error:', error);
+      console.error('AI Chat Error:', errorForLog(error));
       if (error.name === 'QueryValidationError') {
         throw new AppError(`Error de validación de consulta AI: ${error.message}`, 400);
       }
@@ -192,7 +188,7 @@ export class AIChatService {
     try {
       return JSON.parse(cleanedResponse);
     } catch (e) {
-      console.error('Failed to parse AI response:', cleanedResponse);
+      console.error('Failed to parse AI response:', cleanedResponse.length, 'characters');
       throw new Error('La IA generó una consulta con formato inválido');
     }
   }

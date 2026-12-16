@@ -302,7 +302,7 @@ export const login = async (req, res, next) => {
           clientId: client._id,
         });
 
-        console.log(`[AUTH_LOGIN] On-the-fly UserAccount & User created for client: ${client.name} (${client.idNumber})`);
+        console.log(`[AUTH_LOGIN] On-the-fly UserAccount & User created for client: ${client._id}`);
         
         // Re-query account to include passwordHash
         account = await UserAccount.findById(account._id).select('+passwordHash');
