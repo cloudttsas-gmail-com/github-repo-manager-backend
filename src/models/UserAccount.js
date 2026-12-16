@@ -51,9 +51,10 @@ const userAccountSchema = new mongoose.Schema({
     type: Boolean,
     default: undefined,
   },
-  // One-time link to create the password (the welcome of a new inmobiliaria): only the hash is kept
+  // One-time link to create the password (the welcome of a new inmobiliaria): only the hash is kept.
+  // `invitation`: it only went to the email, so using it also accepts the teams that invited the person
   passwordSetup: {
-    type: new mongoose.Schema({ tokenHash: String, expiresAt: Date }, { _id: false }),
+    type: new mongoose.Schema({ tokenHash: String, expiresAt: Date, invitation: Boolean }, { _id: false }),
     select: false,
     default: undefined,
   },

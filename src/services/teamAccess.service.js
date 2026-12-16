@@ -6,6 +6,7 @@ import { businessTypeOf } from '../config/businessTypes.js';
 import { agencyName } from '../utils/agency.js';
 import { issuePasswordSetupToken, passwordSetupPath, PASSWORD_SETUP_DAYS } from '../utils/passwordSetup.js';
 import { isPlaceholderEmail } from '../utils/portalAccount.js';
+import { opensAnotherTenant } from '../utils/sharedAccount.js';
 import { companyWhatsAppAccount, sendCompanyNotice } from './whatsappTemplates.service.js';
 import { sendPlatformTemplate, maskPhone } from './platformWhatsapp.service.js';
 import { sendPlatformEmail, maskEmail, emailAddress } from './platformEmail.service.js';
@@ -22,6 +23,8 @@ import { whatsappNumber } from './tenantMessages.service.js';
  *   own number (sendCompanyNotice), and an email signed by the inmobiliaria. A project's message
  *   never goes out with Operix's number: without its own number there is no WhatsApp.
  * In a residential complex both go only by email, with their own text (no approved template yet).
+ * So does the link of a person who was invited or also works in another inmobiliaria: that one may have
+ * written the phone of the account.
  */
 
 export const TEAM_ACCESS_PLATFORM_TEMPLATE = 'plataforma_acceso_equipo';
@@ -31,17 +34,18 @@ const notificationsOn = () => process.env.ENABLE_NOTIFICATIONS === 'true';
 const appUrl = () => (process.env.FRONTEND_URL || 'http://localhost:3002').replace(/\/$/, '');
 const firstName = (fullName) => String(fullName || '').trim().split(/\s+/)[0] || '';
 const OFF = 'Los envíos están apagados en este ambiente (ENABLE_NOTIFICATIONS).';
+const INVITED_EMAIL_CHANGED = 'La persona cambió el correo de su cuenta: quítala del equipo e invítala otra vez con el correo nuevo.';
 
 const escapeHtml = (value) => String(value ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 /** The email the inmobiliaria's path sends: same text as its WhatsApp template, signed by the inmobiliaria. */
-export const teamAccessEmail = ({ name, project, agency, link, email, businessType }) => ({
+export const teamAccessEmail = ({ name, project, agency, link, email, businessType, invited }) => ({
   subject: businessType === 'residential_complex' ? `Tu acceso a Operix para ${agency}` : `Tu acceso a Operix para el proyecto ${project}`,
   html: `
     <div style="font-family: Arial, sans-serif; color: #333; max-width: 560px; margin: 0 auto; border: 1px solid #eee; padding: 24px; border-radius: 8px;">
       <p style="font-size: 15px; line-height: 1.5;">Hola ${escapeHtml(name)}, ya tienes acceso a Operix para ${businessType === 'residential_complex' ? escapeHtml(agency) : `el proyecto ${escapeHtml(project)} de ${escapeHtml(agency)}`}.</p>
-      <p style="font-size: 15px; line-height: 1.5;">Toca el botón para crear tu contraseña. El enlace sirve una sola vez y vence en ${PASSWORD_SETUP_DAYS} días.</p>
+      <p style="font-size: 15px; line-height: 1.5;">Toca el botón para crear tu contraseña. El enlace sirve una sola vez y vence en ${PASSWORD_SETUP_DAYS} días.${invited ? ' Ya tienes una cuenta en Operix: la contraseña que crees reemplaza la de antes.' : ''}</p>
       <p style="font-size: 14px; color: #0f172a;">Tu correo para entrar: <strong>${escapeHtml(email)}</strong></p>
       <div style="text-align: center; margin: 24px 0;"><a href="${escapeHtml(link)}" style="background: #111827; color: #fff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Crear mi contraseña</a></div>
       <p style="font-size: 12px; color: #64748b;">Si el botón no abre, copia este enlace: <a href="${escapeHtml(link)}" style="color: #0284c7; word-break: break-all;">${escapeHtml(link)}</a></p>
@@ -93,6 +97,13 @@ export const sendTeamAccess = async ({ membership, account, actor, companyId }) 
     const agency = company ? await agencyName(company) : (tenant?.name || 'tu inmobiliaria');
     const project = company?.name || 'de tu inmobiliaria';
     result.project = company ? { id: String(company._id), name: company.name } : null;
+    const invited = Boolean(membership.invitedEmail);
+    if (invited && membership.invitedEmail !== account.email) {
+      result.whatsapp.reason = INVITED_EMAIL_CHANGED;
+      result.email.reason = INVITED_EMAIL_CHANGED;
+      return result;
+    }
+    const onlyEmail = invited || await opensAnotherTenant(account._id, membership.tenantId);
     const name = firstName(account.fullName) || 'equipo';
     const phone = whatsappNumber(account.phone);
     const email = emailAddress(account.email);
@@ -104,7 +115,7 @@ export const sendTeamAccess = async ({ membership, account, actor, companyId }) 
     }
 
     // One link for both channels (a new one replaces the previous one)
-    const token = await issuePasswordSetupToken(account._id);
+    const token = await issuePasswordSetupToken(account._id, { invitation: onlyEmail });
     const path = passwordSetupPath(token);
     const meta = { tenantId: membership.tenantId, kind: 'team_access', trigger: 'manual', sentBy: actor ? { accountId: actor.accountId, name: actor.fullName } : undefined };
 
@@ -112,6 +123,8 @@ export const sendTeamAccess = async ({ membership, account, actor, companyId }) 
     try {
       if (businessType === 'residential_complex') {
         result.whatsapp.reason = 'En un conjunto el acceso se envía solo por correo.';
+      } else if (onlyEmail) {
+        result.whatsapp.reason = 'Esa persona ya tenía una cuenta en Operix: el enlace va solo a su correo.';
       } else if (!phone) {
         result.whatsapp.reason = 'Esa persona no tiene un celular de WhatsApp.';
       } else if (by === 'operix') {
@@ -138,7 +151,7 @@ export const sendTeamAccess = async ({ membership, account, actor, companyId }) 
         });
         result.email = sent.success ? { sent: true, to: maskEmail(email) } : { sent: false, to: maskEmail(email), reason: sent.error };
       } else {
-        const { subject, html } = teamAccessEmail({ name, project, agency, link: `${appUrl()}/${path}`, email, businessType });
+        const { subject, html } = teamAccessEmail({ name, project, agency, link: `${appUrl()}/${path}`, email, businessType, invited });
         const sent = await sendEmail(email, subject, html);
         result.email = sent?.success && sent.provider !== 'disabled'
           ? { sent: true, to: maskEmail(email) }

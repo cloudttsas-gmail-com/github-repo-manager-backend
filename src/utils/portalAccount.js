@@ -1,6 +1,6 @@
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
-import { opensAnotherTenant } from './sharedAccount.js';
+import { isTeamAccount, opensAnotherTenant } from './sharedAccount.js';
 
 // A buyer without an email gets `<document>@portal.com` because the account needs one, and a team
 // profile without access (teamProfile.js) gets one at NO_ACCESS_EMAIL_DOMAIN; both are internal and
@@ -47,7 +47,7 @@ export const syncPortalAccount = async (client, { previousEmail } = {}) => {
   if (email && /^\S+@\S+\.\S+$/.test(email) && account.email !== email) {
     // Only an email that was the buyer's: the placeholder or the one the client had before
     const ownedByBuyer = isPlaceholderEmail(account.email) || (before && account.email === before);
-    const onTeam = await User.exists({ accountId: account._id, role: { $ne: 'cliente' } });
+    const onTeam = await isTeamAccount(account);
     const taken = await UserAccount.exists({ email, _id: { $ne: account._id } });
     if (shared || !ownedByBuyer || onTeam || taken) skipped.push('email');
     else {

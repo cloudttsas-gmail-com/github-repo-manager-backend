@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import request from 'supertest';
 import app from '../src/app.js';
 import Client from '../src/models/Client.js';
@@ -65,6 +66,14 @@ describe('Accounts shared between companies', () => {
       expect((await User.findById(person.inB.userId)).role).toBe('auxiliar_contable');
     });
 
+    it('also when the phone was saved with the country code, as the sign-up does', async () => {
+      const person = await sharedMember('country-code');
+      await UserAccount.updateOne({ _id: person.accountId }, { phone: '+573101112233' });
+      const res = await update(b, person.inB.userId, { role: 'auxiliar_contable', fullName: 'Persona Compartida', phone: '3101112233' });
+      expect(res.statusCode).toBe(200);
+      expect((await accountOf(person.accountId)).phone).toBe('+573101112233');
+    });
+
     it('not the password of a buyer who also bought in another company', async () => {
       const buyer = await addBuyer(a, { idNumber: newDocument() });
       const inB = await addBuyer(b, { idNumber: buyer.idNumber, accountId: buyer.accountId });
@@ -88,47 +97,128 @@ describe('Accounts shared between companies', () => {
     });
   });
 
-  describe('a buyer who joins a team stops entering with the document', () => {
-    it('when the team adds their email', async () => {
-      const buyer = await addBuyer(a, { idNumber: newDocument(), email: emailOf('tobe-team') });
-      const res = await create(b, { email: emailOf('tobe-team') });
+  describe('adding a person who already has an account is an invitation', () => {
+    const membershipOf = (org, accountId) => membershipIn(org, accountId).lean();
+    const listed = async (org, userId) => (await as(org.token).get(`/api/admin-users/all?companyId=${org.companyId}&limit=100`))
+      .body.data.users.find((u) => u.id === String(userId));
+    const createPassword = (token, password = 'MiClave2026') => request(app).post('/api/auth/password-setup').send({ token, password });
+    /** Accepts with the link sent to the email. The sessions until that second end, so the next one waits for it to pass */
+    const accept = async (accountId, password) => {
+      const res = await createPassword(await issuePasswordSetupToken(accountId, { invitation: true }), password);
+      await new Promise((resolve) => { setTimeout(resolve, 1001); });
+      return res;
+    };
+    const teamOf = (res) => jwt.decode(res.body.data.accessToken)?.tenantId;
+
+    it('it changes nothing of the account, and opens nothing until they accept', async () => {
+      const inA = await addMember(a, 'vendedor', { email: emailOf('invited'), fullName: 'Invitada Real', phone: '3101110000' });
+      const res = await create(b, { email: inA.email, phone: '3201234567' });
       expect(res.statusCode).toBe(201);
-      expect(res.body.data.access).toBeTruthy(); // how the link to create a password was sent
+      expect(res.body.data.access).toBeTruthy(); // how the link was sent
+      expect(await membershipOf(b, inA.accountId)).toMatchObject({ status: 'inactive', invitedEmail: inA.email });
+      // Their password, phone, name and open session stay
+      expect(await opens(inA.accountId, PASSWORD)).toBe(true);
+      expect(await accountOf(inA.accountId)).toMatchObject({ fullName: 'Invitada Real', phone: '3101110000' });
+      expect((await as(inA.token).get('/api/auth/me')).statusCode).toBe(200);
+      // Whoever knows the password enters A, as before, and not B
+      const signed = await signIn(inA.email, PASSWORD);
+      expect(teamOf(signed)).toBe(a.tenantId);
+      expect((await as(signed.body.data.accessToken).post('/api/auth/switch-tenant').send({ tenantId: b.tenantId })).statusCode).toBe(403);
+    });
+
+    it('the link sent to that email opens the team, and ends what was open with the password before', async () => {
+      const inA = await addMember(a, 'vendedor', { email: emailOf('accepts') });
+      await create(b, { email: inA.email });
+      const before = await signIn(inA.email, PASSWORD);
+      expect((await accept(inA.accountId)).statusCode).toBe(200);
+
+      expect(await membershipOf(b, inA.accountId)).toMatchObject({ status: 'active' });
+      expect((await membershipOf(b, inA.accountId)).invitedEmail).toBeUndefined();
+      expect((await as(before.body.data.accessToken).get('/api/auth/me')).statusCode).toBe(401);
+      expect((await signIn(inA.email, PASSWORD)).statusCode).toBe(401);
+      const signed = await signIn(inA.email, 'MiClave2026');
+      expect(signed.body.data.memberships.map((m) => m.tenantId).sort()).toEqual([a.tenantId, b.tenantId].sort());
+    });
+
+    it('the other company never accepts for them: not with a password link of its own, nor after changing the email', async () => {
+      const inA = await addMember(a, 'vendedor', { email: emailOf('not-for-them'), phone: '3101110000' });
+      await create(b, { email: inA.email });
+      // A link of A may go to the phone A wrote: it creates the password, and the invitation goes on waiting
+      expect((await createPassword(await issuePasswordSetupToken(inA.accountId), 'DeLaEmpresaA1')).statusCode).toBe(200);
+      expect(await membershipOf(b, inA.accountId)).toMatchObject({ status: 'inactive' });
+      // With that password they change the email to one of theirs: the invitation was for the one before
+      await UserAccount.updateOne({ _id: inA.accountId }, { email: emailOf('taken-by-a') });
+      await accept(inA.accountId, 'DeLaEmpresaA2');
+      expect(await membershipOf(b, inA.accountId)).toMatchObject({ status: 'inactive' });
+    });
+
+    it('nor does the team that invited them, until they accept', async () => {
+      const inA = await addMember(a, 'vendedor', { email: emailOf('not-activated'), fullName: 'Nombre Privado', phone: '3101119999' });
+      const created = await create(b, { email: inA.email });
+      const { id } = created.body.data.user;
+      const activated = await update(b, id, { status: 'active' });
+      expect(activated.statusCode).toBe(400);
+      expect(activated.body.message).toMatch(/invitación/);
+      expect((await setPassword(b, id)).statusCode).toBe(403);
+      // What the account says of them is not shown either
+      const row = await listed(b, id);
+      expect(row).toMatchObject({ email: inA.email, fullName: inA.email, phone: '', invitationPending: true, status: 'inactive' });
+      expect(JSON.stringify([created.body, row])).not.toMatch(/Nombre Privado|3101119999/);
+      // The role may be corrected; the screen sends the rest as it shows it
+      expect((await update(b, id, { role: 'auxiliar_contable', fullName: inA.email, phone: '', status: 'inactive' })).statusCode).toBe(200);
+      expect(await accountOf(inA.accountId)).toMatchObject({ fullName: 'Nombre Privado', phone: '3101119999' });
+      expect(await membershipOf(b, inA.accountId)).toMatchObject({ role: 'auxiliar_contable', status: 'inactive', invitedEmail: inA.email });
+    });
+
+    it('an invitation not accepted does not stop the company where they already work', async () => {
+      const inA = await addMember(a, 'vendedor', { email: emailOf('still-of-a') });
+      await create(b, { email: inA.email });
+      expect((await update(a, inA.userId, { phone: '3205550000' })).statusCode).toBe(200);
+      expect((await setPassword(a, inA.userId)).statusCode).toBe(200);
+      expect((await signIn(inA.email, 'Impuesta2026')).statusCode).toBe(200);
+    });
+
+    it('a buyer never opens the team with the document', async () => {
+      const buyer = await addBuyer(a, { idNumber: newDocument(), email: emailOf('tobe-team') });
+      expect((await create(b, { email: emailOf('tobe-team') })).statusCode).toBe(201);
+      const signed = await signIn(emailOf('tobe-team'), buyer.idNumber);
+      expect([signed.statusCode, signed.body.code]).toEqual([403, 'BUYER_ACCOUNT']); // the portal goes on as it was
+      await accept(buyer.accountId);
       expect((await signIn(emailOf('tobe-team'), buyer.idNumber)).statusCode).toBe(401);
-      expect((await as(buyer.token).get('/api/auth/me')).statusCode).toBe(401); // the open portal session ends
-      // With the link they create their own, and it opens the team
-      const token = await issuePasswordSetupToken(buyer.accountId);
-      await request(app).post('/api/auth/password-setup').send({ token, password: 'MiClave2026' });
       expect((await signIn(emailOf('tobe-team'), 'MiClave2026')).body.data.user.role).toBe('auxiliar_cartera');
     });
 
-    it('when the role of the buyer changes in the same company', async () => {
+    it('nor when their role changes in the same company', async () => {
       const buyer = await addBuyer(b, { idNumber: newDocument(), email: emailOf('role-change') });
-      const res = await update(b, buyer.userId, { role: 'auxiliar_cartera', companyIds: [b.companyId] });
+      const res = await update(b, buyer.userId, { role: 'auxiliar_cartera', status: 'active', companyIds: [b.companyId] });
       expect(res.statusCode).toBe(200);
       expect(res.body.data.access).toBeTruthy();
-      expect(await opens(buyer.accountId, buyer.idNumber)).toBe(false);
+      expect((await signIn(emailOf('role-change'), buyer.idNumber)).statusCode).toBe(401);
+      expect((await as(buyer.token).get('/api/auth/me')).statusCode).toBe(401);
+      await accept(buyer.accountId);
+      expect((await signIn(emailOf('role-change'), 'MiClave2026')).body.data.user.role).toBe('auxiliar_cartera');
     });
 
-    it('and without an email, to receive the link, they cannot join', async () => {
+    it('a buyer without an email cannot join, not even with the internal address of the account', async () => {
       const buyer = await addBuyer(b, { idNumber: newDocument() });
+      const elsewhere = await addBuyer(a, { idNumber: newDocument() });
+      const internal = `${elsewhere.idNumber}@portal.com`;
       await UserAccount.updateOne({ _id: buyer.accountId }, { email: `${buyer.idNumber}@portal.com` });
-      const res = await update(b, buyer.userId, { role: 'auxiliar_cartera' });
-      expect(res.statusCode).toBe(400);
-      expect(res.body.message).toMatch(/correo/);
-      expect((await User.findById(buyer.userId)).role).toBe('cliente');
-      expect(await opens(buyer.accountId, buyer.idNumber)).toBe(true);
-    });
+      await UserAccount.updateOne({ _id: elsewhere.accountId }, { email: internal });
+      const advisor = await UserAccount.create({ email: noAccessEmail(), passwordHash: PASSWORD, fullName: 'Asesor', phone: '3207778899', noAccess: true });
+      const profile = await User.create({ accountId: advisor._id, tenantId: b.tenantId, role: 'vendedor' });
 
-    it('but a password created with a link stays', async () => {
-      const buyer = await addBuyer(a, { idNumber: newDocument(), email: emailOf('own-password') });
-      const account = await accountOf(buyer.accountId);
-      account.set({ passwordHash: 'MiClave2026', passwordCreatedAt: new Date() });
-      await account.save();
-      const res = await create(b, { email: emailOf('own-password') });
-      expect(res.statusCode).toBe(201);
-      expect(res.body.data.access).toBeUndefined();
-      expect(await opens(buyer.accountId, 'MiClave2026')).toBe(true);
+      const answers = [
+        await update(b, buyer.userId, { role: 'auxiliar_cartera' }),
+        await create(b, { email: internal }),
+        await update(b, profile._id, { email: internal }),
+      ];
+      expect(answers.map((res) => res.statusCode)).toEqual([400, 400, 400]);
+      answers.forEach((res) => expect(res.body.message).toMatch(/correo/));
+      expect((await User.findById(buyer.userId)).role).toBe('cliente');
+      expect(await membershipOf(b, elsewhere.accountId)).toBeNull();
+      expect(await opens(elsewhere.accountId, elsewhere.idNumber)).toBe(true);
+      expect(await opens(buyer.accountId, buyer.idNumber)).toBe(true);
     });
   });
 
@@ -138,11 +228,13 @@ describe('Accounts shared between companies', () => {
       return User.create({ accountId: account._id, tenantId: b.tenantId, role: 'vendedor' });
     };
 
-    it('a buyer gets a new password and keeps their phone', async () => {
+    it('is an invitation too: the account stays as it was', async () => {
       const buyer = await addBuyer(a, { idNumber: newDocument(), email: emailOf('advisor-buyer') });
-      const res = await update(b, (await advisor())._id, { email: emailOf('advisor-buyer') });
+      const profile = await advisor();
+      const res = await update(b, profile._id, { email: emailOf('advisor-buyer') });
       expect(res.statusCode).toBe(200);
-      expect(await opens(buyer.accountId, buyer.idNumber)).toBe(false);
+      expect(await User.findById(profile._id).lean()).toMatchObject({ accountId: new mongoose.Types.ObjectId(buyer.accountId), status: 'inactive', invitedEmail: emailOf('advisor-buyer') });
+      expect(await opens(buyer.accountId, buyer.idNumber)).toBe(true);
       expect((await accountOf(buyer.accountId)).phone).toBeFalsy();
     });
 
@@ -187,28 +279,109 @@ describe('Accounts shared between companies', () => {
       expect(await codeSent(await ask(document))).toBeTruthy();
     });
 
-    it('a company without a phone for the buyer does not decide for the other', async () => {
+    it('a portal that does not open, or without a phone, does not decide for the others', async () => {
       const document = newDocument();
       const buyer = await addBuyer(a, { idNumber: document, phone: ' ' });
       await addBuyer(b, { idNumber: document, accountId: buyer.accountId, phone: '3009990000' });
+      expect(await codeSent(await ask(document))).toMatchObject({ destination: '3009990000' });
+
+      await Client.updateOne({ _id: buyer.client._id }, { phone: '3001112233' });
       expect(await codeSent(await ask(document))).toBeNull();
+      await User.updateOne({ _id: buyer.userId }, { status: 'inactive' });
+      expect(await codeSent(await ask(document))).toBeTruthy();
+    });
+
+    it('an invitation to a team that was not accepted does not block it', async () => {
+      const buyer = await addBuyer(a, { idNumber: newDocument(), email: emailOf('reset-invited') });
+      await create(b, { email: emailOf('reset-invited') });
+      expect(await codeSent(await ask(buyer.idNumber))).toBeTruthy();
     });
   });
 
-  describe('switching between the projects of a buyer', () => {
-    it('only opens the ones with the phone that received the code', async () => {
+  describe('a buyer of two companies', () => {
+    const MINE = '3001112233';
+    const OTHER = '3009990000';
+    const buyerOfBoth = async (phoneInA, phoneInB) => {
       const document = newDocument();
-      const buyer = await addBuyer(a, { idNumber: document, phone: '3001112233' });
-      const inB = await addBuyer(b, { idNumber: document, accountId: buyer.accountId, phone: '3009990000' });
-      const list = () => as(inB.token).get('/api/auth/client-projects');
-      const open = () => as(inB.token).post('/api/auth/switch-client').send({ clientId: buyer.client._id });
+      const inA = await addBuyer(a, { idNumber: document, phone: phoneInA });
+      const inB = await addBuyer(b, { idNumber: document, accountId: inA.accountId, phone: phoneInB });
+      return { document, inA, inB };
+    };
+    /** Signs in and answers the codes that were sent: { otpToken, codes: { phone: code } } */
+    const askCodes = async (document) => {
+      const { otpToken, phone } = (await signIn(document, document, 'cliente')).body.data;
+      const sent = await VerificationToken.find({ token: otpToken });
+      return { otpToken, phone, codes: Object.fromEntries(sent.map((t) => [t.destination, t.code])) };
+    };
+    const verify = (otpToken, otpCode) => request(app).post('/api/auth/verify-client-otp').send({ otpToken, otpCode });
+    const enter = async (document, phone) => {
+      const { otpToken, codes } = await askCodes(document);
+      return verify(otpToken, codes[phone]);
+    };
+    const projects = async (token) => (await as(token).get('/api/auth/client-projects')).body.data.projects.map((p) => p.clientId).sort();
+    const open = (token, buyer) => as(token).post('/api/auth/switch-client').send({ clientId: buyer.client._id });
+    const idsOf = (...buyers) => buyers.map((x) => String(x.client._id)).sort();
 
-      expect((await list()).body.data.projects.map((p) => p.clientId)).toEqual([String(inB.client._id)]);
-      expect((await open()).statusCode).toBe(404);
+    it('with the same phone gets one code and switches between both', async () => {
+      const { document, inA, inB } = await buyerOfBoth(MINE, `+57 ${MINE}`);
+      expect(Object.keys((await askCodes(document)).codes)).toHaveLength(1);
+      const { accessToken } = (await enter(document, MINE)).body.data;
+      expect(await projects(accessToken)).toEqual(idsOf(inA, inB));
+      const switched = await open(accessToken, inB);
+      expect(switched.statusCode).toBe(200);
+      expect(await projects(switched.body.data.accessToken)).toEqual(idsOf(inA, inB)); // and back
+    });
 
-      await Client.updateOne({ _id: inB.client._id }, { phone: '573001112233' });
-      expect((await list()).body.data.projects).toHaveLength(2);
-      expect((await open()).statusCode).toBe(200);
+    it('with another phone in each gets a code in each, that opens the one of that phone', async () => {
+      const { document, inA, inB } = await buyerOfBoth(MINE, OTHER);
+      const { codes, phone } = await askCodes(document);
+      expect(Object.keys(codes).sort()).toEqual([MINE, OTHER]);
+      expect(codes[MINE]).not.toBe(codes[OTHER]);
+      expect(phone).toBe('******2233'); // only the first is named, so nobody learns there is another
+      for (const [number, mine, theirs] of [[MINE, inA, inB], [OTHER, inB, inA]]) {
+        const { accessToken } = (await enter(document, number)).body.data;
+        expect(jwt.decode(accessToken).clientId).toBe(String(mine.client._id));
+        expect(await projects(accessToken)).toEqual(idsOf(mine));
+        expect((await open(accessToken, theirs)).statusCode).toBe(404);
+        await VerificationToken.deleteMany({ clientId: { $in: [inA.client._id, inB.client._id] } }); // the limit of codes
+      }
+    });
+
+    it('a company that writes the phone of the other after entering does not reach it', async () => {
+      const { document, inA, inB } = await buyerOfBoth(MINE, OTHER);
+      const { accessToken, refreshToken } = await enter(document, MINE).then((res) => ({
+        accessToken: res.body.data.accessToken,
+        refreshToken: res.headers['set-cookie'].find((c) => c.startsWith('refreshToken=')).split(';')[0],
+      }));
+      await Client.updateOne({ _id: inA.client._id }, { phone: OTHER });
+      expect(await projects(accessToken)).toEqual(idsOf(inA));
+      expect((await open(accessToken, inB)).statusCode).toBe(404);
+      const renewed = await request(app).post('/api/auth/refresh').set('Cookie', refreshToken).send({});
+      expect((await open(renewed.body.data.accessToken, inB)).statusCode).toBe(404);
+    });
+
+    it('the code of one phone is for one use, and the others of that sign-in end with it', async () => {
+      const { document } = await buyerOfBoth(MINE, OTHER);
+      const { otpToken, codes } = await askCodes(document);
+      expect((await verify(otpToken, codes[MINE])).statusCode).toBe(200);
+      expect((await verify(otpToken, codes[MINE])).statusCode).toBe(400);
+      expect((await verify(otpToken, codes[OTHER])).statusCode).toBe(400);
+    });
+
+    it('five wrong codes burn all of them, also when they arrive together', async () => {
+      const { document } = await buyerOfBoth(MINE, OTHER);
+      const { otpToken, codes } = await askCodes(document);
+      const wrong = ['111111', '222222', '333333', '444444', '555555', '666666'].filter((c) => !Object.values(codes).includes(c));
+      const answers = await Promise.all([...wrong, ...wrong].slice(0, 10).map((c) => verify(otpToken, c)));
+      expect(new Set(answers.map((res) => res.statusCode))).toEqual(new Set([400]));
+      expect((await VerificationToken.find({ token: otpToken })).every((t) => t.isUsed && t.attempts === 5)).toBe(true);
+      expect((await verify(otpToken, codes[MINE])).statusCode).toBe(400);
+    });
+
+    it('a session opened before this change only has its own project', async () => {
+      const { inA, inB } = await buyerOfBoth(MINE, MINE);
+      expect(await projects(inA.token)).toEqual(idsOf(inA));
+      expect((await open(inA.token, inB)).statusCode).toBe(404);
     });
   });
 

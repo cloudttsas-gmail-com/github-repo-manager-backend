@@ -221,6 +221,67 @@ describe('Team profiles: cédula, profiles without access and their access', () 
     });
   });
 
+  describe('someone who already has an account', () => {
+    const tokenOf = (mail) => mail.html.match(/create-password\/([\w-]+)/)[1];
+    const setPassword = (token) => request(app).post('/api/auth/password-setup').send({ token, password: 'MiClave2026' });
+    const resend = (who, member) => auth(request(app).post(`/api/admin-users/${member._id}/resend-access?companyId=${who.companyId}`), who.token).send({ companyId: who.companyId });
+    const statusIn = async (who, accountId) => (await User.findOne({ accountId, tenantId: who.tenantId })).status;
+    /** A seller of the other inmobiliaria, with the phone that one wrote */
+    const sellerOfOther = async (tag) => {
+      const account = await UserAccount.create({ email: `${tag}.${stamp}@teamprofiles.test`, passwordHash: password, fullName: 'Gloria Vendedora', phone: '3005554444' });
+      return { account, member: await User.create({ accountId: account._id, tenantId: other.tenantId, role: 'vendedor' }) };
+    };
+    const invite = (account, token) => auth(request(app).post(`/api/admin-users/create?companyId=${org.companyId}&tenantId=${org.tenantId}`), token)
+      .send({ fullName: 'Gloria', email: account.email, phone: '3009990000', role: 'vendedor', companyIds: [org.companyId] });
+
+    it('gets the invitation only by email, whoever sends it, and that link accepts it', async () => {
+      for (const [tag, token] of [['gloria', undefined], ['gloria-operix', superToken()]]) {
+        const { account } = await sellerOfOther(tag);
+        emails.length = 0;
+        const res = await invite(account, token);
+        expect(res.statusCode).toBe(201);
+        expect(res.body.data.access).toMatchObject({ email: { sent: true }, whatsapp: { sent: false, reason: expect.stringMatching(/solo a su correo/) } });
+        expect(emails.map((m) => m.to)).toEqual([account.email]);
+        expect(await statusIn(org, account._id)).toBe('inactive');
+        expect((await setPassword(tokenOf(emails[0]))).statusCode).toBe(200);
+        expect(await statusIn(org, account._id)).toBe('active');
+      }
+      expect(sent).toHaveLength(0);
+    });
+
+    it('the email of the inmobiliaria says the new password replaces the one they had', async () => {
+      const { account } = await sellerOfOther('gloria-text');
+      await invite(account);
+      expect(emails[0].html).toContain('Ya tienes una cuenta en Operix: la contraseña que crees reemplaza la de antes.');
+    });
+
+    it('the other inmobiliaria does not accept with «Reenviar acceso», and once accepted its link goes only to the email', async () => {
+      const { account, member } = await sellerOfOther('gloria-other');
+      await invite(account);
+      const invitation = tokenOf(emails[0]);
+      await resend(other, member); // its own link, that may also go to the phone it wrote
+      expect((await setPassword(invitation)).statusCode).toBe(400); // the last link is the one that works
+      expect((await setPassword(tokenOf(emails[1]))).statusCode).toBe(200);
+      expect(await statusIn(org, account._id)).toBe('inactive');
+
+      await resend(org, await User.findOne({ accountId: account._id, tenantId: org.tenantId }));
+      await setPassword(tokenOf(emails[2]));
+      expect(await statusIn(org, account._id)).toBe('active');
+      const again = await resend(other, member);
+      expect(again.body.data.access.whatsapp).toMatchObject({ sent: false, reason: expect.stringMatching(/solo a su correo/) });
+    });
+
+    it('an invitation to an email the person no longer uses is not sent to the new one', async () => {
+      const { account } = await sellerOfOther('gloria-moved');
+      await invite(account);
+      emails.length = 0;
+      await UserAccount.updateOne({ _id: account._id }, { email: `gloria-new.${stamp}@teamprofiles.test` });
+      const res = await resend(org, await User.findOne({ accountId: account._id, tenantId: org.tenantId }));
+      expect(res.body.data.access.email).toMatchObject({ sent: false, reason: expect.stringMatching(/invítala otra vez/) });
+      expect(emails).toHaveLength(0);
+    });
+  });
+
   describe('Reenviar acceso', () => {
     it('sends a new link by both channels; a profile without access cannot get it yet', async () => {
       const advisor = await noAccessAdvisor('Elena Asesora', `44${stamp}`.slice(0, 12));

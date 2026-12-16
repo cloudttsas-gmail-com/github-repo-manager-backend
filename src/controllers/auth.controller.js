@@ -26,7 +26,8 @@ import {
 } from '../utils/jwt.js';
 import { clientIpOf } from '../utils/actor.js';
 import { consumeOTPCode } from '../utils/otpHelper.js';
-import { canResetByPhone, isSamePhone } from '../utils/sharedAccount.js';
+import { acceptInvitations } from '../utils/teamInvitation.js';
+import { canResetByPhone, phoneKey, phoneProof } from '../utils/sharedAccount.js';
 import { MEMBERSHIP_TENANT_FIELDS, teamMembershipsOf } from '../services/businesses.service.js';
 import { companyFor, tenantFor } from '../utils/companyView.js';
 import { stackForLog } from '../utils/logPrivacy.js';
@@ -176,28 +177,40 @@ const maskPhone = (phone) => {
 };
 
 /**
- * Send a buyer's code by WhatsApp. A person with properties in several projects has one client
- * (and one membership) per project; the code goes to the first one with a phone, and once inside
- * the buyer can switch, without another code, to the projects that have that same phone.
+ * Send a buyer's code by WhatsApp. A person with properties in several projects has one client (and
+ * one membership) per project: each phone gets one code, and once inside the buyer can switch, without
+ * another, to the projects with the phone of the code they typed. Only the first phone is named.
  */
 const sendBuyerCode = async (clientMemberships, purpose) => {
   const Client = (await import('../models/Client.js')).default;
   const clients = await Client.find({ _id: { $in: clientMemberships.map((m) => m.clientId) } });
   const byId = new Map(clients.map((c) => [c._id.toString(), c]));
-  const membership = clientMemberships.find((m) => byId.get(String(m.clientId))?.phone);
-  if (!membership) {
+  const byPhone = new Map();
+  for (const membership of clientMemberships) {
+    const client = byId.get(String(membership.clientId));
+    const key = phoneKey(client?.phone);
+    if (key && !byPhone.has(key)) byPhone.set(key, { client, tenantId: membership.tenantId?._id || membership.tenantId });
+  }
+  if (byPhone.size === 0) {
     throw new AppError('No tienes un celular registrado para enviarte el código. Pídele a tu inmobiliaria que lo agregue.', 400);
   }
-  const client = byId.get(String(membership.clientId));
 
-  const { sendOTPCode } = await import('../utils/otpHelper.js');
-  const company = await Company.findById(client.companyId);
+  const { newOTPToken, sendOTPCode } = await import('../utils/otpHelper.js');
   const { agencyName } = await import('../utils/agency.js');
-  const agency = await agencyName(company, 'Inmobiliaria');
-
-  const tenantId = membership.tenantId?._id || membership.tenantId;
-  const otpToken = await sendOTPCode(tenantId, client.companyId, client._id, 'phone', client.phone, agency, purpose);
-  return { phone: maskPhone(client.phone), otpToken };
+  const otpToken = newOTPToken();
+  const phones = [];
+  let failure;
+  for (const { client, tenantId } of byPhone.values()) {
+    try {
+      const company = await Company.findById(client.companyId);
+      await sendOTPCode(tenantId, client.companyId, client._id, 'phone', client.phone, await agencyName(company, 'Inmobiliaria'), purpose, otpToken);
+      phones.push(client.phone);
+    } catch (error) {
+      failure ||= error;
+    }
+  }
+  if (phones.length === 0) throw failure;
+  return { phone: maskPhone(phones[0]), otpToken };
 };
 
 /** The active buyer memberships of an account, with active tenants */
@@ -207,17 +220,22 @@ const activeClientMemberships = async (accountId) => {
   return memberships.filter((m) => m.tenantId && m.tenantId.status !== 'suspended' && m.clientId);
 };
 
-/** The refresh token of a session: a buyer's renews only that portal, a team one only the teams */
-const refreshTokenFor = (account, membership) => generateRefreshToken(
-  account._id,
-  { clientMembershipId: membership.role === 'cliente' ? membership._id : undefined },
-);
+/**
+ * The tokens of a session: a buyer's renews only that portal, a team one only the teams.
+ * `verifiedPhone` (phoneProof) is the phone that received the code of a buyer's.
+ */
+const sessionTokens = async (account, membership, verifiedPhone) => {
+  const payload = await buildTokenPayload(account, membership);
+  if (membership.role !== 'cliente') return { accessToken: generateAccessToken(payload), refreshToken: generateRefreshToken(account._id) };
+  return {
+    accessToken: generateAccessToken({ ...payload, ...(verifiedPhone ? { verifiedPhone } : {}) }),
+    refreshToken: generateRefreshToken(account._id, { clientMembershipId: membership._id, verifiedPhone }),
+  };
+};
 
 /** Open the session of one membership (team or buyer): cookies and the user with a new access token */
-const openSession = async (res, account, membership) => {
-  const payload = await buildTokenPayload(account, membership);
-  const accessToken = generateAccessToken(payload);
-  const refreshToken = refreshTokenFor(account, membership);
+const openSession = async (res, account, membership, verifiedPhone) => {
+  const { accessToken, refreshToken } = await sessionTokens(account, membership, verifiedPhone);
   setTokenCookies(res, accessToken, refreshToken);
   return res.json({
     success: true,
@@ -396,7 +414,7 @@ export const verifyClientOtp = async (req, res, next) => {
     // Only a sign-in code opens the portal (not one asked for a payment or a statement)
     const vToken = await consumeOTPCode(otpToken, otpCode, { purpose: 'login' });
     const { membership, account } = await buyerOfCode(vToken);
-    return openSession(res, account, membership);
+    return openSession(res, account, membership, phoneProof(vToken.destination));
   } catch (error) {
     next(error);
   }
@@ -418,7 +436,7 @@ export const requestClientPasswordReset = async (req, res, next) => {
     let otpToken = crypto.randomBytes(32).toString('hex');
     const account = await UserAccount.findOne({ documentoIdentidad: document });
     const memberships = account && account.status === 'active' ? await activeClientMemberships(account._id) : [];
-    if (memberships.length > 0 && await canResetByPhone(account)) {
+    if (memberships.length > 0 && await canResetByPhone(account, memberships.map((m) => m.clientId))) {
       try {
         ({ otpToken } = await sendBuyerCode(memberships, 'password_reset'));
       } catch (error) {
@@ -446,26 +464,27 @@ export const resetClientPassword = async (req, res, next) => {
     const vToken = await consumeOTPCode(otpToken, otpCode, { purpose: 'password_reset' });
     const { membership, account } = await buyerOfCode(vToken);
     // Again: the account may have joined a team since the code was sent
-    if (!(await canResetByPhone(account))) return next(new AppError('Código de verificación incorrecto o expirado', 400));
+    const clientIds = (await activeClientMemberships(account._id)).map((m) => m.clientId);
+    if (!(await canResetByPhone(account, clientIds))) return next(new AppError('Código de verificación incorrecto o expirado', 400));
     const withPassword = await UserAccount.findById(account._id).select('+passwordHash');
     withPassword.passwordHash = password;
     await withPassword.save({ validateBeforeSave: false });
-    return openSession(res, account, membership);
+    return openSession(res, account, membership, phoneProof(vToken.destination));
   } catch (error) {
     next(error);
   }
 };
 
 /**
- * The clients of the account this session may open: its own and the ones with the same phone. The
- * code only proved that phone, and each company writes the one of its buyers.
+ * The clients of the account this session may open: its own and the ones with the phone that received
+ * its code. The code only proved that phone, and each company writes the one of its buyers.
  */
 const reachableClients = async (req, memberships) => {
   const Client = (await import('../models/Client.js')).default;
   const clients = await Client.find({ _id: { $in: memberships.map((m) => m.clientId) } })
     .select('companyId phone').populate('companyId', 'name');
-  const current = clients.find((c) => c._id.equals(req.user.clientId));
-  return clients.filter((c) => c === current || isSamePhone(c.phone, current?.phone));
+  return clients.filter((c) => c._id.equals(req.user.clientId)
+    || (phoneKey(c.phone) && phoneProof(c.phone) === req.user.verifiedPhone));
 };
 
 /**
@@ -506,7 +525,7 @@ export const switchClient = async (req, res, next) => {
     if (!account || account.status !== 'active') {
       return next(new AppError('Tu acceso al portal no está activo. Pídele ayuda a tu inmobiliaria.', 401));
     }
-    return openSession(res, account, membership);
+    return openSession(res, account, membership, req.user.verifiedPhone);
   } catch (error) {
     next(error);
   }
@@ -737,11 +756,8 @@ export const refreshTokenHandler = async (req, res, next) => {
       return next(new AppError('Esta empresa está suspendida', 403));
     }
 
-    const payload = await buildTokenPayload(account, membership);
-    const accessToken = generateAccessToken(payload);
-    const newRefreshToken = refreshTokenFor(account, membership);
-
-    setTokenCookies(res, accessToken, newRefreshToken);
+    const { accessToken, refreshToken } = await sessionTokens(account, membership, decoded.verifiedPhone);
+    setTokenCookies(res, accessToken, refreshToken);
 
     res.json({
       success: true,
@@ -771,14 +787,20 @@ export const checkPasswordSetup = async (req, res, next) => {
   }
 };
 
-/** POST /auth/password-setup { token, password }: creates the password and burns the link. */
+/**
+ * POST /auth/password-setup { token, password }: creates the password and burns the link. The link of an
+ * invitation also opens the teams that invited the person, and ends the sessions of the password before.
+ */
 export const completePasswordSetup = async (req, res, next) => {
   try {
     const account = await consumePasswordSetupToken(req.body.token);
     if (!account) return next(new AppError('Este enlace ya se usó o venció. Pídele a Operix uno nuevo o entra con tu contraseña.', 400));
     account.passwordHash = req.body.password;
     account.passwordCreatedAt = new Date();
+    const invited = Boolean(account.passwordSetup?.invitation);
+    if (invited) account.passwordReplacedAt = new Date();
     await account.save();
+    if (invited) await acceptInvitations(account);
     res.json({ success: true, message: 'Contraseña creada. Ya puedes entrar a Operix.', data: { email: visibleEmail(account.email) } });
   } catch (error) {
     next(error);
