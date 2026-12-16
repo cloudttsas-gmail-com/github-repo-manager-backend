@@ -16,7 +16,7 @@ import {
   getSystemLogsMetadata,
   exportSystemLogs,
 } from '../controllers/admin.controller.js';
-import { protect, checkPermission, restrictTo } from '../middleware/auth.js';
+import { protect, checkPermission, restrictTo, teamOnly } from '../middleware/auth.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import upload from '../middleware/upload.js';
@@ -49,10 +49,11 @@ router.put('/change-password/:id', checkPermission(PERMISSIONS.EQUIPO_MANAGE), c
 router.post('/:id/resend-access', checkPermission(PERMISSIONS.EQUIPO_MANAGE), resendAccess);
 router.delete('/delete/:id', checkPermission(PERMISSIONS.EQUIPO_DELETE), deleteUser);
 
-// Profile routes (any authenticated user can update their own profile)
-router.put('/profile', updateProfile);
-router.put('/change-my-password', changeMyPassword);
-router.put('/profile/email', requestMyEmailChange);
-router.put('/upload-photo', upload.single('image'), uploadProfileImage);
+// Profile routes: anyone on a team, for their own account. A buyer uses the portal's (/auth/client-password,
+// which asks for the current password)
+router.put('/profile', teamOnly, updateProfile);
+router.put('/change-my-password', teamOnly, changeMyPassword);
+router.put('/profile/email', teamOnly, requestMyEmailChange);
+router.put('/upload-photo', teamOnly, upload.single('image'), uploadProfileImage);
 
 export default router;

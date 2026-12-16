@@ -17,6 +17,8 @@ import { PERMISSIONS, canAssignRole, canManageMember, hasPermission } from '../c
 import { normalizeDocumentNumber, DOCUMENT_ERROR, NO_ACCESS_LABEL } from '../utils/teamProfile.js';
 import { sendTeamAccess, accessBlock } from '../services/teamAccess.service.js';
 import { isPlatformAccount, PLATFORM_ACCOUNT_ERROR } from '../utils/platformAccount.js';
+import { opensAnotherTenant, SHARED_ACCOUNT_ERROR } from '../utils/sharedAccount.js';
+import { mayHaveDefaultPassword, replacePassword } from '../utils/passwordSetup.js';
 import { issueEmailChange, emailChangePath, emailNotice, escapeHtml, appUrl, EMAIL_CHANGE_HOURS } from '../utils/emailChange.js';
 
 /**
@@ -193,7 +195,8 @@ const canAssignCompanies = async (reqUser, companyIds) => {
 
 /**
  * Invite / create a new user within the current tenant.
- * If email already has a UserAccount → only create the membership.
+ * If email already has a UserAccount → only create the membership. A buyer's account first gets a new
+ * password (theirs may still be the document) and the link to create it: `access` says how it went.
  * If not → create UserAccount + User.
  */
 export const createUser = async (req, res, next) => {
@@ -228,6 +231,7 @@ export const createUser = async (req, res, next) => {
 
     // Check if a membership already exists in this tenant for this email
     let account = await UserAccount.findOne({ email });
+    let replaced = false;
 
     if (account) {
       // Check if membership already exists
@@ -244,6 +248,8 @@ export const createUser = async (req, res, next) => {
       if (req.user.role !== 'superadmin' && await isPlatformAccount(account)) {
         return next(new AppError('Ese correo no se puede agregar a esta empresa.', 403));
       }
+      // Before the membership exists, so the document never opens the team
+      replaced = await mayHaveDefaultPassword(account) && await replacePassword(account._id);
     } else {
       // Create new UserAccount
       if (!password || password.length < 8) {
@@ -257,8 +263,8 @@ export const createUser = async (req, res, next) => {
         phone,
       });
     }
-    // An account that already exists (another inmobiliaria) keeps its mobile unless it had none
-    if (phone && !account.phone) {
+    // An account of another company keeps its mobile, also when it has none: the access is sent to it
+    if (phone && !account.phone && !(await opensAnotherTenant(account._id, tenantId))) {
       account.phone = phone;
       await account.save({ validateBeforeSave: false });
     }
@@ -284,6 +290,10 @@ export const createUser = async (req, res, next) => {
       await UserCompany.insertMany(assignments);
     }
 
+    const access = replaced
+      ? await sendTeamAccess({ membership, account, actor: req.user, companyId: companyIds[0] || req.query.companyId })
+      : undefined;
+
     res.status(201).json({
       success: true,
       data: {
@@ -297,6 +307,7 @@ export const createUser = async (req, res, next) => {
           role: membership.role,
           status: membership.status,
         },
+        ...(access ? { access } : {}),
       },
     });
   } catch (error) {
@@ -307,9 +318,10 @@ export const createUser = async (req, res, next) => {
 /**
  * Completes a profile without access with its email: the account takes the real email (or, when
  * another account already uses it and it is not on this team, the membership moves to that account
- * and the placeholder is deleted). Returns the account the membership points at, or an AppError.
+ * and the placeholder is deleted). An existing account keeps its mobile, and a buyer's gets a new
+ * password, as in createUser. Returns the account the membership points at, or an AppError.
  */
-const completeProfileEmail = async (membership, email) => {
+const completeProfileEmail = async (membership, email, actor) => {
   const placeholder = membership.accountId;
   const existing = await UserAccount.findOne({ email, _id: { $ne: placeholder._id } });
   if (!existing) {
@@ -321,8 +333,10 @@ const completeProfileEmail = async (membership, email) => {
   if (await User.exists({ accountId: existing._id, tenantId: membership.tenantId })) {
     return new AppError('Ese correo ya es de otra persona del equipo', 409);
   }
-  if (placeholder.phone && !existing.phone) existing.phone = placeholder.phone;
-  await existing.save({ validateBeforeSave: false });
+  if (actor.role !== 'superadmin' && await isPlatformAccount(existing)) {
+    return new AppError('Ese correo no se puede agregar a esta empresa.', 403);
+  }
+  if (await mayHaveDefaultPassword(existing)) await replacePassword(existing._id);
   membership.accountId = existing._id;
   await membership.save();
   await UserAccount.deleteOne({ _id: placeholder._id, noAccess: true });
@@ -470,6 +484,20 @@ export const updateUser = async (req, res, next) => {
       }
     }
 
+    // The app sends the name and phone with every edit: only a real change counts
+    const renamed = Boolean(fullName) && fullName !== account?.fullName;
+    const newPhone = phone !== undefined && phone !== (account?.phone || '');
+    if ((renamed || newPhone) && !isSelf && req.user.role !== 'superadmin' && await opensAnotherTenant(account?._id, tenantId)) {
+      return next(new AppError(SHARED_ACCOUNT_ERROR, 403));
+    }
+
+    // A buyer who joins the team gets a new password (theirs may still be the document) and its link
+    const joinsTeam = membership.role === 'cliente' && Boolean(role) && role !== 'cliente';
+    if (joinsTeam && accessBlock(account)) {
+      return next(new AppError('Para pasar a esta persona al equipo, escribe primero su correo en su ficha de cliente: ahí le llega el enlace para crear su contraseña.', 400));
+    }
+    const replaced = joinsTeam && await mayHaveDefaultPassword(account) && await replacePassword(account._id);
+
     if (role) membership.role = role;
     if (status) membership.status = status;
     if (documentNumber.value !== undefined) membership.documentNumber = documentNumber.value || undefined;
@@ -509,9 +537,9 @@ export const updateUser = async (req, res, next) => {
     }
 
     // Update fullName on the account if provided
-    if ((fullName || phone !== undefined) && membership.accountId) {
-      if (fullName) membership.accountId.fullName = fullName;
-      if (phone !== undefined) membership.accountId.phone = phone;
+    if ((renamed || newPhone) && membership.accountId) {
+      if (renamed) membership.accountId.fullName = fullName;
+      if (newPhone) membership.accountId.phone = phone;
       await membership.accountId.save({ validateBeforeSave: false });
     }
 
@@ -519,7 +547,7 @@ export const updateUser = async (req, res, next) => {
     let access;
     let current = membership.accountId;
     if (email && current?.noAccess) {
-      const completed = await completeProfileEmail(membership, email);
+      const completed = await completeProfileEmail(membership, email, req.user);
       if (completed instanceof AppError) return next(completed);
       current = completed;
       await logAudit(req, {
@@ -528,12 +556,14 @@ export const updateUser = async (req, res, next) => {
         targetId: membership._id,
         details: { email: current.email, by: req.user.role === 'superadmin' ? 'operix' : 'project' },
       });
+    }
+    if (email || replaced) {
       access = await sendTeamAccess({ membership, account: current, actor: req.user, companyId: req.body.companyId || req.query.companyId });
     }
 
     res.json({
       success: true,
-      ...(access ? { message: 'Perfil completado' } : {}),
+      ...(email ? { message: 'Perfil completado' } : {}),
       data: {
         user: {
           id: membership._id,
@@ -623,6 +653,10 @@ export const changeUserPassword = async (req, res, next) => {
     }
     if (account.noAccess) {
       return next(new AppError('Este perfil no tiene acceso: completa su correo y su WhatsApp y Operix le envía el enlace para crear su contraseña', 400));
+    }
+
+    if (req.user.role !== 'superadmin' && await opensAnotherTenant(account._id, tenantId)) {
+      return next(new AppError(SHARED_ACCOUNT_ERROR, 403));
     }
 
     account.passwordHash = password;
