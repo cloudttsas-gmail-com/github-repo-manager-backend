@@ -237,12 +237,12 @@ export const createUser = async (req, res, next) => {
       });
 
       if (existingMembership) {
-        return next(new AppError('Ese correo ya tiene un usuario en esta inmobiliaria', 400));
+        return next(new AppError('Ese correo ya tiene un usuario en esta empresa', 400));
       }
       // An Operix account (superadmin) never joins an inmobiliaria's team from here: its admin could
       // then change its password or WhatsApp
       if (req.user.role !== 'superadmin' && await isPlatformAccount(account)) {
-        return next(new AppError('Ese correo no se puede agregar a esta inmobiliaria.', 403));
+        return next(new AppError('Ese correo no se puede agregar a esta empresa.', 403));
       }
     } else {
       // Create new UserAccount
@@ -344,11 +344,11 @@ export const changeUserEmail = async (req, res, next) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return next(new AppError('Escribe un correo válido', 400));
-    if (!mongoose.isValidObjectId(req.params.id)) return next(new AppError('No encontramos ese usuario en esta inmobiliaria', 404));
+    if (!mongoose.isValidObjectId(req.params.id)) return next(new AppError('No encontramos ese usuario en esta empresa', 404));
 
     const membership = await User.findOne({ _id: req.params.id, tenantId: req.user.tenantId }).populate('accountId');
     const account = membership?.accountId;
-    if (!account || membership.role === 'cliente') return next(new AppError('No encontramos ese usuario en esta inmobiliaria', 404));
+    if (!account || membership.role === 'cliente') return next(new AppError('No encontramos ese usuario en esta empresa', 404));
     if (account.noAccess) return next(new AppError('Ese perfil todavía no tiene acceso: ponle el correo desde Editar', 400));
 
     const previous = account.email;
@@ -402,7 +402,7 @@ export const updateUser = async (req, res, next) => {
     }).populate('accountId');
 
     if (!membership) {
-      return next(new AppError('No encontramos ese usuario en esta inmobiliaria', 404));
+      return next(new AppError('No encontramos ese usuario en esta empresa', 404));
     }
 
     // Members may edit their own name, never their own role or status
@@ -562,7 +562,7 @@ export const resendAccess = async (req, res, next) => {
   try {
     const { tenantId } = req.user;
     const membership = await User.findOne({ _id: req.params.id, tenantId }).populate('accountId');
-    if (!membership) return next(new AppError('No encontramos ese usuario en esta inmobiliaria', 404));
+    if (!membership) return next(new AppError('No encontramos ese usuario en esta empresa', 404));
     if (membership.role === 'cliente') return next(new AppError('Los compradores entran con su documento, no con este acceso', 400));
     if (String(membership._id) === String(req.user.userId)) return next(new AppError('Para tu propia contraseña usa tu perfil', 400));
     if (!canManageMember(req.user.role, membership.role)) return next(new AppError('No puedes enviarle el acceso a este usuario', 403));
@@ -603,7 +603,7 @@ export const changeUserPassword = async (req, res, next) => {
     });
 
     if (!membership) {
-      return next(new AppError('No encontramos ese usuario en esta inmobiliaria', 404));
+      return next(new AppError('No encontramos ese usuario en esta empresa', 404));
     }
 
     if (membership._id.toString() === req.user.userId?.toString()) {
@@ -656,7 +656,7 @@ export const deleteUser = async (req, res, next) => {
     });
 
     if (!membership) {
-      return next(new AppError('No encontramos ese usuario en esta inmobiliaria', 404));
+      return next(new AppError('No encontramos ese usuario en esta empresa', 404));
     }
 
     if (!canManageMember(req.user.role, membership.role)) {

@@ -179,7 +179,7 @@ describe('permissions by business type (API)', () => {
     const req = { headers: { authorization: `Bearer ${ctx.resSeller.token}` }, cookies: {} };
     const err = await new Promise((resolve) => protect(req, {}, resolve));
     expect(err.statusCode).toBe(401);
-    expect(err.message).toBe('Tu acceso a esta inmobiliaria está desactivado');
+    expect(err.message).toBe('Tu acceso a esta empresa está desactivado');
   });
 
   it('tenantMiddleware replaces it with the type of the resolved tenant', async () => {

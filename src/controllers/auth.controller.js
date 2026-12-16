@@ -553,7 +553,7 @@ export const selectTenant = async (req, res, next) => {
     const { selectionToken, tenantId } = req.body;
 
     if (!selectionToken || !tenantId) {
-      return next(new AppError('Elige con qué inmobiliaria quieres entrar', 400));
+      return next(new AppError('Elige con qué empresa quieres entrar', 400));
     }
 
     let decoded;
@@ -577,11 +577,11 @@ export const selectTenant = async (req, res, next) => {
     }).populate('tenantId', MEMBERSHIP_TENANT_FIELDS);
 
     if (!membership) {
-      return next(new AppError('No tienes acceso activo a esa inmobiliaria', 401));
+      return next(new AppError('No tienes acceso activo a esa empresa', 401));
     }
 
     if (membership.tenantId.status === 'suspended') {
-      return next(new AppError('Esta inmobiliaria está suspendida', 403));
+      return next(new AppError('Esta empresa está suspendida', 403));
     }
 
     return await openSession(res, account, membership);
@@ -739,7 +739,7 @@ export const refreshTokenHandler = async (req, res, next) => {
       return next(new AppError('No tienes un acceso activo', 401));
     }
     if (membership.tenantId.status === 'suspended') {
-      return next(new AppError('Esta inmobiliaria está suspendida', 403));
+      return next(new AppError('Esta empresa está suspendida', 403));
     }
 
     const payload = await buildTokenPayload(account, membership);
