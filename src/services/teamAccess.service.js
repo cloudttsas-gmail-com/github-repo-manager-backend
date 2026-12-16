@@ -2,6 +2,7 @@ import Company from '../models/Company.js';
 import Tenant from '../models/Tenant.js';
 import UserCompany from '../models/UserCompany.js';
 import { sendEmail } from '../utils/notifications.js';
+import { businessTypeOf } from '../config/businessTypes.js';
 import { agencyName } from '../utils/agency.js';
 import { issuePasswordSetupToken, passwordSetupPath, PASSWORD_SETUP_DAYS } from '../utils/passwordSetup.js';
 import { isPlaceholderEmail } from '../utils/portalAccount.js';
@@ -20,6 +21,7 @@ import { whatsappNumber } from './tenantMessages.service.js';
  * - completed by the inmobiliaria: the project's template `operix_acceso_equipo` from the project's
  *   own number (sendCompanyNotice), and an email signed by the inmobiliaria. A project's message
  *   never goes out with Operix's number: without its own number there is no WhatsApp.
+ * In a residential complex both go only by email, with their own text (no approved template yet).
  */
 
 export const TEAM_ACCESS_PLATFORM_TEMPLATE = 'plataforma_acceso_equipo';
@@ -34,11 +36,11 @@ const escapeHtml = (value) => String(value ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 /** The email the inmobiliaria's path sends: same text as its WhatsApp template, signed by the inmobiliaria. */
-export const teamAccessEmail = ({ name, project, agency, link, email }) => ({
-  subject: `Tu acceso a Operix para el proyecto ${project}`,
+export const teamAccessEmail = ({ name, project, agency, link, email, businessType }) => ({
+  subject: businessType === 'residential_complex' ? `Tu acceso a Operix para ${agency}` : `Tu acceso a Operix para el proyecto ${project}`,
   html: `
     <div style="font-family: Arial, sans-serif; color: #333; max-width: 560px; margin: 0 auto; border: 1px solid #eee; padding: 24px; border-radius: 8px;">
-      <p style="font-size: 15px; line-height: 1.5;">Hola ${escapeHtml(name)}, ya tienes acceso a Operix para el proyecto ${escapeHtml(project)} de ${escapeHtml(agency)}.</p>
+      <p style="font-size: 15px; line-height: 1.5;">Hola ${escapeHtml(name)}, ya tienes acceso a Operix para ${businessType === 'residential_complex' ? escapeHtml(agency) : `el proyecto ${escapeHtml(project)} de ${escapeHtml(agency)}`}.</p>
       <p style="font-size: 15px; line-height: 1.5;">Toca el botón para crear tu contraseña. El enlace sirve una sola vez y vence en ${PASSWORD_SETUP_DAYS} días.</p>
       <p style="font-size: 14px; color: #0f172a;">Tu correo para entrar: <strong>${escapeHtml(email)}</strong></p>
       <div style="text-align: center; margin: 24px 0;"><a href="${escapeHtml(link)}" style="background: #111827; color: #fff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Crear mi contraseña</a></div>
@@ -85,8 +87,9 @@ export const sendTeamAccess = async ({ membership, account, actor, companyId }) 
     }
     const [company, tenant] = await Promise.all([
       accessProjectOf({ membership, companyId }),
-      Tenant.findById(membership.tenantId).select('name'),
+      Tenant.findById(membership.tenantId).select('name businessType'),
     ]);
+    const businessType = businessTypeOf(tenant);
     const agency = company ? await agencyName(company) : (tenant?.name || 'tu inmobiliaria');
     const project = company?.name || 'de tu inmobiliaria';
     result.project = company ? { id: String(company._id), name: company.name } : null;
@@ -107,7 +110,9 @@ export const sendTeamAccess = async ({ membership, account, actor, companyId }) 
 
     // ---- WhatsApp
     try {
-      if (!phone) {
+      if (businessType === 'residential_complex') {
+        result.whatsapp.reason = 'En un conjunto el acceso se envía solo por correo.';
+      } else if (!phone) {
         result.whatsapp.reason = 'Esa persona no tiene un celular de WhatsApp.';
       } else if (by === 'operix') {
         const sent = await sendPlatformTemplate({
@@ -129,11 +134,11 @@ export const sendTeamAccess = async ({ membership, account, actor, companyId }) 
     try {
       if (by === 'operix') {
         const sent = await sendPlatformEmail({
-          to: email, templateName: TEAM_ACCESS_PLATFORM_TEMPLATE, values: { name, project, agency, link: path, email }, context: 'team_access', meta,
+          to: email, templateName: TEAM_ACCESS_PLATFORM_TEMPLATE, values: { name, project, agency, link: path, email }, context: 'team_access', meta, businessType,
         });
         result.email = sent.success ? { sent: true, to: maskEmail(email) } : { sent: false, to: maskEmail(email), reason: sent.error };
       } else {
-        const { subject, html } = teamAccessEmail({ name, project, agency, link: `${appUrl()}/${path}`, email });
+        const { subject, html } = teamAccessEmail({ name, project, agency, link: `${appUrl()}/${path}`, email, businessType });
         const sent = await sendEmail(email, subject, html);
         result.email = sent?.success && sent.provider !== 'disabled'
           ? { sent: true, to: maskEmail(email) }

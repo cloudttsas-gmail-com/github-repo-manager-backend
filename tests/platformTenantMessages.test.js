@@ -72,8 +72,8 @@ describe('Operix messages to the inmobiliarias', () => {
   }).then((res) => { if (res.body?.data?.tenant?._id) createdTenants.push(res.body.data.tenant._id); return res; });
 
   /** A tenant with its first tenant_admin, straight in the database. */
-  const seedTenant = async ({ adminPhone = '3001112233', tenantPhone, status = 'active', subscriptionEnd, optIn = false, name } = {}) => {
-    const tenant = await Tenant.create({ name: name || `Seed ${stamp} ${createdTenants.length}`, status, phone: tenantPhone, subscriptionEnd, platformMessages: { marketingOptIn: optIn } });
+  const seedTenant = async ({ adminPhone = '3001112233', tenantPhone, status = 'active', subscriptionEnd, optIn = false, name, businessType } = {}) => {
+    const tenant = await Tenant.create({ name: name || `Seed ${stamp} ${createdTenants.length}`, status, phone: tenantPhone, subscriptionEnd, businessType, platformMessages: { marketingOptIn: optIn } });
     createdTenants.push(tenant._id);
     const account = await UserAccount.create({ email: `seed.${stamp}.${createdTenants.length}@tenant-msgs.test`, passwordHash: password, fullName: 'Laura Gómez', phone: adminPhone || '' });
     await User.create({ accountId: account._id, tenantId: tenant._id, role: 'tenant_admin' });
@@ -474,6 +474,119 @@ describe('Operix messages to the inmobiliarias', () => {
     expect(tenant).toBeTruthy();
     await as('superadmin', request(app).put('/api/platform/messages/settings')).send({ expiringDaysBefore: 7, automatic: { expired: true } });
     expect((await as('gerente', request(app).put('/api/platform/messages/settings')).send({ expiringDaysBefore: 7 })).statusCode).toBe(403);
+  });
+
+  // ------------------------------------------------------------------ a residential complex
+
+  describe('a residential complex', () => {
+    const complex = (extra = {}) => seedTenant({ businessType: 'residential_complex', name: `Altos del Parque ${stamp} ${createdTenants.length}`, ...extra });
+    const adminEmailOf = async (tenant) => (await User.findOne({ tenantId: tenant._id, role: 'tenant_admin' }).populate('accountId').lean()).accountId.email;
+    // Words of the real estate messages that make no sense to a complex
+    const REAL_ESTATE_WORDS = /lote|comprador|proyecto|inmobiliaria|inmueble|whatsapp/i;
+    const expectComplexMail = (mail) => {
+      expect(`${mail.subject} ${mail.html}`).not.toMatch(REAL_ESTATE_WORDS);
+      expect(mail.html).toContain('Operix · Administración de conjuntos residenciales');
+    };
+
+    it('gets its welcome only by email, with its own text and the link to create the password', async () => {
+      const res = await createTenant({ businessType: 'residential_complex', tenantName: `Conjunto Altos ${stamp}`, marketingOptIn: false });
+      expect(res.statusCode).toBe(201);
+      expect(res.body.data.passwordLink).toBe(true);
+      expect(sent()).toHaveLength(0);
+      expect(res.body.data.welcome.sent).toBe(true);
+      expect(Object.keys(res.body.data.welcome.channels)).toEqual(['email']);
+      const [mail] = mailTo(res.body.data.admin.email);
+      expectComplexMail(mail);
+      expect(mail.html).toContain(`Hola Carlos, Conjunto Altos ${stamp} ya tiene su cuenta lista en Operix. Toca el botón para crear tu contraseña y entrar. El enlace sirve una sola vez y vence en 7 días. Muy pronto podrás cargar los apartamentos y cobrar la administración. Si necesitas ayuda, responde este correo.`);
+      expect(mail.html).toContain('>Crear mi contraseña</a>');
+      const token = mail.html.match(/create-password\/([A-Za-z0-9_-]{30,})/)[1];
+      expect((await request(app).get(`/api/auth/password-setup/${token}`)).statusCode).toBe(200);
+      const rows = await PlatformMessage.find({ tenantId: res.body.data.tenant._id }).lean();
+      expect(rows.map((r) => [r.channel, r.status])).toEqual([['email', 'sent']]);
+    });
+
+    it('whose owner already has a password gets the link to sign in', async () => {
+      const first = await complex();
+      const email = await adminEmailOf(first);
+      const res = await createTenant({ businessType: 'residential_complex', tenantName: `Conjunto Dos ${stamp}`, email, useExistingAccount: true });
+      expect(res.body.data.passwordLink).toBe(false);
+      const [mail] = mailTo(email);
+      expectComplexMail(mail);
+      expect(mail.html).toContain('Toca el botón para entrar con este correo y tu contraseña de siempre.');
+      expect(mail.html).toContain('href="https://app.operix.test/admin/login"');
+      expect(mail.html).toContain('>Entrar a Operix</a>');
+      expect(sent()).toHaveLength(0);
+    });
+
+    it('«Reenviar bienvenida» goes by email too, with a password link while the replaced password was not created again', async () => {
+      const tenant = await complex();
+      const email = await adminEmailOf(tenant);
+      await UserAccount.updateOne({ email }, { lastLogin: new Date() });
+      const resend = () => as('superadmin', request(app).post(`/api/platform/messages/tenants/${tenant._id}/welcome`));
+      expect((await resend()).body.data).toMatchObject({ sent: true });
+      expect(mailTo(email)[0].html).toContain('admin/login');
+      await UserAccount.updateOne({ email }, { passwordReplacedAt: new Date(Date.now() - 60000) });
+      expect(Object.keys((await resend()).body.data.channels)).toEqual(['email']);
+      expect(mailTo(email)[1].html).toContain('admin/create-password/');
+      await UserAccount.updateOne({ email }, { passwordCreatedAt: new Date() });
+      await resend();
+      expect(mailTo(email)[2].html).toContain('admin/login');
+      expect(sent()).toHaveLength(0);
+    });
+
+    it('gets the subscription notices only by email, once, with the same dates and its own text', async () => {
+      const now = new Date('2026-12-10T15:00:00-05:00');
+      const soon = await complex({ adminPhone: '3101120001', subscriptionEnd: new Date('2026-12-15T00:00:00Z') });
+      const ended = await complex({ adminPhone: '3101120002', subscriptionEnd: new Date('2026-12-09T00:00:00Z') });
+      await runSubscriptionNotices(now, { force: true });
+      await runSubscriptionNotices(now, { force: true });
+      const [soonMail, ...soonRest] = mailTo(await adminEmailOf(soon));
+      const [endedMail, ...endedRest] = mailTo(await adminEmailOf(ended));
+      expect([soonRest, endedRest]).toEqual([[], []]);
+      expect(soonMail.subject).toBe(`El plan de ${soon.name} en Operix vence el 15 de diciembre de 2026`);
+      expect(soonMail.html).toContain(`Hola Laura, el plan de ${soon.name} en Operix vence el 15 de diciembre de 2026. Responde este correo para renovarlo.`);
+      expect(endedMail.html).toContain(`Hola Laura, el plan de ${ended.name} en Operix venció el 9 de diciembre de 2026. Responde este correo para renovarlo.`);
+      [soonMail, endedMail].forEach(expectComplexMail);
+      expect(sent().filter((m) => ['573101120001', '573101120002'].includes(m.to))).toHaveLength(0);
+      expect(await PlatformMessage.countDocuments({ tenantId: { $in: [soon._id, ended._id] }, channel: 'whatsapp' })).toBe(0);
+    });
+
+    it('is told by email that its account was suspended and reactivated', async () => {
+      const tenant = await complex();
+      const email = await adminEmailOf(tenant);
+      const setStatus = (status) => as('superadmin', request(app).put(`/api/tenants/${tenant._id}`)).send({ status });
+      const suspended = await setStatus('suspended');
+      expect(Object.keys(suspended.body.data.platformMessage.channels)).toEqual(['email']);
+      await setStatus('active');
+      const [first, second] = mailTo(email);
+      expect(first.html).toContain(`Hola Laura, la cuenta de ${tenant.name} en Operix está suspendida y tu equipo no puede entrar. Responde este correo para reactivarla.`);
+      expect(second.html).toContain(`Hola Laura, la cuenta de ${tenant.name} en Operix está activa otra vez.`);
+      [first, second].forEach(expectComplexMail);
+      expect(sent()).toHaveLength(0);
+    });
+
+    it('says the email is off when the settings leave only WhatsApp', async () => {
+      const set = (email) => as('superadmin', request(app).put('/api/platform/messages/settings')).send({ channels: { suspended: { email } } });
+      await set(false);
+      try {
+        const tenant = await complex();
+        const res = await as('superadmin', request(app).put(`/api/tenants/${tenant._id}`)).send({ status: 'suspended' });
+        expect(res.body.data.platformMessage).toEqual({ sent: false, reason: 'A un conjunto Operix solo le escribe por correo, y ese canal está apagado para este mensaje.', channels: {} });
+        expect(sent()).toHaveLength(0);
+      } finally {
+        await set(true);
+      }
+    });
+
+    it('a real estate company keeps its text, its footer and both channels', async () => {
+      const res = await createTenant();
+      expect(Object.keys(res.body.data.welcome.channels)).toEqual(['whatsapp', 'email']);
+      const [mail] = mailTo(res.body.data.admin.email);
+      expect(mail.subject).toBe(`${res.body.data.tenant.name} ya tiene su cuenta en Operix`);
+      expect(mail.html).toContain('Entra para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.');
+      expect(mail.html).toContain('Operix · Cobranza de lotes a plazos');
+      expect(mail.html).toContain('>Entrar a Operix</a>');
+    });
   });
 
   // ------------------------------------------------------------------ manual sends

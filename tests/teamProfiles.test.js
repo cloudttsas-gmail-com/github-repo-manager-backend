@@ -237,6 +237,41 @@ describe('Team profiles: cédula, profiles without access and their access', () 
       expect(await AuditLog.exists({ action: 'RESEND_TEAM_ACCESS', targetId: advisor._id })).toBeTruthy();
     });
 
+    it('in a residential complex it goes only by email, with its own text, whoever sends it', async () => {
+      const tenant = await Tenant.create({ name: `Altos ${stamp}`, status: 'active', businessType: 'residential_complex' });
+      const company = await Company.create({ tenantId: tenant._id, name: tenant.name, slug: `altos-${stamp}`, propertyType: 'apartamentos' });
+      const person = async (tag, role) => {
+        const account = await UserAccount.create({ email: `${tag}.altos.${stamp}@teamprofiles.test`, passwordHash: password, fullName: 'Fabio Auxiliar', phone: '+573005551111' });
+        const member = await User.create({ accountId: account._id, tenantId: tenant._id, role });
+        return { account, member };
+      };
+      const owner = await person('owner', 'tenant_admin');
+      const helper = await person('helper', 'auxiliar_cartera');
+      await UserCompany.create({ userId: helper.member._id, companyId: company._id, tenantId: tenant._id, role: 'auxiliar_cartera' });
+      try {
+        const ownerToken = generateAccessToken({ accountId: owner.account._id, userId: owner.member._id, tenantId: tenant._id, role: 'tenant_admin' });
+        for (const [token, by] of [[superToken(), 'operix'], [ownerToken, 'project']]) {
+          emails.length = 0;
+          const res = await auth(request(app).post(`/api/admin-users/${helper.member._id}/resend-access?tenantId=${tenant._id}`), token);
+          expect(res.statusCode).toBe(200);
+          expect(res.body.data.access).toMatchObject({ by, email: { sent: true }, whatsapp: { sent: false, reason: 'En un conjunto el acceso se envía solo por correo.' } });
+          expect(emails).toHaveLength(1);
+          expect(emails[0].subject).toBe(`Tu acceso a Operix para ${tenant.name}`);
+          expect(emails[0].html).toContain(`Hola Fabio, ya tienes acceso a Operix para ${tenant.name}.`);
+          expect(emails[0].html).toContain('El enlace sirve una sola vez y vence en 7 días.');
+          expect(emails[0].html).toContain('https://app.operix.test/admin/create-password/');
+          expect(`${emails[0].subject} ${emails[0].html}`).not.toMatch(/lotes|proyecto|comprador|inmobiliaria/i);
+        }
+        expect(sent).toHaveLength(0);
+      } finally {
+        await User.deleteMany({ tenantId: tenant._id });
+        await UserCompany.deleteMany({ tenantId: tenant._id });
+        await UserAccount.deleteMany({ _id: { $in: [owner.account._id, helper.account._id] } });
+        await Company.deleteOne({ _id: company._id });
+        await Tenant.deleteOne({ _id: tenant._id });
+      }
+    });
+
     it('with notifications off, nothing goes out and it says why', async () => {
       const advisor = await User.findOne({ tenantId: org.tenantId, documentNumber: `44${stamp}`.slice(0, 12) });
       process.env.ENABLE_NOTIFICATIONS = 'false';
