@@ -67,7 +67,7 @@ const userAccountSchema = new mongoose.Schema({
   // When the account created its password with a one-time link (the invitation was accepted)
   passwordCreatedAt: Date,
   // When Operix replaced the password with a random one (replacePassword, a buyer who becomes the owner
-  // of a business): sessions opened before it end, and the welcome carries the link to create a new one
+  // of a business or joins a team): sessions opened before it end, and the person gets the link to create a new one
   passwordReplacedAt: Date,
   // Invitation of an Operix superadmin (Administración › Plataforma › Superadministradores): last send
   invitation: {

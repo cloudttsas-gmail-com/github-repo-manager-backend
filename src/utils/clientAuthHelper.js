@@ -5,6 +5,7 @@ import Company from '../models/Company.js';
 import Contract from '../models/Contract.js';
 import { sendEmail } from './notifications.js';
 import { errorForLog } from './logPrivacy.js';
+import { isTeamAccount, opensAnotherTenant } from './sharedAccount.js';
 import { agencyName, inProject } from './agency.js';
 import { quotaLabel, quotaState, QUOTA_STATE_LABELS } from '../services/statementSummary.service.js';
 import { sendCompanyNotice, propertyName } from '../services/whatsappTemplates.service.js';
@@ -87,7 +88,9 @@ export const registerPortalUserForClient = async (client, tenantId, companyId, p
       console.log(`[CLIENT_AUTH_HELPER] Created UserAccount: ${account._id}`);
     } else {
       console.log(`[CLIENT_AUTH_HELPER] Found existing UserAccount: ${account._id}`);
-      if (!account.documentoIdentidad && client.idNumber) {
+      // The document signs in too: it is only added to an account that opens nothing else
+      if (!account.documentoIdentidad && client.idNumber
+        && !(await isTeamAccount(account)) && !(await opensAnotherTenant(account._id, tenantId))) {
         account.documentoIdentidad = client.idNumber;
         await account.save({ validateBeforeSave: false });
       }

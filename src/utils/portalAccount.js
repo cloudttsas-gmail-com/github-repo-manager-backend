@@ -1,5 +1,6 @@
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
+import { opensAnotherTenant } from './sharedAccount.js';
 
 // A buyer without an email gets `<document>@portal.com` because the account needs one, and a team
 // profile without access (teamProfile.js) gets one at NO_ACCESS_EMAIL_DOMAIN; both are internal and
@@ -17,7 +18,8 @@ export const MIN_PORTAL_PASSWORD = 8;
  * After the team edits a buyer (or the buyer confirms their data), the account the buyer signs
  * in with follows the new document and email. The account is left alone where that would take
  * a sign-in from someone else: an email or document that another account already uses, or the
- * email of an account that also belongs to a team (team members sign in with it).
+ * email of an account that also belongs to a team (team members sign in with it). An account that
+ * also opens another company keeps both: the person signs in there with them.
  * Returns the fields it could not change, so the caller can say so.
  */
 export const syncPortalAccount = async (client, { previousEmail } = {}) => {
@@ -28,11 +30,12 @@ export const syncPortalAccount = async (client, { previousEmail } = {}) => {
 
   const skipped = [];
   let changed = false;
+  const shared = await opensAnotherTenant(account._id, membership.tenantId);
 
   const idNumber = String(client.idNumber || '').trim();
   if (idNumber && account.documentoIdentidad !== idNumber) {
     const taken = await UserAccount.exists({ documentoIdentidad: idNumber, _id: { $ne: account._id } });
-    if (taken) skipped.push('idNumber');
+    if (shared || taken) skipped.push('idNumber');
     else {
       account.documentoIdentidad = idNumber;
       changed = true;
@@ -46,7 +49,7 @@ export const syncPortalAccount = async (client, { previousEmail } = {}) => {
     const ownedByBuyer = isPlaceholderEmail(account.email) || (before && account.email === before);
     const onTeam = await User.exists({ accountId: account._id, role: { $ne: 'cliente' } });
     const taken = await UserAccount.exists({ email, _id: { $ne: account._id } });
-    if (!ownedByBuyer || onTeam || taken) skipped.push('email');
+    if (shared || !ownedByBuyer || onTeam || taken) skipped.push('email');
     else {
       account.email = email;
       changed = true;
