@@ -33,3 +33,4 @@ process.env.R2_ENDPOINT = 'http://127.0.0.1:9';
 // Keys that only sign and encrypt inside the tests
 process.env.JWT_SECRET ||= 'operix-test-access';
 process.env.JWT_REFRESH_SECRET ||= 'operix-test-refresh';
+process.env.PLATFORM_SECRETS_KEY = 'a'.repeat(64);

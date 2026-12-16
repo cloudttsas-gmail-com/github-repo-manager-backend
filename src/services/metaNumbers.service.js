@@ -18,10 +18,11 @@ export const randomPin = () => String(crypto.randomInt(0, 1000000)).padStart(6, 
  * Exchanges the Embedded Signup code, finds the WABA and the number, subscribes Operix's app to
  * the WABA webhooks and, in cloud mode, registers the number on the Cloud API with the PIN
  * (a random one when none is given). A coexistence number is already registered by the
- * WhatsApp Business app. Throws AppError: 400 when the code or the account cannot be read,
+ * WhatsApp Business app. `checkNumber(phoneNumberId)` runs once the number is known and before
+ * anything changes on Meta; it throws to stop. Throws AppError: 400 when the code or the account cannot be read,
  * 502 when Meta does not register the number, 500 without META_APP_ID / META_APP_SECRET.
  */
-export const connectMetaNumber = async ({ code, wabaId: passedWabaId, phoneNumberId: passedPhoneNumberId, mode = 'coexistence', pin: passedPin }) => {
+export const connectMetaNumber = async ({ code, wabaId: passedWabaId, phoneNumberId: passedPhoneNumberId, mode = 'coexistence', pin: passedPin, checkNumber }) => {
   const appId = process.env.META_APP_ID;
   const appSecret = process.env.META_APP_SECRET;
   if (!appId || !appSecret) {
@@ -87,6 +88,7 @@ export const connectMetaNumber = async ({ code, wabaId: passedWabaId, phoneNumbe
   if (!wabaId || !phoneNumberId) {
     throw new AppError('No se pudo identificar tu cuenta o número de WhatsApp.', 400);
   }
+  await checkNumber?.(phoneNumberId);
 
   // Webhooks of the WABA reach Operix's app
   try {

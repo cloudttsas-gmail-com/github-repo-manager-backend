@@ -5,9 +5,11 @@ import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import Tenant from '../src/models/Tenant.js';
 import Company from '../src/models/Company.js';
+import PlatformWhatsappNumber from '../src/models/PlatformWhatsappNumber.js';
 import { whatsappService } from '../src/services/whatsapp.service.js';
 import { settleTemplateJobs } from '../src/controllers/whatsapp.controller.js';
 import { generateAccessToken } from '../src/utils/jwt.js';
+import { decryptSecret } from '../src/utils/secretBox.js';
 import Client from '../src/models/Client.js';
 import Conversation from '../src/models/Conversation.js';
 import Message from '../src/models/Message.js';
@@ -312,13 +314,50 @@ describe('WhatsApp uses the active project, never another one or another tenant'
     expect((await Company.findById(second._id)).integrations.whatsappConnectionMode).toBe('coexistence');
   });
 
+  it('connecting with the Meta window rejects a number that another project or Operix already uses', async () => {
+    await as(request(app).post(`/api/whatsapp/disconnect?companyId=${second._id}`)).send({});
+    const taken = `phone-one-${stamp}`;
+    const platformNumber = await PlatformWhatsappNumber.create({ wabaId: 'w', phoneNumberId: `phone-operix-${stamp}`, mode: 'cloud', accessTokenEncrypted: 'v1:a:b:c' });
+    const saved = { id: process.env.META_APP_ID, secret: process.env.META_APP_SECRET };
+    Object.assign(process.env, { META_APP_ID: 'app-test', META_APP_SECRET: 'secret-test' });
+    const calls = [];
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (url, opts = {}) => {
+      calls.push(String(url));
+      if (String(url).includes('/debug_token')) {
+        return { ok: true, json: async () => ({ data: { granular_scopes: [
+          { scope: 'whatsapp_business_management', target_ids: [`waba-found-${stamp}`] },
+          { scope: 'whatsapp_business_messaging', target_ids: [taken] },
+        ] } }) };
+      }
+      return { ok: true, json: async () => ({ success: true, method: opts.method }) };
+    });
+    const connect = (body) => as(request(app).post(`/api/whatsapp/connect?companyId=${second._id}`)).send({ code: 'EA-test-token', mode: 'cloud', ...body });
+    try {
+      const answers = [
+        await connect({ wabaId: `waba-x-${stamp}`, phoneNumberId: taken }),
+        await connect({}), // the window did not send the ids: Meta says which number it is
+        await connect({ wabaId: `waba-x-${stamp}`, phoneNumberId: platformNumber.phoneNumberId }),
+      ];
+      expect(answers.map((res) => res.statusCode)).toEqual([409, 409, 409]);
+      expect(answers[0].body.message).toMatch(/ya está conectado en Operix/);
+      // The number of the other project is not touched on Meta either
+      expect(calls.filter((url) => /\/(register|subscribed_apps)$/.test(url))).toEqual([]);
+      expect((await Company.findById(second._id)).integrations.whatsappPhoneId).toBeFalsy();
+      expect((await Company.findById(first._id)).integrations.whatsappPhoneId).toBe(taken);
+    } finally {
+      fetchSpy.mockRestore();
+      await platformNumber.deleteOne();
+      Object.assign(process.env, { META_APP_ID: saved.id, META_APP_SECRET: saved.secret });
+    }
+  });
+
   it('connecting a new number registers it on the Cloud API with a PIN that never leaves the server', async () => {
     const { res, register } = await connectWith('cloud');
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(register.body)).toMatchObject({ messaging_product: 'whatsapp', pin: expect.stringMatching(/^\d{6}$/) });
     const company = await Company.findById(second._id);
     expect(company.integrations.whatsappConnectionMode).toBe('cloud');
-    expect(company.integrations.whatsappPin).toBe(JSON.parse(register.body).pin);
+    expect(decryptSecret(company.integrations.whatsappPin)).toBe(JSON.parse(register.body).pin);
     const listed = await as(request(app).get(`/api/companies/${second._id}`));
     expect(JSON.stringify(listed.body)).not.toContain('whatsappPin');
   });
@@ -401,8 +440,9 @@ describe('WhatsApp uses the active project, never another one or another tenant'
       expect(calls.some((c) => c.url.endsWith('/register'))).toBe(false);
       const company = await Company.findById(second._id);
       expect(company.integrations).toMatchObject({
-        whatsappPhoneId: manualIds.phoneNumberId, whatsappWabaId: manualIds.wabaId, whatsappAccessToken: 'EAAmanual', whatsappConnectionMode: 'coexistence',
+        whatsappPhoneId: manualIds.phoneNumberId, whatsappWabaId: manualIds.wabaId, whatsappConnectionMode: 'coexistence',
       });
+      expect(decryptSecret(company.integrations.whatsappAccessToken)).toBe('EAAmanual');
       expect((await Company.findById(first._id)).integrations.whatsappPhoneId).toBe(`phone-one-${stamp}`);
       const savedAppId = process.env.META_APP_ID;
       process.env.META_APP_ID = 'app-test';

@@ -1,6 +1,7 @@
 import PlatformWhatsappNumber from '../models/PlatformWhatsappNumber.js';
 import PlatformSetting from '../models/PlatformSetting.js';
 import PlatformMessage from '../models/PlatformMessage.js';
+import Company from '../models/Company.js';
 import { whatsappService } from './whatsapp.service.js';
 import { decryptSecret } from '../utils/secretBox.js';
 import AppError from '../utils/AppError.js';
@@ -107,6 +108,17 @@ export const isPlatformPhoneNumberId = async (phoneNumberId) => {
   if (!phoneNumberId) return false;
   if (String(process.env.WHATSAPP_PHONE_NUMBER_ID || '') === String(phoneNumberId)) return true;
   return Boolean(await PlatformWhatsappNumber.exists({ phoneNumberId: String(phoneNumberId) }));
+};
+
+/**
+ * One number, one project: Meta's events find the project by the number, so a repeated one would
+ * send the messages of a project to another. Throws 409 when another project or Operix has it.
+ */
+export const assertNumberIsFree = async (phoneNumberId, companyId) => {
+  const taken = await Company.exists({ _id: { $ne: companyId }, 'integrations.whatsappPhoneId': String(phoneNumberId) });
+  if (taken || await isPlatformPhoneNumberId(phoneNumberId)) {
+    throw new AppError('Ese número ya está conectado en Operix (en otro proyecto o como número de Operix).', 409);
+  }
 };
 
 // ------------------------------------------------------------------ templates
