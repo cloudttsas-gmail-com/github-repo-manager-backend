@@ -1,5 +1,6 @@
 import PlatformMessage from '../models/PlatformMessage.js';
 import { sendEmail } from '../utils/notifications.js';
+import { PASSWORD_SETUP_DAYS } from '../utils/passwordSetup.js';
 import { fillTemplateBody, freeStaleClaim, templateButton } from './platformWhatsapp.service.js';
 
 /**
@@ -20,6 +21,30 @@ const SUBJECTS = {
   plataforma_novedades: () => 'Novedades de Operix',
 };
 
+const LINK_NOTE = `El enlace sirve una sola vez y vence en ${PASSWORD_SETUP_DAYS} días.`;
+const opensPasswordLink = (v) => String(v.link || '').startsWith('admin/create-password/');
+
+/**
+ * What a residential complex reads instead of the template: those talk about lots, buyers and the
+ * WhatsApp of each project. It has no template of its own in Meta yet, so it only gets emails.
+ */
+const COMPLEX_FOOTER = 'Operix · Administración de conjuntos residenciales';
+const COMPLEX_EMAILS = {
+  plataforma_bienvenida: {
+    text: (v) => `Hola ${v.name}, ${v.agency} ya tiene su cuenta lista en Operix. ${opensPasswordLink(v)
+      ? `Toca el botón para crear tu contraseña y entrar. ${LINK_NOTE}`
+      : 'Toca el botón para entrar con este correo y tu contraseña de siempre.'} Muy pronto podrás cargar los apartamentos y cobrar la administración. Si necesitas ayuda, responde este correo.`,
+    button: (v) => (opensPasswordLink(v) ? 'Crear mi contraseña' : 'Entrar a Operix'),
+  },
+  plataforma_acceso_equipo: {
+    subject: (v) => `Tu acceso a Operix para ${v.agency}`,
+    text: (v) => `Hola ${v.name}, ya tienes acceso a Operix para ${v.agency}. Toca el botón para crear tu contraseña. ${LINK_NOTE}`,
+  },
+  plataforma_suscripcion_por_vencer: { text: (v) => `Hola ${v.name}, el plan de ${v.agency} en Operix vence el ${v.date}. Responde este correo para renovarlo.` },
+  plataforma_suscripcion_vencida: { text: (v) => `Hola ${v.name}, el plan de ${v.agency} en Operix venció el ${v.date}. Responde este correo para renovarlo.` },
+  plataforma_cuenta_suspendida: { text: (v) => `Hola ${v.name}, la cuenta de ${v.agency} en Operix está suspendida y tu equipo no puede entrar. Responde este correo para reactivarla.` },
+};
+
 const escapeHtml = (value) => String(value ?? '')
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
@@ -38,12 +63,15 @@ export const emailAddress = (value) => {
 
 /**
  * Subject and HTML of one of Operix's messages. `unsubscribeUrl` adds the line to stop the news.
- * The welcome also shows the email to sign in with.
+ * The welcome also shows the email to sign in with. A residential complex reads its own text and footer.
  */
-export const platformEmail = (templateName, values = {}, { unsubscribeUrl } = {}) => {
-  const text = fillTemplateBody(templateName, values);
+export const platformEmail = (templateName, values = {}, { unsubscribeUrl, businessType } = {}) => {
+  const isComplex = businessType === 'residential_complex';
+  const own = isComplex ? COMPLEX_EMAILS[templateName] : undefined;
+  const text = own ? own.text(values) : fillTemplateBody(templateName, values);
   const button = templateButton(templateName, values);
-  const subject = (SUBJECTS[templateName] || (() => 'Mensaje de Operix'))(values);
+  if (own?.button) button.text = own.button(values);
+  const subject = (own?.subject || SUBJECTS[templateName] || (() => 'Mensaje de Operix'))(values);
   const html = `
     <div style="font-family: Arial, sans-serif; color: #333; max-width: 560px; margin: 0 auto; border: 1px solid #eee; padding: 24px; border-radius: 8px;">
       <p style="margin: 0 0 16px; font-size: 20px; font-weight: bold; color: #0f172a;">Operix</p>
@@ -51,7 +79,7 @@ export const platformEmail = (templateName, values = {}, { unsubscribeUrl } = {}
       ${values.email ? `<p style="font-size: 14px; color: #0f172a;">Tu correo para entrar: <strong>${escapeHtml(values.email)}</strong></p>` : ''}
       ${button ? `<div style="text-align: center; margin: 24px 0;"><a href="${escapeHtml(button.url)}" style="background: #111827; color: #fff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">${escapeHtml(button.text)}</a></div>
       <p style="font-size: 12px; color: #64748b;">Si el botón no abre, copia este enlace: <a href="${escapeHtml(button.url)}" style="color: #0284c7; word-break: break-all;">${escapeHtml(button.url)}</a></p>` : ''}
-      <p style="font-size: 12px; color: #64748b; margin-top: 24px;">Operix · Cobranza de lotes a plazos</p>
+      <p style="font-size: 12px; color: #64748b; margin-top: 24px;">${isComplex ? COMPLEX_FOOTER : 'Operix · Cobranza de lotes a plazos'}</p>
       ${unsubscribeUrl ? `<p style="font-size: 12px; color: #64748b;">Si no quieres recibir más novedades de Operix, <a href="${escapeHtml(unsubscribeUrl)}" style="color: #64748b;">date de baja aquí</a>.</p>` : ''}
     </div>`;
   return { subject, html };
@@ -63,7 +91,7 @@ export const platformEmail = (templateName, values = {}, { unsubscribeUrl } = {}
  * claimed first; a duplicate sends nothing ({ duplicate: true }); a failed or skipped send frees the
  * key so a later round tries again (an email failure is the provider's, worth retrying).
  */
-export const sendPlatformEmail = async ({ to, templateName, values = {}, context, meta = {}, dedupeKey, unsubscribeUrl } = {}) => {
+export const sendPlatformEmail = async ({ to, templateName, values = {}, context, meta = {}, dedupeKey, unsubscribeUrl, businessType } = {}) => {
   const base = { channel: 'email', to: maskEmail(to), templateName, context, ...meta };
   let claim = null;
   if (dedupeKey) {
@@ -89,7 +117,7 @@ export const sendPlatformEmail = async ({ to, templateName, values = {}, context
     return write.catch((error) => console.error('[PLATFORM EMAIL] message not recorded:', error.message));
   };
   try {
-    const { subject, html } = platformEmail(templateName, values, { unsubscribeUrl });
+    const { subject, html } = platformEmail(templateName, values, { unsubscribeUrl, businessType });
     const result = await sendEmail(to, subject, html);
     if (result?.provider === 'disabled') {
       const reason = 'Los envíos de correo están apagados en este ambiente (ENABLE_NOTIFICATIONS).';
