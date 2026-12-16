@@ -19,8 +19,8 @@ import { emailAddress, maskEmail, sendPlatformEmail } from './platformEmail.serv
  * (sendPlatformTemplate), never with a project's; and email, with the server's sender
  * (sendPlatformEmail). A channel failing never stops the other. Every attempt stays in
  * PlatformMessage with its channel and reason; nothing here throws to the caller's flow.
- * The automatic messages of a residential complex go only by email, with their own text
- * (platformEmail.service.js): the approved templates talk about lots and buyers.
+ * A residential complex reads its own text by email (platformEmail.service.js) and gets by WhatsApp only
+ * the automatic messages whose approved template fits it (COMPLEX_WHATSAPP_KINDS).
  */
 
 export { fillTemplateBody };
@@ -36,6 +36,8 @@ export const TENANT_TEMPLATES = {
   news: 'plataforma_novedades',
 };
 export const AUTOMATIC_KINDS = ['welcome', 'expiring', 'expired', 'suspended', 'reactivated'];
+// The other approved templates talk about properties and buyers: a complex gets those only by email
+export const COMPLEX_WHATSAPP_KINDS = ['expired', 'suspended', 'reactivated'];
 export const MANUAL_KINDS = ['followup', 'news'];
 export const CHANNELS = ['whatsapp', 'email'];
 export const CHANNEL_LABELS = { whatsapp: 'WhatsApp', email: 'Correo' };
@@ -159,10 +161,13 @@ export const channelsOf = (setting, kind, asked) => {
   return Object.fromEntries(CHANNELS.map((channel) => [channel, asked ? Boolean(asked[channel]) : fromSetting[channel] !== false]));
 };
 
-/** The same for one business: a residential complex gets the automatic messages only by email. */
+const onlyByEmail = (tenant, kind) => businessTypeOf(tenant) === 'residential_complex'
+  && AUTOMATIC_KINDS.includes(kind) && !COMPLEX_WHATSAPP_KINDS.includes(kind);
+
+/** The same for one business: some automatic messages reach a residential complex only by email. */
 const tenantChannels = (tenant, setting, kind, asked) => {
   const channels = channelsOf(setting, kind, asked);
-  if (AUTOMATIC_KINDS.includes(kind) && businessTypeOf(tenant) === 'residential_complex') channels.whatsapp = false;
+  if (onlyByEmail(tenant, kind)) channels.whatsapp = false;
   return channels;
 };
 
@@ -258,8 +263,7 @@ export const sendTenantMessage = async ({ tenant, kind, values = {}, trigger = '
       }
     }
     if (!Object.keys(results).length) {
-      const emailOnly = AUTOMATIC_KINDS.includes(kind) && businessTypeOf(tenant) === 'residential_complex';
-      return { sent: false, reason: emailOnly ? 'A un conjunto Operix solo le escribe por correo, y ese canal está apagado para este mensaje.' : 'Ese mensaje no tiene canales activos (WhatsApp ni correo).', channels: {} };
+      return { sent: false, reason: onlyByEmail(tenant, kind) ? 'A un conjunto ese mensaje solo le llega por correo, y ese canal está apagado.' : 'Ese mensaje no tiene canales activos (WhatsApp ni correo).', channels: {} };
     }
     const sent = Object.values(results).some((r) => r.sent);
     const duplicate = Object.values(results).every((r) => r.duplicate);
