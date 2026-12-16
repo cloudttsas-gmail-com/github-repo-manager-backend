@@ -5,6 +5,7 @@ import User from '../models/User.js';
 import Company from '../models/Company.js';
 import AppError from '../utils/AppError.js';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, businessTypeOf } from '../config/businessTypes.js';
+import { mayHaveDefaultPassword, replacePassword } from '../utils/passwordSetup.js';
 import { notifyStatusChange, sendWelcome, whatsappNumber } from '../services/tenantMessages.service.js';
 
 /**
@@ -16,6 +17,8 @@ import { notifyStatusChange, sendWelcome, whatsappNumber } from '../services/ten
  * projectName: the name of its first project; without one the project takes the inmobiliaria's name.
  * businessType: real_estate (default) or residential_complex (one apartments project named after it).
  * useExistingAccount: true reuses the account of an email that already exists (409 ACCOUNT_EXISTS asks for it).
+ * Its password stays, unless it may be the person's ID number (needsPassword in the 409): then it is
+ * replaced and the welcome carries the link to create one (passwordLink in the answer).
  */
 export const createTenantWithAdmin = async (req, res, next) => {
   try {
@@ -50,10 +53,12 @@ export const createTenantWithAdmin = async (req, res, next) => {
     const accountEmail = String(email).trim().toLowerCase();
     const existingAccount = await UserAccount.findOne({ email: accountEmail });
 
+    let needsPassword = false;
     if (existingAccount) {
       if (existingAccount.status !== 'active' || existingAccount.noAccess) {
         return next(new AppError('Esa cuenta no puede entrar a Operix. Actívala primero o usa otro correo.', 400));
       }
+      needsPassword = await mayHaveDefaultPassword(existingAccount);
       // Never silently attach a business to someone's account: the superadmin confirms it first.
       // A platform account (superadmin) is allowed, as in createUser, which only blocks it for a tenant admin
       if (useExistingAccount !== true) {
@@ -63,7 +68,7 @@ export const createTenantWithAdmin = async (req, res, next) => {
           success: false,
           code: 'ACCOUNT_EXISTS',
           message: 'Ya existe una cuenta con ese correo.',
-          data: { fullName: existingAccount.fullName, businesses },
+          data: { fullName: existingAccount.fullName, businesses, needsPassword },
         });
       }
     } else if (!fullName || !password) {
@@ -87,7 +92,7 @@ export const createTenantWithAdmin = async (req, res, next) => {
 
     // Tenant, account, membership and project go together: a failed one leaves nothing behind
     const session = await mongoose.startSession();
-    let newTenant; let account; let membership; let defaultCompany;
+    let newTenant; let account; let membership; let defaultCompany; let passwordLink;
     try {
       await session.withTransaction(async () => {
         [newTenant] = await Tenant.create([{
@@ -103,12 +108,14 @@ export const createTenantWithAdmin = async (req, res, next) => {
 
         if (existingAccount) {
           account = existingAccount;
-          // Password, name and document stay as they are; the phone only fills a gap
+          passwordLink = needsPassword && await replacePassword(account._id, session);
+          // Name and document stay as they are; the phone only fills a gap
           if (fillsPhone) {
             // The filter keeps a phone saved in the meantime
             await UserAccount.updateOne({ _id: account._id, $or: [{ phone: { $exists: false } }, { phone: null }, { phone: '' }] }, { phone: adminWhatsApp }, { session });
           }
         } else {
+          passwordLink = true;
           [account] = await UserAccount.create([{
             email: accountEmail,
             passwordHash: password,
@@ -144,18 +151,19 @@ export const createTenantWithAdmin = async (req, res, next) => {
     if (fillsPhone) account.phone = adminWhatsApp;
 
     // Operix's welcome, from Operix's number; a failure never undoes the creation.
-    // An existing account keeps its password: the welcome only links to the sign-in
-    const welcome = await sendWelcome(newTenant, { account, passwordLink: !existingAccount, actor: req.user });
+    // An existing account that keeps its password only gets the link to sign in
+    const welcome = await sendWelcome(newTenant, { account, passwordLink, actor: req.user });
 
     res.status(201).json({
       success: true,
       message: 'Enterprise and Admin created successfully',
       data: {
         tenant: newTenant,
-        admin: account,
+        admin: { _id: account._id, fullName: account.fullName, email: account.email },
         membership,
         company: defaultCompany,
         welcome,
+        passwordLink,
       },
     });
   } catch (error) {

@@ -188,14 +188,16 @@ export const sendManual = async (req, res, next) => {
 
 const findTenant = async (id) => (mongoose.isValidObjectId(id) ? Tenant.findById(id) : null);
 
-/** POST /tenants/:id/welcome: sends the welcome again (a new password link while the admin never entered). */
+/** POST /tenants/:id/welcome: sends the welcome again (a new password link while the admin has no password of their own). */
 export const resendWelcome = async (req, res, next) => {
   try {
     const tenant = await findTenant(req.params.id);
     if (!tenant) return next(new AppError('Inmobiliaria no encontrada', 404));
     const admin = await User.findOne({ tenantId: tenant._id, role: 'tenant_admin' }).sort({ createdAt: 1 }).lean();
     const account = admin ? await UserAccount.findById(admin.accountId).lean() : null;
-    const result = await sendWelcome(tenant, { account, passwordLink: Boolean(account && !account.lastLogin), manual: true, actor: req.user });
+    // lastLogin alone is not enough: a buyer whose password was replaced may have entered the portal before
+    const passwordLink = Boolean(account && (!account.lastLogin || (account.passwordReplacedAt && !account.passwordCreatedAt)));
+    const result = await sendWelcome(tenant, { account, passwordLink, manual: true, actor: req.user });
     await audit(req, 'WELCOME', tenant._id, {
       tenantName: tenant.name, result: result.sent ? 'sent' : 'not_sent', reason: result.reason,
       channels: Object.fromEntries(Object.entries(result.channels || {}).map(([c, r]) => [c, r.sent ? 'sent' : 'not_sent'])),

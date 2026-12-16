@@ -19,6 +19,7 @@ import {
   generateRefreshToken,
   verifyRefreshToken,
   generateTenantSelectionToken,
+  isTokenReplaced,
   verifyTenantSelectionToken,
   setTokenCookies,
   clearTokenCookies,
@@ -555,15 +556,15 @@ export const selectTenant = async (req, res, next) => {
       return next(new AppError('Elige con qué inmobiliaria quieres entrar', 400));
     }
 
-    let accountId;
+    let decoded;
     try {
-      ({ accountId } = verifyTenantSelectionToken(selectionToken));
+      decoded = verifyTenantSelectionToken(selectionToken);
     } catch {
       return next(new AppError('La selección de equipo expiró. Inicia sesión de nuevo.', 401));
     }
 
-    const account = await UserAccount.findById(accountId);
-    if (!account || account.status !== 'active') {
+    const account = await UserAccount.findById(decoded.accountId);
+    if (!account || account.status !== 'active' || isTokenReplaced(decoded, account)) {
       return next(new AppError('Tu cuenta no está activa. Inicia sesión de nuevo.', 401));
     }
 
@@ -715,7 +716,7 @@ export const refreshTokenHandler = async (req, res, next) => {
 
     const account = await UserAccount.findById(decoded.accountId);
 
-    if (!account || account.status !== 'active') {
+    if (!account || account.status !== 'active' || isTokenReplaced(decoded, account)) {
       return next(new AppError('Tu cuenta no está activa. Inicia sesión de nuevo.', 401));
     }
 
