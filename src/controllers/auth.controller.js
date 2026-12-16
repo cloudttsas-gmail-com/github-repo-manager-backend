@@ -766,8 +766,11 @@ export const checkPasswordSetup = async (req, res, next) => {
   try {
     const account = await findPasswordSetupAccount(req.params.token);
     if (!account) return next(new AppError('Este enlace ya se usó o venció. Pídele a Operix uno nuevo o entra con tu contraseña.', 400));
-    // `kind` lets the page greet an invited Operix superadmin differently from an inmobiliaria's team
-    res.json({ success: true, data: { fullName: account.fullName, email: visibleEmail(account.email), kind: account.role === 'superadmin' ? 'superadmin' : 'team' } });
+    // `kind` lets the page greet an invited Operix superadmin differently from an inmobiliaria's team,
+    // and businessType a person who only works in residential complexes
+    const teams = await teamMembershipsOf(account._id);
+    const onlyComplexes = teams.length > 0 && teams.every((m) => businessTypeOf(m.tenantId) === 'residential_complex');
+    res.json({ success: true, data: { fullName: account.fullName, email: visibleEmail(account.email), kind: account.role === 'superadmin' ? 'superadmin' : 'team', businessType: onlyComplexes ? 'residential_complex' : 'real_estate' } });
   } catch (error) {
     next(error);
   }

@@ -244,7 +244,7 @@ describe('Operix messages to the inmobiliarias', () => {
     // The link opens once
     const check = await request(app).get(`/api/auth/password-setup/${token}`);
     expect(check.statusCode).toBe(200);
-    expect(check.body.data).toMatchObject({ fullName: 'Carlos Rodríguez' });
+    expect(check.body.data).toMatchObject({ fullName: 'Carlos Rodríguez', businessType: 'real_estate' });
     expect((await request(app).post('/api/auth/password-setup').send({ token, password: 'corta' })).statusCode).toBe(400);
     const done = await request(app).post('/api/auth/password-setup').send({ token, password: 'NuevaClave2026' });
     expect(done.statusCode).toBe(200);
@@ -500,7 +500,9 @@ describe('Operix messages to the inmobiliarias', () => {
       expect(mail.html).toContain(`Hola Carlos, Conjunto Altos ${stamp} ya tiene su cuenta lista en Operix. Toca el botón para crear tu contraseña y entrar. El enlace sirve una sola vez y vence en 7 días. Muy pronto podrás cargar los apartamentos y cobrar la administración. Si necesitas ayuda, responde este correo.`);
       expect(mail.html).toContain('>Crear mi contraseña</a>');
       const token = mail.html.match(/create-password\/([A-Za-z0-9_-]{30,})/)[1];
-      expect((await request(app).get(`/api/auth/password-setup/${token}`)).statusCode).toBe(200);
+      // The page of the link speaks to a complex too
+      const opened = await request(app).get(`/api/auth/password-setup/${token}`);
+      expect(opened.body.data).toMatchObject({ kind: 'team', businessType: 'residential_complex' });
       const rows = await PlatformMessage.find({ tenantId: res.body.data.tenant._id }).lean();
       expect(rows.map((r) => [r.channel, r.status])).toEqual([['email', 'sent']]);
     });
