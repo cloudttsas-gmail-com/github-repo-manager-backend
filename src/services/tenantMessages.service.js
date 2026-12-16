@@ -19,8 +19,8 @@ import { emailAddress, maskEmail, sendPlatformEmail } from './platformEmail.serv
  * (sendPlatformTemplate), never with a project's; and email, with the server's sender
  * (sendPlatformEmail). A channel failing never stops the other. Every attempt stays in
  * PlatformMessage with its channel and reason; nothing here throws to the caller's flow.
- * A residential complex reads its own text by email (platformEmail.service.js) and gets by WhatsApp only
- * the automatic messages whose approved template fits it (COMPLEX_WHATSAPP_KINDS).
+ * A residential complex reads its own text by email (platformEmail.service.js) and, by WhatsApp, its own
+ * templates where the shared ones talk about properties and buyers (COMPLEX_TEMPLATES).
  */
 
 export { fillTemplateBody };
@@ -35,9 +35,16 @@ export const TENANT_TEMPLATES = {
   followup: 'plataforma_seguimiento',
   news: 'plataforma_novedades',
 };
+/** The WhatsApp template of a residential complex, where it is not the shared one. */
+export const COMPLEX_TEMPLATES = {
+  welcome: 'plataforma_bienvenida_conjunto',
+  expiring: 'plataforma_por_vencer_conjunto',
+};
+/** The template a business gets on a channel; emails go by the shared name and choose their text by type. */
+export const templateFor = (tenant, kind, channel) => (
+  (channel === 'whatsapp' && businessTypeOf(tenant) === 'residential_complex' && COMPLEX_TEMPLATES[kind]) || TENANT_TEMPLATES[kind]
+);
 export const AUTOMATIC_KINDS = ['welcome', 'expiring', 'expired', 'suspended', 'reactivated'];
-// The other approved templates talk about properties and buyers: a complex gets those only by email
-export const COMPLEX_WHATSAPP_KINDS = ['expired', 'suspended', 'reactivated'];
 export const MANUAL_KINDS = ['followup', 'news'];
 export const CHANNELS = ['whatsapp', 'email'];
 export const CHANNEL_LABELS = { whatsapp: 'WhatsApp', email: 'Correo' };
@@ -161,21 +168,11 @@ export const channelsOf = (setting, kind, asked) => {
   return Object.fromEntries(CHANNELS.map((channel) => [channel, asked ? Boolean(asked[channel]) : fromSetting[channel] !== false]));
 };
 
-const onlyByEmail = (tenant, kind) => businessTypeOf(tenant) === 'residential_complex'
-  && AUTOMATIC_KINDS.includes(kind) && !COMPLEX_WHATSAPP_KINDS.includes(kind);
-
-/** The same for one business: some automatic messages reach a residential complex only by email. */
-const tenantChannels = (tenant, setting, kind, asked) => {
-  const channels = channelsOf(setting, kind, asked);
-  if (onlyByEmail(tenant, kind)) channels.whatsapp = false;
-  return channels;
-};
-
 /** A message that never reached a sender, kept with its channel and reason. */
 const recordSkip = async ({ tenant, kind, trigger, actor, reason, to, channel }) => {
   await PlatformMessage.create({
     channel, to: to ? (channel === 'email' ? maskEmail(to) : maskPhone(to)) : undefined,
-    templateName: TENANT_TEMPLATES[kind], status: 'skipped', reason, context: kind,
+    templateName: templateFor(tenant, kind, channel), status: 'skipped', reason, context: kind,
     tenantId: tenant._id, kind, trigger, ...actorMeta(actor),
   }).catch((error) => console.error('[TENANT MESSAGES] skip not recorded:', error.message));
   return { sent: false, reason };
@@ -212,7 +209,7 @@ export const channelPreview = (kind, tenant, recipient, channel) => {
 };
 
 const sendOnChannel = async ({ channel, tenant, kind, values, trigger, actor, dedupeKey, recipient }) => {
-  const templateName = TENANT_TEMPLATES[kind];
+  const templateName = templateFor(tenant, kind, channel);
   if (!notificationsOn()) {
     return recordSkip({ tenant, kind, trigger, actor, channel, reason: 'Los envíos están apagados en este ambiente (ENABLE_NOTIFICATIONS).' });
   }
@@ -251,7 +248,7 @@ const failureLine = (channels) => Object.entries(channels)
 export const sendTenantMessage = async ({ tenant, kind, values = {}, trigger = 'automatic', actor, dedupeKey, recipient: given, channels: asked, setting: givenSetting }) => {
   try {
     const setting = givenSetting || (asked ? null : await loadMessagingSetting());
-    const channels = tenantChannels(tenant, setting, kind, asked);
+    const channels = channelsOf(setting, kind, asked);
     const recipient = given || await tenantRecipient(tenant);
     const results = {};
     for (const channel of CHANNELS.filter((c) => channels[c])) {
@@ -263,7 +260,7 @@ export const sendTenantMessage = async ({ tenant, kind, values = {}, trigger = '
       }
     }
     if (!Object.keys(results).length) {
-      return { sent: false, reason: onlyByEmail(tenant, kind) ? 'A un conjunto ese mensaje solo le llega por correo, y ese canal está apagado.' : 'Ese mensaje no tiene canales activos (WhatsApp ni correo).', channels: {} };
+      return { sent: false, reason: 'Ese mensaje no tiene canales activos (WhatsApp ni correo).', channels: {} };
     }
     const sent = Object.values(results).some((r) => r.sent);
     const duplicate = Object.values(results).every((r) => r.duplicate);
@@ -285,7 +282,7 @@ export const sendWelcome = async (tenant, { account, passwordLink = false, manua
     const setting = await loadMessagingSetting();
     if (!manual && !setting.automatic?.welcome) return { sent: false, reason: 'La bienvenida automática está apagada en Mensajes a inmobiliarias.', channels: {} };
     const recipient = await tenantRecipient(tenant);
-    const channels = tenantChannels(tenant, setting, 'welcome');
+    const channels = channelsOf(setting, 'welcome');
     const ownChannel = (channels.whatsapp && recipient.source === 'admin') || (channels.email && recipient.email?.source === 'admin');
     let link = 'admin/login';
     // One link for both channels (a new one replaces the previous): only when it goes to the admin's own
