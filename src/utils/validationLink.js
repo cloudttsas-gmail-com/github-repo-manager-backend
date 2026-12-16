@@ -21,6 +21,12 @@ export const clientOfValidationLink = (token, companyId) => (
     : null
 );
 
+/** Whether the address createValidationLink gave still opens */
+export const isValidationLinkOpen = async (url, companyId) => {
+  const token = URL.canParse(String(url)) ? new URL(url).searchParams.get('token') : null;
+  return Boolean(await clientOfValidationLink(token, companyId));
+};
+
 /** The link was used: it opens no more */
 export const closeValidationLink = (client) => {
   client.validationToken = undefined;

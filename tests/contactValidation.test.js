@@ -64,7 +64,8 @@ describe('The link that confirms the contact data of a buyer', () => {
       const buyer = await buyerWithLink();
       const res = await confirm(buyer.link, change(buyer));
       expect(res.statusCode).toBe(403);
-      expect(res.body.data).toEqual({ codeRequired: true });
+      // Where the code may go: the phone only changes with the one before
+      expect(res.body.data).toEqual({ codeRequired: true, channels: change(buyer).phone === buyer.phone ? ['phone', 'email'] : ['phone'] });
       await expectUnchanged(buyer);
     });
 
@@ -87,15 +88,45 @@ describe('The link that confirms the contact data of a buyer', () => {
       expect(await VerificationToken.findOne({ token: otpToken })).toMatchObject({ type: 'email', destination: buyer.email });
     });
 
-    it.each(['phone', 'email'])('a code to the %s is enough to correct both, and the new ones stay unverified', async (channel) => {
+    it.each([['phone', NEW_PHONE], ['email', undefined]])('a code to the %s corrects the data, and what is new stays unverified', async (channel, newPhone) => {
       const buyer = await buyerWithLink();
       const email = emailOf(`corrected-${channel}`);
-      const res = await confirm(buyer.link, { email, phone: NEW_PHONE, ...(await codeFor(buyer.link, channel)) });
+      const phone = newPhone || buyer.phone;
+      const res = await confirm(buyer.link, { email, phone, ...(await codeFor(buyer.link, channel)) });
       expect(res.statusCode).toBe(200);
-      expect(await stored(buyer.id)).toMatchObject({ email, phone: NEW_PHONE, isEmailVerified: false, isPhoneVerified: false });
+      expect(await stored(buyer.id)).toMatchObject({ email, phone, isEmailVerified: false, isPhoneVerified: !newPhone });
       // The buyer signs in with the corrected email, and the link is spent
       expect((await UserAccount.findById(buyer.accountId)).email).toBe(email);
       expect((await open(buyer.link)).statusCode).toBe(404);
+    });
+
+    it('the phone opens the portal: a code to the email, that may be of someone else, does not change it', async () => {
+      const buyer = await buyerWithLink();
+      const proof = await codeFor(buyer.link, 'email');
+      expect((await confirm(buyer.link, { email: buyer.email, phone: NEW_PHONE, ...proof })).statusCode).toBe(400);
+      await expectUnchanged(buyer);
+    });
+
+    it('a buyer without a registered phone asks the company to write it', async () => {
+      const buyer = await buyerWithLink({ phone: undefined });
+      const change = { email: buyer.email, phone: NEW_PHONE };
+      const res = await confirm(buyer.link, change);
+      expect([res.statusCode, res.body.data]).toEqual([403, { codeRequired: true, channels: [] }]);
+      expect(res.body.message).toMatch(/inmobiliaria/);
+      expect((await confirm(buyer.link, { ...change, ...(await codeFor(buyer.link, 'email')) })).statusCode).toBe(400);
+      expect((await stored(buyer.id)).phone).toBeFalsy();
+    });
+
+    it('says when the new email is not the one to enter the portal', async () => {
+      const buyer = await buyerWithLink();
+      const taken = emailOf('already-taken');
+      await UserAccount.create({ email: taken, passwordHash: 'x'.repeat(12), fullName: 'Otra Persona' });
+      const res = await confirm(buyer.link, { email: taken, phone: buyer.phone, ...(await codeFor(buyer.link)) });
+      expect(res.statusCode).toBe(200);
+      expect(res.body.data.signInEmailKept).toBe(true);
+      expect(res.body.message).toMatch(/documento/);
+      expect((await stored(buyer.id)).email).toBe(taken);
+      expect((await UserAccount.findById(buyer.accountId)).email).toBe(buyer.email);
     });
 
     it('what did not change stays verified', async () => {

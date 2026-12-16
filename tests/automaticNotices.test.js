@@ -499,6 +499,17 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
       expect(held.statusCode).toBe(200);
       expect(held.body.data).toEqual({ sent: [], held: true });
       expect(held.body.message).toBe('El WhatsApp no salió: este proyecto tiene apagado el aviso. Quedó en Plantillas WA › «Enviar manualmente».');
+
+      // It waits for the team as long as its link opens: one that expired, or was used, is not sent
+      const waiting = async () => (await auth(request(app).get(`/api/whatsapp/notices/validar_datos/held?${q}`))).body.data;
+      const { items } = await waiting();
+      expect(items.map((i) => i.clientId)).toEqual([String(client._id)]);
+      await Client.updateOne({ _id: client._id }, { validationTokenExpiresAt: new Date(Date.now() - 1000) });
+      sent.length = 0;
+      const byHand = await auth(request(app).post(`/api/whatsapp/notices/validar_datos/held/send?${q}`)).send({ ids: [items[0].id] });
+      expect(byHand.body.data.results).toEqual([{ id: items[0].id, result: 'skipped', reason: 'link_closed' }]);
+      expect(sent).toHaveLength(0);
+      expect((await waiting()).items).toHaveLength(0);
     } finally {
       await auth(request(app).put(`/api/whatsapp/notices/validar_datos?${q}`)).send({ enabled: true });
       await ScheduledNotice.updateMany({ companyId: org.companyId, status: 'held' }, { status: 'skipped', skipReason: 'test' });
