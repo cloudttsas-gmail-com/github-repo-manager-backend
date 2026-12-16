@@ -2,17 +2,25 @@ import express from 'express';
 import mongoose from 'mongoose';
 import Client from '../models/Client.js';
 import CallLog from '../models/CallLog.js';
-import { protect } from '../middleware/auth.js';
+import UserCompany from '../models/UserCompany.js';
+import { protect, teamOnly } from '../middleware/auth.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 
 const router = express.Router();
+
+// The client's calls belong to the team of its project: the tenant owner, or a member assigned to it
+const canSeeClient = async (user, client) => {
+  if (client.tenantId.toString() !== user.tenantId) return false;
+  if (['superadmin', 'tenant_admin'].includes(user.role)) return true;
+  return Boolean(await UserCompany.exists({ userId: user.userId, companyId: client.companyId, tenantId: client.tenantId }));
+};
 
 /**
  * POST /api/ai/call-logs
  * Guarda el registro de una llamada finalizada (llamado desde el frontend al colgar).
  * Upsert por conversationId para no duplicar registros.
  */
-router.post('/call-logs', protect, requireBusinessType('real_estate'), async (req, res) => {
+router.post('/call-logs', protect, teamOnly, requireBusinessType('real_estate'), async (req, res) => {
   try {
     const {
       clientId,
@@ -33,7 +41,7 @@ router.post('/call-logs', protect, requireBusinessType('real_estate'), async (re
       return res.status(404).json({ error: 'Cliente no encontrado.' });
     }
 
-    if (cliente.tenantId.toString() !== req.user.tenantId) {
+    if (!(await canSeeClient(req.user, cliente))) {
       return res.status(403).json({ error: 'No tienes acceso a este cliente.' });
     }
 
@@ -54,7 +62,7 @@ router.post('/call-logs', protect, requireBusinessType('real_estate'), async (re
     let callLog;
     if (conversationId) {
       callLog = await CallLog.findOneAndUpdate(
-        { conversationId },
+        { conversationId, tenantId: cliente.tenantId, client: cliente._id },
         { $set: updateData },
         { upsert: true, new: true }
       );
@@ -64,6 +72,10 @@ router.post('/call-logs', protect, requireBusinessType('real_estate'), async (re
 
     res.status(201).json({ success: true, data: { callLog } });
   } catch (error) {
+    // The conversation already belongs to another client
+    if (error.code === 11000) {
+      return res.status(409).json({ error: 'Esa llamada ya está registrada en otro cliente.' });
+    }
     console.error('Error guardando call log:', error);
     res.status(500).json({ error: 'Ocurrió un error al guardar el registro de la llamada.' });
   }
@@ -71,10 +83,10 @@ router.post('/call-logs', protect, requireBusinessType('real_estate'), async (re
 
 /**
  * GET /api/ai/call-logs/client/:clientId
- * Historial de llamadas de un cliente (autenticado con JWT, tal como está configurado).
+ * Historial de llamadas de un cliente, solo para el equipo de su proyecto.
  * Excluye registros en progreso (in_progress) que aún no terminaron.
  */
-router.get('/call-logs/client/:clientId', protect, requireBusinessType('real_estate'), async (req, res) => {
+router.get('/call-logs/client/:clientId', protect, teamOnly, requireBusinessType('real_estate'), async (req, res) => {
   try {
     const { clientId } = req.params;
     const page = parseInt(req.query.page) || 1;
@@ -90,7 +102,7 @@ router.get('/call-logs/client/:clientId', protect, requireBusinessType('real_est
       return res.status(404).json({ error: 'Cliente no encontrado.' });
     }
 
-    if (cliente.tenantId.toString() !== req.user.tenantId) {
+    if (!(await canSeeClient(req.user, cliente))) {
       return res.status(403).json({ error: 'No tienes acceso a este cliente.' });
     }
 

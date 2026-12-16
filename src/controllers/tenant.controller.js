@@ -6,6 +6,7 @@ import Company from '../models/Company.js';
 import AppError from '../utils/AppError.js';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, businessTypeOf } from '../config/businessTypes.js';
 import { mayHaveDefaultPassword, needsPasswordLink, replacePassword } from '../utils/passwordSetup.js';
+import { tenantFor } from '../utils/companyView.js';
 import { loadMessagingSetting, notifyStatusChange, sendWelcome, whatsappNumber } from '../services/tenantMessages.service.js';
 
 /**
@@ -257,7 +258,7 @@ export const getMyTenant = async (req, res, next) => {
     }
     res.json({
       success: true,
-      data: { tenant },
+      data: { tenant: tenantFor(req.user, tenant) },
     });
   } catch (error) {
     next(error);

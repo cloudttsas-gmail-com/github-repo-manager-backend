@@ -179,12 +179,13 @@ const companySchema = new mongoose.Schema({
 
 companySchema.index({ tenantId: 1, status: 1 });
 
-// Set only by the Meta connection flow (whatsapp.controller); never sent to clients
+// Set only by the Meta connection flow (whatsapp.controller)
 export const WHATSAPP_CONNECTION_FIELDS = [
   'whatsappApiKey', 'whatsappAccessToken', 'whatsappWabaId', 'whatsappPhoneId',
   'whatsappDisplayPhone', 'whatsappVerifiedName', 'whatsappConnectionMode', 'whatsappPin',
 ];
-const SECRET_INTEGRATION_FIELDS = ['whatsappApiKey', 'whatsappAccessToken', 'whatsappPin'];
+// Never sent to the app
+const SECRET_INTEGRATION_FIELDS = ['whatsappApiKey', 'whatsappAccessToken', 'whatsappPin', 'daptaApiKey'];
 
 // A schema transform (not a toJSON method) also applies when a company is populated into another document
 companySchema.set('toJSON', {

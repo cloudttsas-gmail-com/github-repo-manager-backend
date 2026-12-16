@@ -1,7 +1,9 @@
 import express from 'express';
 import mongoose from 'mongoose';
 import Escalation from '../models/Escalation.js';
-import { protect } from '../middleware/auth.js';
+import { protect, checkPermission, teamOnly } from '../middleware/auth.js';
+import { PERMISSIONS } from '../config/permissions.js';
+import { logAudit } from '../utils/auditLogger.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
@@ -9,6 +11,7 @@ import { companyMiddleware } from '../middleware/company.js';
 const router = express.Router();
 
 router.use(protect);
+router.use(teamOnly);
 router.use(tenantMiddleware);
 router.use(requireBusinessType('real_estate'));
 
@@ -16,7 +19,7 @@ router.use(requireBusinessType('real_estate'));
  * GET /api/escalations?companyId=xxx&estado=pendiente&page=1&limit=20
  * Cola de llamadas agendadas para asesores humanos.
  */
-router.get('/', companyMiddleware, async (req, res) => {
+router.get('/', checkPermission(PERMISSIONS.CARTERA_FOLLOWUP), companyMiddleware, async (req, res) => {
   try {
     const { tenantId, companyId } = req.user;
     const page = parseInt(req.query.page) || 1;
@@ -51,7 +54,7 @@ router.get('/', companyMiddleware, async (req, res) => {
  * PATCH /api/escalations/:id/estado?companyId=xxx
  * Cambia el estado de un escalamiento: pendiente -> en_proceso -> resuelto.
  */
-router.patch('/:id/estado', companyMiddleware, async (req, res) => {
+router.patch('/:id/estado', checkPermission(PERMISSIONS.COBRANZA_CAMPAIGNS), companyMiddleware, async (req, res) => {
   try {
     const { tenantId, companyId } = req.user;
     const { estado } = req.body;
@@ -74,6 +77,7 @@ router.patch('/:id/estado', companyMiddleware, async (req, res) => {
       return res.status(404).json({ error: 'Escalamiento no encontrado.' });
     }
 
+    await logAudit(req, { action: 'UPDATE_ESCALATION', module: 'ESCALATIONS', targetId: String(escalation._id), details: { estado } });
     res.json({ success: true, data: { escalation } });
   } catch (error) {
     console.error('Error actualizando escalamiento:', error);

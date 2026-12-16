@@ -27,12 +27,11 @@ import {
   getClientNoticeHistory,
   updateClientExclusion,
 } from '../controllers/whatsapp.controller.js';
-import { protect, checkPermission } from '../middleware/auth.js';
+import { protect, checkPermission, teamOnly } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS } from '../config/permissions.js';
-import AppError from '../utils/AppError.js';
 import { uploadTemplateMedia } from '../middleware/upload.js';
 
 const router = express.Router();
@@ -47,15 +46,13 @@ router.use(tenantMiddleware);
 router.use(requireBusinessType('real_estate'));
 
 // The buyer's portal account belongs to the same tenant, but never uses the company's WhatsApp
-router.use((req, res, next) => (
-  req.user.role === 'cliente'
-    ? next(new AppError('No tienes permiso para realizar esta acción', 403))
-    : next()
-));
+router.use(teamOnly);
 
-// Connecting the company's number is configuration; chats and templates are collection follow-up
+// Connecting the company's number is configuration; chats and reading templates are collection
+// follow-up; whoever runs the campaigns writes their templates (a seller does not)
 const canConfigure = checkPermission(PERMISSIONS.CONFIG_TENANT);
 const canFollowUp = checkPermission(PERMISSIONS.CARTERA_FOLLOWUP);
+const canWriteTemplates = checkPermission(PERMISSIONS.COBRANZA_CAMPAIGNS);
 
 // Everything but the public signup values acts on the active project (`?companyId=`)
 router.get('/config', canConfigure, getConfig);
@@ -80,12 +77,12 @@ router.post('/disconnect', canConfigure, companyMiddleware, disconnect);
 router.get('/conversations', canFollowUp, companyMiddleware, getConversations);
 router.get('/templates', canFollowUp, companyMiddleware, getTemplates);
 router.get('/template-fields', canFollowUp, companyMiddleware, getTemplateFields);
-router.post('/templates/header-sample', canFollowUp, companyMiddleware, uploadTemplateMedia.single('file'), prepareTemplateHeader);
-router.post('/templates', canFollowUp, companyMiddleware, createTemplate);
-router.put('/templates/:id', canFollowUp, companyMiddleware, editTemplate);
+router.post('/templates/header-sample', canWriteTemplates, companyMiddleware, uploadTemplateMedia.single('file'), prepareTemplateHeader);
+router.post('/templates', canWriteTemplates, companyMiddleware, createTemplate);
+router.put('/templates/:id', canWriteTemplates, companyMiddleware, editTemplate);
 router.get('/templates/:id/history', canFollowUp, companyMiddleware, getTemplateHistory);
-router.post('/templates/:id/restore', canFollowUp, companyMiddleware, restoreTemplateVersion);
-router.delete('/templates/:name', canFollowUp, companyMiddleware, deleteTemplate);
+router.post('/templates/:id/restore', canWriteTemplates, companyMiddleware, restoreTemplateVersion);
+router.delete('/templates/:name', canWriteTemplates, companyMiddleware, deleteTemplate);
 router.get('/history/conversation/:conversationId', canFollowUp, companyMiddleware, getChatHistory);
 router.get('/history/:clientId', canFollowUp, companyMiddleware, getChatHistory);
 router.post('/send', canFollowUp, companyMiddleware, sendMessage);
