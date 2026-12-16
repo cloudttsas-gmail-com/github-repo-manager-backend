@@ -45,7 +45,7 @@ export const protect = async (req, res, next) => {
     const membership = await User.findOne({ _id: decoded.userId, tenantId: decoded.tenantId, status: 'active' })
       .select('tenantId').populate('tenantId', 'businessType');
     if (!membership) {
-      return next(new AppError('Tu acceso a esta inmobiliaria está desactivado', 401));
+      return next(new AppError('Tu acceso a esta empresa está desactivado', 401));
     }
 
     // Attach decoded token data to request
