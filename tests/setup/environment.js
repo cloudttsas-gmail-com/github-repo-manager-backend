@@ -1,3 +1,4 @@
+import net from 'net';
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import { assertTestDatabase } from './testDatabase.js';
@@ -17,6 +18,19 @@ assertTestDatabase(process.env.MONGODB_URI);
     return open(uri, ...rest);
   };
 });
+
+// A test server takes a port that is free on 127.0.0.1, where supertest calls it; on every address it
+// could share the port with another program of this machine, which would answer in its place
+// (_listen2 is the step Node keeps for wrapping: giving the host to listen() resolves it later, and
+// supertest reads the port at once)
+const LOCAL_ONLY = Symbol.for('operix.test.localOnly');
+if (!net.Server.prototype[LOCAL_ONLY]) {
+  const open = net.Server.prototype._listen2;
+  net.Server.prototype[LOCAL_ONLY] = true;
+  net.Server.prototype._listen2 = function openLocally(address, port, type, ...rest) {
+    return address === null && port === 0 ? open.call(this, '127.0.0.1', 0, 4, ...rest) : open.call(this, address, port, type, ...rest);
+  };
+}
 
 // Nothing leaves this machine: a test that needs one of these sets its own fake value. They stay
 // empty instead of deleted, so reading `.env` again does not bring them back
