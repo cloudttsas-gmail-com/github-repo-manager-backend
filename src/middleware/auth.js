@@ -83,6 +83,16 @@ export const restrictTo = (...roles) => {
 };
 
 /**
+ * Only the company's team. A buyer's portal account belongs to the same tenant and its role carries
+ * a few permissions for the portal, so checkPermission alone does not keep buyers out.
+ */
+export const teamOnly = (req, res, next) => (
+  req.user.role === 'cliente'
+    ? next(new AppError('No tienes permiso para realizar esta acción', 403))
+    : next()
+);
+
+/**
  * Check that the user has at least one of the given permissions.
  */
 export const checkAnyPermission = (permissions) => {

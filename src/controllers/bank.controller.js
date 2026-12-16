@@ -1,6 +1,12 @@
 import Bank from '../models/Bank.js';
 import XLSX from 'xlsx';
 
+/** A bank as the app receives it: which other companies turned it off stays on the server. */
+const bankView = (bank) => {
+  const { disabledByCompanies: _, ...data } = bank.toObject();
+  return data;
+};
+
 /**
  * Get all banks (Global list)
  */
@@ -98,7 +104,7 @@ export const getBanks = async (req, res, next) => {
 
     // Decorate for admin dashboard so they see the status for their active company
     const decoratedBanks = banks.map(bank => {
-      const bankObj = bank.toObject();
+      const bankObj = bankView(bank);
       const isDisabled = companyId && bank.disabledByCompanies && bank.disabledByCompanies.some(
         id => id.toString() === companyId.toString()
       );
@@ -191,8 +197,8 @@ export const bulkCreateBanks = async (req, res, next) => {
 
 export const updateBank = async (req, res, next) => {
   try {
-    const { tenantId, companyId: userCompanyId, role } = req.user || {};
-    const companyId = req.query.companyId || userCompanyId;
+    // The project companyMiddleware checked: the address could name another company's
+    const { tenantId, companyId, role } = req.user || {};
     const bankId = req.params.id;
 
     const bank = await Bank.findById(bankId);
@@ -224,7 +230,7 @@ export const updateBank = async (req, res, next) => {
         await bank.save();
         
         // Return a decorated bank object
-        const bankObj = bank.toObject();
+        const bankObj = bankView(bank);
         bankObj.isActiveForCompany = isActive;
         return res.status(200).json({ success: true, data: bankObj });
       }
@@ -255,8 +261,8 @@ export const updateBank = async (req, res, next) => {
  */
 export const deleteBank = async (req, res, next) => {
   try {
-    const { tenantId, companyId: userCompanyId, role } = req.user || {};
-    const companyId = req.query.companyId || userCompanyId;
+    // The project companyMiddleware checked: the address could name another company's
+    const { tenantId, companyId, role } = req.user || {};
     const bankId = req.params.id;
 
     const bank = await Bank.findById(bankId);
@@ -414,8 +420,8 @@ export const importBanksExcel = async (req, res, next) => {
  */
 export const toggleAllBanks = async (req, res, next) => {
   try {
-    const { tenantId, companyId: userCompanyId, role } = req.user || {};
-    const companyId = req.query.companyId || userCompanyId;
+    // The project companyMiddleware checked: the address could name another company's
+    const { tenantId, companyId, role } = req.user || {};
     const { action } = req.body; // 'enable' or 'disable'
 
     if (!companyId) {

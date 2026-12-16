@@ -26,6 +26,7 @@ import {
 } from '../utils/jwt.js';
 import { clientIpOf } from '../utils/actor.js';
 import { MEMBERSHIP_TENANT_FIELDS, teamMembershipsOf } from '../services/businesses.service.js';
+import { companyFor, tenantFor } from '../utils/companyView.js';
 
 /**
  * Build JWT payload for a given membership.
@@ -692,8 +693,8 @@ export const getMe = async (req, res, next) => {
           tenantName: tenant?.name,
           businessType: businessTypeOf(tenant),
         },
-        tenant: tenant?.toJSON(),
-        companies: companies.map((c) => c.toJSON()),
+        tenant: tenantFor(req.user, tenant),
+        companies: companies.map((c) => companyFor(req.user, c)),
       },
     });
   } catch (error) {
