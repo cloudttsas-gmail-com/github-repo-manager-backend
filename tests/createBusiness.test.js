@@ -370,4 +370,40 @@ describe('Create a business for a new or an existing account', () => {
     const viaSuperReal = await sa(request(app).post('/api/companies')).send({ name: 'Proyecto 3', tenantId: adminTenantId });
     expect(viaSuperReal.statusCode).toBe(201);
   });
+
+  it('keeps the only project of a complex on and of apartments, for its owner and for the superadmin', async () => {
+    const { tenant, company, membership, admin } = (await create({ businessType: 'residential_complex' })).body.data;
+    const owner = generateAccessToken({ accountId: admin._id, userId: membership._id, tenantId: tenant._id, role: 'tenant_admin' });
+    const asOwner = (req) => req.set('Authorization', `Bearer ${owner}`);
+    const message = 'El proyecto de un conjunto no se puede desactivar, eliminar ni cambiar de tipo de inmueble.';
+    const url = `/api/companies/${company._id}`;
+    const attempts = [
+      () => asOwner(request(app).put(url)).send({ status: 'inactive' }),
+      () => asOwner(request(app).put(url)).send({ propertyType: 'lotes', name: 'Otro' }),
+      () => asOwner(request(app).delete(url)),
+      // The superadmin works from another tenant: the project's own decides
+      () => sa(request(app).put(url)).send({ status: 'inactive' }),
+    ];
+    for (const attempt of attempts) {
+      const res = await attempt();
+      expect([res.statusCode, res.body.message]).toEqual([409, message]);
+    }
+    expect(await Company.findById(company._id).lean()).toMatchObject({ status: 'active', propertyType: 'apartamentos', name: tenant.name });
+
+    // The rest is still edited, also with the same values sent back
+    const same = await asOwner(request(app).put(url)).send({ status: 'active', propertyType: 'apartamentos', phone: '6011234567' });
+    expect(same.statusCode).toBe(200);
+    expect(same.body.data.company.phone).toBe('6011234567');
+    // Suspending is done on the complex, not on its project
+    const suspended = await sa(request(app).put(`/api/tenants/${tenant._id}`)).send({ status: 'suspended' });
+    expect(suspended.body.data.tenant.status).toBe('suspended');
+  });
+
+  it('a real estate project can still be turned off and change its property type', async () => {
+    const project = await Company.create({ tenantId: adminTenantId, name: `Proyecto off ${stamp}`, slug: `off-${stamp}`, propertyType: 'lotes' });
+    const asAdmin = (req) => req.set('Authorization', `Bearer ${adminToken}`);
+    const edited = await asAdmin(request(app).put(`/api/companies/${project._id}`)).send({ propertyType: 'apartamentos', status: 'inactive' });
+    expect(edited.body.data.company).toMatchObject({ propertyType: 'apartamentos', status: 'inactive' });
+    expect((await asAdmin(request(app).delete(`/api/companies/${project._id}`))).statusCode).toBe(200);
+  });
 });

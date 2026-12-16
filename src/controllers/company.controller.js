@@ -166,6 +166,11 @@ export const createCompany = async (req, res, next) => {
   }
 };
 
+// The only project of a complex stays on and of apartments: without it the business cannot be used,
+// and a new one cannot be created. Suspending is done on the tenant.
+const FIXED_PROJECT_ERROR = 'El proyecto de un conjunto no se puede desactivar, eliminar ni cambiar de tipo de inmueble.';
+const isComplexProject = async (company) => businessTypeOf(await Tenant.findById(company.tenantId).select('businessType')) === 'residential_complex';
+
 /**
  * Update a company.
  */
@@ -188,6 +193,11 @@ export const updateCompany = async (req, res, next) => {
 
     if (!company) {
       return next(new AppError('Company not found', 404));
+    }
+
+    const fixedFieldChanges = (status && status !== 'active') || (propertyType !== undefined && propertyType !== company.propertyType);
+    if (fixedFieldChanges && await isComplexProject(company)) {
+      return next(new AppError(FIXED_PROJECT_ERROR, 409));
     }
 
     if (name) company.name = name;
@@ -234,6 +244,10 @@ export const deleteCompany = async (req, res, next) => {
 
     if (!company) {
       return next(new AppError('Company not found', 404));
+    }
+
+    if (await isComplexProject(company)) {
+      return next(new AppError(FIXED_PROJECT_ERROR, 409));
     }
 
     company.status = 'inactive';
