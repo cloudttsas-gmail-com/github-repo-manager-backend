@@ -5,7 +5,7 @@ import User from '../models/User.js';
 import Company from '../models/Company.js';
 import AppError from '../utils/AppError.js';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, businessTypeOf } from '../config/businessTypes.js';
-import { mayHaveDefaultPassword, needsPasswordLink, replacePassword } from '../utils/passwordSetup.js';
+import { mayBeKnownByOthers, needsPasswordLink, replacePassword } from '../utils/passwordSetup.js';
 import { tenantFor } from '../utils/companyView.js';
 import { loadMessagingSetting, notifyStatusChange, sendWelcome, whatsappNumber } from '../services/tenantMessages.service.js';
 
@@ -62,7 +62,7 @@ export const createTenantWithAdmin = async (req, res, next) => {
       if (existingAccount.status !== 'active' || existingAccount.noAccess) {
         return next(new AppError('Esa cuenta no puede entrar a Operix. Actívala primero o usa otro correo.', 400));
       }
-      replacesPassword = await mayHaveDefaultPassword(existingAccount);
+      replacesPassword = await mayBeKnownByOthers(existingAccount);
       needsPassword = replacesPassword || needsPasswordLink(existingAccount);
       // Never silently attach a business to someone's account: the superadmin confirms it first.
       // A platform account (superadmin) is allowed, as in createUser, which only blocks it for a tenant admin
@@ -118,10 +118,13 @@ export const createTenantWithAdmin = async (req, res, next) => {
         if (existingAccount) {
           account = existingAccount;
           // Not replaced after all when the person created a password in the meantime: no link either
-          passwordReplaced = replacesPassword && await replacePassword(account._id, session);
+          passwordReplaced = replacesPassword && await replacePassword(account, session);
           passwordLink = replacesPassword ? passwordReplaced : needsPassword;
-          // Name and document stay as they are; the phone only fills a gap
-          if (fillsPhone) {
+          // Name and document stay as they are. The phone fills a gap, or replaces the one another
+          // inmobiliaria may have written, as the password: the link goes to it
+          if (passwordReplaced) {
+            await UserAccount.updateOne({ _id: account._id }, { phone: adminWhatsApp }, { session });
+          } else if (fillsPhone) {
             // The filter keeps a phone saved in the meantime
             await UserAccount.updateOne({ _id: account._id, $or: [{ phone: { $exists: false } }, { phone: null }, { phone: '' }] }, { phone: adminWhatsApp }, { session });
           }
@@ -159,7 +162,7 @@ export const createTenantWithAdmin = async (req, res, next) => {
     }
 
     // Set in memory only once the update is committed
-    if (fillsPhone) account.phone = adminWhatsApp;
+    if (fillsPhone || passwordReplaced) account.phone = adminWhatsApp;
 
     // Operix's welcome, from Operix's number; a failure never undoes the creation.
     // An existing account that keeps its password only gets the link to sign in

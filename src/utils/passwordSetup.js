@@ -17,23 +17,28 @@ const hashOf = (token) => crypto.createHash('sha256').update(String(token)).dige
 /** The app path the link opens, relative to FRONTEND_URL: admin/create-password/<token>. */
 export const passwordSetupPath = (token) => `admin/create-password/${token}`;
 
-/** Issues a new link for the account and returns its token. */
-export const issuePasswordSetupToken = async (accountId) => {
+/** Issues a new link for the account and returns its token. `invitation`: only for a link that goes to the email alone. */
+export const issuePasswordSetupToken = async (accountId, { invitation } = {}) => {
   const token = crypto.randomBytes(32).toString('base64url');
   await UserAccount.updateOne(
     { _id: accountId },
-    { $set: { passwordSetup: { tokenHash: hashOf(token), expiresAt: new Date(Date.now() + PASSWORD_SETUP_DAYS * DAY_MS) } } },
+    { $set: { passwordSetup: { tokenHash: hashOf(token), expiresAt: new Date(Date.now() + PASSWORD_SETUP_DAYS * DAY_MS), ...(invitation ? { invitation } : {}) } } },
   );
   return token;
 };
 
 /**
- * Whether the password of an existing account may still be its ID number, as the portal creates a
- * buyer's: nobody on a team uses it and it was never created with a link. An account that chose its
- * password another way (the portal, a sign-up) also counts, and only has to create it again.
+ * Whether someone else may know the password of an existing account that is about to own a business. A
+ * buyer's may still be the ID number, unless it was created with a link. The one of a person on a team
+ * may be the one its admin typed, or created with a link that went to the phone that admin wrote. An
+ * owner's and Operix's are their own.
  */
-export const mayHaveDefaultPassword = async (account) => !account.passwordCreatedAt
-  && !(await User.exists({ accountId: account._id, status: 'active', role: { $ne: 'cliente' } }));
+export const mayBeKnownByOthers = async (account) => {
+  if (account.role === 'superadmin') return false;
+  const roles = await User.distinct('role', { accountId: account._id, status: 'active', role: { $ne: 'cliente' } });
+  if (roles.includes('tenant_admin') || roles.includes('superadmin')) return false;
+  return roles.length > 0 || !account.passwordCreatedAt;
+};
 
 /**
  * Whether the person still has no password they know: Operix replaced it and they have not created a new
@@ -44,14 +49,14 @@ export const needsPasswordLink = (account) => !account.passwordCreatedAt
 
 /**
  * Puts a random password on the account and drops its pending links, inside the caller's transaction.
- * Answers false, changing nothing, when the person created a password in the meantime.
+ * Answers false, changing nothing, when the person created a password since `account` was read.
  */
-export const replacePassword = async (accountId, session) => {
+export const replacePassword = async (account, session) => {
   const result = await UserAccount.updateOne(
-    { _id: accountId, passwordCreatedAt: null },
+    { _id: account._id, passwordCreatedAt: account.passwordCreatedAt ?? null },
     {
       $set: { passwordHash: await bcrypt.hash(crypto.randomBytes(32).toString('base64url'), 12), passwordReplacedAt: new Date() },
-      $unset: { passwordSetup: 1, emailChange: 1 },
+      $unset: { passwordCreatedAt: 1, passwordSetup: 1, emailChange: 1 },
     },
     { session },
   );
@@ -67,14 +72,13 @@ export const findPasswordSetupAccount = async (token) => {
 };
 
 /**
- * Burns the link atomically and returns its account, or null when it was already used, expired or
- * never existed: two requests with the same link never both get through.
+ * Burns the link atomically and returns its account (with the `passwordSetup` it had), or null when it
+ * was already used, expired or never existed: two requests with the same link never both get through.
  */
 export const consumePasswordSetupToken = async (token) => {
   if (!validShape(token)) return null;
   return UserAccount.findOneAndUpdate(
     { 'passwordSetup.tokenHash': hashOf(token), 'passwordSetup.expiresAt': { $gt: new Date() }, status: 'active' },
     { $unset: { passwordSetup: 1 } },
-    { new: true },
-  ).select('+passwordHash');
+  ).select('+passwordHash +passwordSetup');
 };

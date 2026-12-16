@@ -12,7 +12,10 @@ const OTP_WINDOW_MS = 10 * 60 * 1000;
 const MAX_OTPS_PER_WINDOW = 3;
 const MAX_OTP_ATTEMPTS = 5;
 
-export const sendOTPCode = async (tenantId, companyId, clientId, type, destination, agency, purpose = 'payment') => {
+export const newOTPToken = () => crypto.randomBytes(32).toString('hex');
+
+/** Codes sent with the same `token` are one request: any of them answers it (a sign-in with several phones) */
+export const sendOTPCode = async (tenantId, companyId, clientId, type, destination, agency, purpose = 'payment', token = newOTPToken()) => {
   // Anyone who knows an id number can ask for a code, so cap how many reach the same client.
   // A code that could not be sent never reached them and does not count.
   const recent = await VerificationToken.countDocuments({
@@ -26,7 +29,6 @@ export const sendOTPCode = async (tenantId, companyId, clientId, type, destinati
 
   // Generate 6-digit code
   const code = crypto.randomInt(100000, 1000000).toString();
-  const token = crypto.randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 mins validity
 
   const verification = await VerificationToken.create({
@@ -93,27 +95,41 @@ const codesMatch = (expected, received) => {
 };
 
 /**
- * Verify a buyer's code and spend it. `where` says what it must have been asked for (purpose) and, when
- * the caller already knows the buyer, by whom (clientId). The token burns after five wrong codes.
+ * Whether the code typed is the one sent, spending one of its five attempts. The attempt is counted
+ * before comparing, so many that arrive together never get more than five; the last wrong one burns it.
+ */
+export const tryOTPCode = async (verificationId, otpCode) => {
+  const verification = await VerificationToken.findOneAndUpdate(
+    { _id: verificationId, isUsed: false, attempts: { $lt: MAX_OTP_ATTEMPTS } },
+    { $inc: { attempts: 1 } },
+    { new: true },
+  );
+  if (!verification) return false;
+  if (codesMatch(verification.code, otpCode)) {
+    // The right one does not count: the same code may be checked again while it is not spent
+    await VerificationToken.updateOne({ _id: verificationId }, { $inc: { attempts: -1 } });
+    return true;
+  }
+  if (verification.attempts >= MAX_OTP_ATTEMPTS) await VerificationToken.updateOne({ _id: verificationId }, { isUsed: true });
+  return false;
+};
+
+/**
+ * Verify a buyer's code and spend it, with the others of the same request. `where` says what it must
+ * have been asked for (purpose) and, when the caller already knows the buyer, by whom (clientId).
  */
 export const consumeOTPCode = async (otpToken, otpCode, where) => {
   if (typeof otpToken !== 'string' || !otpToken || !otpCode) {
     throw new AppError('Escribe el código de verificación', 400);
   }
-  const verification = await VerificationToken.findOne({
-    ...where,
-    token: otpToken,
-    isUsed: false,
-    expiresAt: { $gt: new Date() },
-  });
-  if (!verification) throw new AppError('Código de verificación incorrecto o expirado', 400);
-  if (!codesMatch(verification.code, otpCode)) {
-    verification.attempts = (verification.attempts || 0) + 1;
-    if (verification.attempts >= MAX_OTP_ATTEMPTS) verification.isUsed = true;
-    await verification.save();
-    throw new AppError('Código de verificación incorrecto o expirado', 400);
+  const sent = await VerificationToken.find({ ...where, token: otpToken, isUsed: false, expiresAt: { $gt: new Date() } });
+  let verified = null;
+  for (const verification of sent) {
+    if (await tryOTPCode(verification._id, otpCode)) verified = verification;
   }
-  verification.isUsed = true;
-  await verification.save();
-  return verification;
+  // For one use, also when the same code arrives twice at once
+  const spent = verified && await VerificationToken.updateOne({ _id: verified._id, isUsed: false }, { isUsed: true });
+  if (!spent?.modifiedCount) throw new AppError('Código de verificación incorrecto o expirado', 400);
+  await VerificationToken.updateMany({ token: otpToken }, { isUsed: true });
+  return verified;
 };

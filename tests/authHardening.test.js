@@ -1,5 +1,6 @@
 import request from 'supertest';
 import app from '../src/app.js';
+import { issuePasswordSetupToken } from '../src/utils/passwordSetup.js';
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import UserCompany from '../src/models/UserCompany.js';
@@ -78,6 +79,10 @@ describe('Auth hardening', () => {
       await createMember(a.token, a.companyId, { fullName: 'Multi', email: email('multi'), role: 'contador' });
       await createMember(b.token, b.companyId, { fullName: 'Multi', email: email('multi'), role: 'contador' });
       multiAccountId = (await UserAccount.findOne({ email: email('multi') }))._id.toString();
+      // The second company invited an account that already existed: the person accepts with the link of the email
+      const token = await issuePasswordSetupToken(multiAccountId, { invitation: true });
+      await request(app).post('/api/auth/password-setup').send({ token, password });
+      await new Promise((resolve) => { setTimeout(resolve, 1001); }); // the sessions until that second end
     });
 
     it('login returns a selection token and no account id', async () => {

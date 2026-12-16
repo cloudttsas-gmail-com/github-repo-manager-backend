@@ -57,6 +57,7 @@ export const protect = async (req, res, next) => {
       companies: decoded.companies || [],
       businessType: businessTypeOf(membership.tenantId),
       clientId: decoded.clientId,
+      verifiedPhone: decoded.verifiedPhone,
       fullName: account.fullName,
       email: account.email,
     };

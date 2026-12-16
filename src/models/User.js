@@ -30,6 +30,11 @@ const userSchema = new mongoose.Schema({
     enum: ['active', 'inactive'],
     default: 'active',
   },
+  // The person has not accepted to join this team yet (utils/teamInvitation.js): the email invited
+  invitedEmail: {
+    type: String,
+    default: undefined,
+  },
   // Cédula of the team member (advisors are matched by it on import); unique within the tenant when set
   documentNumber: {
     type: String,
