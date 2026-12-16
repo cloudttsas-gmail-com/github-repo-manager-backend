@@ -19,6 +19,7 @@ import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import Tenant from '../src/models/Tenant.js';
 import Company from '../src/models/Company.js';
+import PlatformMessagingSetting from '../src/models/PlatformMessagingSetting.js';
 import { generateAccessToken, generateRefreshToken, generateTenantSelectionToken } from '../src/utils/jwt.js';
 import { issuePasswordSetupToken } from '../src/utils/passwordSetup.js';
 import { issueEmailChange } from '../src/utils/emailChange.js';
@@ -61,6 +62,8 @@ describe('Create a business for a new or an existing account', () => {
     const ownerReg = await reg(ownerLower, 'owner');
     expect(ownerReg.statusCode).toBe(201);
     createdAccounts.push(superEmail, ownerLower);
+    // Both work in Operix already: they have signed in with their own password
+    await UserAccount.updateMany({ email: { $in: createdAccounts } }, { lastLogin: new Date() });
     const account = await UserAccount.findOne({ email: superEmail });
     const membership = await User.findOne({ accountId: account._id });
     superToken = generateAccessToken({ accountId: account._id, userId: membership._id, tenantId: membership.tenantId, role: 'superadmin' });
@@ -119,7 +122,7 @@ describe('Create a business for a new or an existing account', () => {
     const res = await create({ email: `  ${ownerEmail.toUpperCase()} `, password: undefined, fullName: undefined });
     expect(res.statusCode).toBe(409);
     expect(res.body.code).toBe('ACCOUNT_EXISTS');
-    expect(res.body.data).toEqual({ fullName: 'Admin owner', businesses: [`Seed owner ${stamp}`], needsPassword: false });
+    expect(res.body.data).toEqual({ fullName: 'Admin owner', businesses: [`Seed owner ${stamp}`], needsPassword: false, replacesPassword: false, automaticWelcome: expect.any(Boolean) });
     expect(await counts()).toEqual([before[0], before[1], before[2]]);
     expect(welcomes).toHaveLength(0);
   });
@@ -176,7 +179,7 @@ describe('Create a business for a new or an existing account', () => {
     await User.create({ accountId: buyer._id, tenantId: tenant._id, role: 'cliente' });
     const first = await create({ email: buyer.email, fullName: undefined, password: undefined });
     expect(first.statusCode).toBe(409);
-    expect(first.body.data).toEqual({ fullName: 'Comprador Uno', businesses: [], needsPassword: true });
+    expect(first.body.data).toEqual({ fullName: 'Comprador Uno', businesses: [], needsPassword: true, replacesPassword: true, automaticWelcome: expect.any(Boolean) });
     const res = await create({ email: buyer.email, useExistingAccount: true, fullName: undefined, password: undefined });
     expect(res.statusCode).toBe(201);
     expect(await User.countDocuments({ accountId: buyer._id })).toBe(2);
@@ -223,6 +226,18 @@ describe('Create a business for a new or an existing account', () => {
       const hash = await hashOf(account._id);
       const again = await reuse(account);
       expect(again.body.data.passwordLink).toBe(false);
+      expect(await hashOf(account._id)).toBe(hash);
+    });
+
+    it('a second business before the first link is used sends a link again, without replacing the password twice', async () => {
+      const { account } = await buyerAccount({ lastLogin: new Date() });
+      expect((await reuse(account)).body.data).toMatchObject({ passwordLink: true, passwordReplaced: true });
+      const hash = await hashOf(account._id);
+      expect((await create({ email: account.email })).body.data).toMatchObject({ needsPassword: true, replacesPassword: false });
+      const second = await reuse(account);
+      expect(second.statusCode).toBe(201);
+      expect(second.body.data).toMatchObject({ passwordLink: true, passwordReplaced: false });
+      expect(welcomes[1]).toMatchObject({ accountId: String(account._id), passwordLink: true });
       expect(await hashOf(account._id)).toBe(hash);
     });
 
@@ -275,6 +290,31 @@ describe('Create a business for a new or an existing account', () => {
       expect(await after.comparePassword(document)).toBe(true);
       expect(welcomes).toHaveLength(0);
     });
+  });
+
+  it('an owner who was created here and never signed in gets a link with the second business too, and keeps the password', async () => {
+    const email = `never.${stamp}@create-business.test`;
+    expect((await create({ email })).statusCode).toBe(201);
+    expect((await create({ email })).body.data).toMatchObject({ needsPassword: true, replacesPassword: false });
+    const second = await create({ email, useExistingAccount: true });
+    expect(second.body.data).toMatchObject({ passwordLink: true, passwordReplaced: false });
+    expect(await (await UserAccount.findOne({ email }).select('+passwordHash')).comparePassword(password)).toBe(true);
+    // Once they sign in, the next business only carries the link to enter
+    await UserAccount.updateOne({ email }, { lastLogin: new Date() });
+    expect((await create({ email })).body.data.needsPassword).toBe(false);
+  });
+
+  it('the 409 says whether the automatic welcome is on', async () => {
+    const setting = await realMessages.loadMessagingSetting();
+    const was = Boolean(setting.automatic?.welcome);
+    try {
+      for (const on of [true, false]) {
+        await PlatformMessagingSetting.updateOne({ _id: setting._id }, { 'automatic.welcome': on });
+        expect((await create({ email: ownerLower })).body.data.automaticWelcome).toBe(on);
+      }
+    } finally {
+      await PlatformMessagingSetting.updateOne({ _id: setting._id }, { 'automatic.welcome': was });
+    }
   });
 
   it('returns only the id, name and email of the account', async () => {

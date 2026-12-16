@@ -5,8 +5,8 @@ import User from '../models/User.js';
 import Company from '../models/Company.js';
 import AppError from '../utils/AppError.js';
 import { BUSINESS_TYPES, DEFAULT_BUSINESS_TYPE, businessTypeOf } from '../config/businessTypes.js';
-import { mayHaveDefaultPassword, replacePassword } from '../utils/passwordSetup.js';
-import { notifyStatusChange, sendWelcome, whatsappNumber } from '../services/tenantMessages.service.js';
+import { mayHaveDefaultPassword, needsPasswordLink, replacePassword } from '../utils/passwordSetup.js';
+import { loadMessagingSetting, notifyStatusChange, sendWelcome, whatsappNumber } from '../services/tenantMessages.service.js';
 
 /**
  * Superadmin can create a brand new Tenant (Enterprise) along with its first Tenant Administrator.
@@ -17,8 +17,10 @@ import { notifyStatusChange, sendWelcome, whatsappNumber } from '../services/ten
  * projectName: the name of its first project; without one the project takes the inmobiliaria's name.
  * businessType: real_estate (default) or residential_complex (one apartments project named after it).
  * useExistingAccount: true reuses the account of an email that already exists (409 ACCOUNT_EXISTS asks for it).
- * Its password stays, unless it may be the person's ID number (needsPassword in the 409): then it is
- * replaced and the welcome carries the link to create one (passwordLink in the answer).
+ * Its password stays, unless it may be the person's ID number (replacesPassword in the 409, passwordReplaced
+ * in the answer). The welcome carries the link to create one when it is replaced or when the person never
+ * got to create it (needsPassword in the 409, passwordLink in the answer). automaticWelcome in the 409 says
+ * whether that welcome goes out on its own.
  */
 export const createTenantWithAdmin = async (req, res, next) => {
   try {
@@ -54,21 +56,27 @@ export const createTenantWithAdmin = async (req, res, next) => {
     const existingAccount = await UserAccount.findOne({ email: accountEmail });
 
     let needsPassword = false;
+    let replacesPassword = false;
     if (existingAccount) {
       if (existingAccount.status !== 'active' || existingAccount.noAccess) {
         return next(new AppError('Esa cuenta no puede entrar a Operix. Actívala primero o usa otro correo.', 400));
       }
-      needsPassword = await mayHaveDefaultPassword(existingAccount);
+      replacesPassword = await mayHaveDefaultPassword(existingAccount);
+      needsPassword = replacesPassword || needsPasswordLink(existingAccount);
       // Never silently attach a business to someone's account: the superadmin confirms it first.
       // A platform account (superadmin) is allowed, as in createUser, which only blocks it for a tenant admin
       if (useExistingAccount !== true) {
         const memberships = await User.find({ accountId: existingAccount._id, status: 'active', role: { $ne: 'cliente' } }).populate('tenantId', 'name').lean();
         const businesses = [...new Set(memberships.map((m) => m.tenantId?.name).filter(Boolean))];
+        const setting = await loadMessagingSetting();
         return res.status(409).json({
           success: false,
           code: 'ACCOUNT_EXISTS',
           message: 'Ya existe una cuenta con ese correo.',
-          data: { fullName: existingAccount.fullName, businesses, needsPassword },
+          data: {
+            fullName: existingAccount.fullName, businesses, needsPassword, replacesPassword,
+            automaticWelcome: Boolean(setting.automatic?.welcome),
+          },
         });
       }
     } else if (!fullName || !password) {
@@ -92,7 +100,7 @@ export const createTenantWithAdmin = async (req, res, next) => {
 
     // Tenant, account, membership and project go together: a failed one leaves nothing behind
     const session = await mongoose.startSession();
-    let newTenant; let account; let membership; let defaultCompany; let passwordLink;
+    let newTenant; let account; let membership; let defaultCompany; let passwordLink; let passwordReplaced = false;
     try {
       await session.withTransaction(async () => {
         [newTenant] = await Tenant.create([{
@@ -108,7 +116,9 @@ export const createTenantWithAdmin = async (req, res, next) => {
 
         if (existingAccount) {
           account = existingAccount;
-          passwordLink = needsPassword && await replacePassword(account._id, session);
+          // Not replaced after all when the person created a password in the meantime: no link either
+          passwordReplaced = replacesPassword && await replacePassword(account._id, session);
+          passwordLink = replacesPassword ? passwordReplaced : needsPassword;
           // Name and document stay as they are; the phone only fills a gap
           if (fillsPhone) {
             // The filter keeps a phone saved in the meantime
@@ -164,6 +174,7 @@ export const createTenantWithAdmin = async (req, res, next) => {
         company: defaultCompany,
         welcome,
         passwordLink,
+        passwordReplaced,
       },
     });
   } catch (error) {

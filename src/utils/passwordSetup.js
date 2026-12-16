@@ -36,6 +36,13 @@ export const mayHaveDefaultPassword = async (account) => !account.passwordCreate
   && !(await User.exists({ accountId: account._id, status: 'active', role: { $ne: 'cliente' } }));
 
 /**
+ * Whether the person still has no password they know: Operix replaced it and they have not created a new
+ * one, or Operix created the account and they never signed in. Their next welcome carries the link.
+ */
+export const needsPasswordLink = (account) => !account.passwordCreatedAt
+  && (Boolean(account.passwordReplacedAt) || !account.lastLogin);
+
+/**
  * Puts a random password on the account and drops its pending links, inside the caller's transaction.
  * Answers false, changing nothing, when the person created a password in the meantime.
  */
