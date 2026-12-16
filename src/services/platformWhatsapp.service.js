@@ -165,6 +165,7 @@ const platformTemplate = ({ category = 'UTILITY', trigger, body, fields, button 
 
 const NAME = { key: 'name', label: 'Nombre del administrador', sample: 'Carlos', fallback: 'equipo' };
 const AGENCY = { key: 'agency', label: 'Inmobiliaria', sample: 'Inmobiliaria Horizonte', fallback: 'tu inmobiliaria' };
+const COMPLEX = { key: 'agency', label: 'Conjunto', sample: 'Conjunto Altos del Parque', fallback: 'tu conjunto' };
 const ENTER = { text: 'Entrar a Operix' };
 
 /**
@@ -189,6 +190,19 @@ export const PLATFORM_TEMPLATES = {
     body: 'Hola {{1}}, {{2}} ya tiene su cuenta en Operix. Entra para conectar el WhatsApp de tus proyectos y cargar tus inmuebles. Si necesitas ayuda, responde este mensaje.',
     fields: [NAME, AGENCY],
     button: { ...ENTER, key: 'link', sample: 'admin/login' },
+  }),
+  // The same two messages for a residential complex (planes/2026-12-16-plantillas-operix-conjuntos.md). Only
+  // facts of the account and help: Meta took warmer welcomes, with thanks or promises, for marketing.
+  plataforma_bienvenida_conjunto: platformTemplate({
+    trigger: { to: 'Responsable de la cuenta del conjunto (su propio WhatsApp)', when: 'Al crear el conjunto desde el superadmin y con «Reenviar bienvenida». El botón lleva a crear la contraseña si la cuenta aún no entra.' },
+    body: 'Hola {{1}}, ya quedó lista la cuenta de {{2}} en Operix.\n\nToca el botón para entrar y revisar los datos del conjunto. Si algo no te queda claro, escríbenos por este chat y con gusto te ayudamos.',
+    fields: [NAME, COMPLEX],
+    button: { ...ENTER, key: 'link', sample: 'admin/login' },
+  }),
+  plataforma_por_vencer_conjunto: platformTemplate({
+    trigger: { to: 'Responsable de la cuenta del conjunto', when: 'Una vez, los días configurados antes del fin de la suscripción (7 por defecto).' },
+    body: 'Hola {{1}}, esperamos que estés muy bien. Te recordamos que el plan de {{2}} en Operix vence el {{3}}.\n\nSi ya lo renovaste, no te preocupes. Si necesitas ayuda con la renovación, responde este mensaje y con gusto te acompañamos.',
+    fields: [NAME, COMPLEX, { key: 'date', label: 'Fecha', sample: '15 de diciembre de 2026' }],
   }),
   // Access of a team member whose profile an Operix account completed (an advisor loaded without
   // access). No email in the body (Meta took the welcome with it for marketing): the email channel carries it.

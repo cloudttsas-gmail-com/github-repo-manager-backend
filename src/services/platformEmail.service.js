@@ -26,22 +26,22 @@ const LINK_NOTE = `El enlace sirve una sola vez y vence en ${PASSWORD_SETUP_DAYS
 const opensPasswordLink = (v) => String(v.link || '').startsWith('admin/create-password/');
 
 /**
- * What a residential complex reads instead of the template: those talk about lots, buyers and the
- * WhatsApp of each project. It has no template of its own in Meta yet, so it only gets emails.
+ * What a residential complex reads by email instead of the shared template: those talk about lots, buyers
+ * and the WhatsApp of each project. Its own WhatsApp templates are in COMPLEX_TEMPLATES.
  */
 const COMPLEX_FOOTER = 'Operix · Administración de conjuntos residenciales';
 const COMPLEX_EMAILS = {
   plataforma_bienvenida: {
-    text: (v) => `Hola ${v.name}, ${v.agency} ya tiene su cuenta lista en Operix. ${opensPasswordLink(v)
+    text: (v) => `Hola ${v.name}, ya quedó lista la cuenta de ${v.agency} en Operix. ${opensPasswordLink(v)
       ? `Toca el botón para crear tu contraseña y entrar. ${LINK_NOTE}`
-      : 'Toca el botón para entrar con este correo y tu contraseña de siempre.'} Muy pronto podrás cargar los apartamentos y cobrar la administración. Si necesitas ayuda, responde este correo.`,
+      : 'Toca el botón para entrar con este correo y tu contraseña de siempre.'} Allí puedes revisar los datos del conjunto; muy pronto podrás cargar los apartamentos y cobrar la administración. Si algo no te queda claro, responde este correo y con gusto te ayudamos.`,
     button: (v) => (opensPasswordLink(v) ? 'Crear mi contraseña' : 'Entrar a Operix'),
   },
   plataforma_acceso_equipo: {
     subject: (v) => `Tu acceso a Operix para ${v.agency}`,
     text: (v) => `Hola ${v.name}, ya tienes acceso a Operix para ${v.agency}. Toca el botón para crear tu contraseña. ${LINK_NOTE}`,
   },
-  plataforma_suscripcion_por_vencer: { text: (v) => `Hola ${v.name}, el plan de ${v.agency} en Operix vence el ${v.date}. Responde este correo para renovarlo.` },
+  plataforma_suscripcion_por_vencer: { text: (v) => `Hola ${v.name}, esperamos que estés muy bien. Te recordamos que el plan de ${v.agency} en Operix vence el ${v.date}. Si ya lo renovaste, no te preocupes. Si necesitas ayuda con la renovación, responde este correo y con gusto te acompañamos.` },
   plataforma_suscripcion_vencida: { text: (v) => `Hola ${v.name}, el plan de ${v.agency} en Operix venció el ${v.date}. Responde este correo para renovarlo.` },
   plataforma_cuenta_suspendida: { text: (v) => `Hola ${v.name}, la cuenta de ${v.agency} en Operix está suspendida y tu equipo no puede entrar. Responde este correo para reactivarla.` },
 };
