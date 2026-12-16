@@ -510,6 +510,7 @@ describe('Operix messages to the inmobiliarias', () => {
     it('whose owner already has a password gets the link to sign in', async () => {
       const first = await complex();
       const email = await adminEmailOf(first);
+      await UserAccount.updateOne({ email }, { lastLogin: new Date() });
       const res = await createTenant({ businessType: 'residential_complex', tenantName: `Conjunto Dos ${stamp}`, email, useExistingAccount: true });
       expect(res.body.data.passwordLink).toBe(false);
       const [mail] = mailTo(email);
