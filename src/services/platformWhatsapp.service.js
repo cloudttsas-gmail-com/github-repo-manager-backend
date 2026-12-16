@@ -6,6 +6,7 @@ import { whatsappService } from './whatsapp.service.js';
 import { decryptSecret } from '../utils/secretBox.js';
 import AppError from '../utils/AppError.js';
 import { DEFAULT_TEMPLATES, EDITABLE_STATUSES, uploadSampleDocument } from './whatsappTemplates.service.js';
+import { errorForLog } from '../utils/logPrivacy.js';
 
 /**
  * Operix's own WhatsApp number (Administración › Plataforma › WhatsApp de Operix).
@@ -58,7 +59,7 @@ const buildSnapshot = async () => {
       } catch (decryptError) {
         // A wrong or missing key never leaves Operix without a number: the variables take over
         error = decryptError.message;
-        console.error('[PLATFORM WHATSAPP] sender token not readable, using the server variables:', decryptError.message);
+        console.error('[PLATFORM WHATSAPP] sender token not readable, using the server variables:', errorForLog(decryptError));
       }
     }
   }
@@ -380,7 +381,7 @@ export const sendPlatformTemplate = async ({ to, templateName, values = {}, comp
     const write = claim
       ? PlatformMessage.updateOne({ _id: claim._id }, { $set: { status, ...extra }, ...(free ? { $unset: { dedupeKey: 1 } } : {}) })
       : PlatformMessage.create({ ...base, status, ...extra });
-    return write.catch((error) => console.error('[PLATFORM WHATSAPP] message not recorded:', error.message));
+    return write.catch((error) => console.error('[PLATFORM WHATSAPP] message not recorded:', errorForLog(error)));
   };
 
   if (!account) {

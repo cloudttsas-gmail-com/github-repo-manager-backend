@@ -14,6 +14,9 @@ const withoutPersonalData = (text) => String(text ?? '').replace(EMAIL, '[email]
 /** An error in one line, without the values it quotes. */
 export const errorForLog = (error) => withoutPersonalData(error?.message ? `${error.name || 'Error'}: ${error.message}` : error);
 
+/** An error with where it failed, without the values it quotes. Never print one whole: its fields quote them too. */
+export const stackForLog = (error) => withoutPersonalData(error?.stack || error?.message || error);
+
 // Routes whose next part is a document or a one-time link: /client/:idNumber, /password-setup/:token…
 const PRIVATE_PART = /\/(client|client-validation|password-setup)\/([^/]+)/g;
 const RECORD_ID = /^[0-9a-f]{24}$/i;

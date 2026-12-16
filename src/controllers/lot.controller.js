@@ -16,6 +16,7 @@ import { interestPolicyOf } from '../services/interestPolicy.service.js';
 import { escapeRegex } from '../utils/regex.js';
 import { lotTerminationHistory, lotsWithTerminations } from '../services/contractTermination.service.js';
 import { lotTransferHistory } from '../services/lotTransfer.service.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 // What a sale or a reservation may set on a new buyer: contact data only, never consent, verification
 // flags or ownership fields
@@ -949,7 +950,7 @@ export const sellLot = async (req, res, next) => {
       const { buildCommissionForContract } = await import('../services/commission.service.js');
       await buildCommissionForContract({ contract, tenantId, companyId });
     } catch (commissionError) {
-      console.error('[SELL_LOT][COMMISSION] Error al crear comisión:', commissionError);
+      console.error('[SELL_LOT][COMMISSION] Error al crear comisión:', stackForLog(commissionError));
     }
 
 
@@ -1003,7 +1004,7 @@ export const sellLot = async (req, res, next) => {
       const { evaluateCommissionMilestones } = await import('../services/commission.service.js');
       await evaluateCommissionMilestones({ contractId: contract._id, tenantId, companyId });
     } catch (commissionError) {
-      console.error('[SELL_LOT][COMMISSION] Error al evaluar los logros de la comisión:', commissionError);
+      console.error('[SELL_LOT][COMMISSION] Error al evaluar los logros de la comisión:', stackForLog(commissionError));
     }
 
     // Automatically register client to the portal and send welcome credentials email
@@ -1012,7 +1013,7 @@ export const sellLot = async (req, res, next) => {
       await registerPortalUserForClient(client, tenantId, companyId);
       await sendPaymentPlanEmail(client, quotas, contract, companyId);
     } catch (authHelperError) {
-      console.error('Error executing welcome notifications in sellLot:', authHelperError);
+      console.error('Error executing welcome notifications in sellLot:', stackForLog(authHelperError));
     }
 
     await logAudit(req, {
@@ -1331,7 +1332,7 @@ export const assignLotSeller = async (req, res, next) => {
     try {
       commissionWarning = await syncCommissionSeller({ contract, sellerId: seller._id, tenantId, companyId });
     } catch (commissionError) {
-      console.error('[ASSIGN_SELLER][COMMISSION] Error generando comisión:', commissionError);
+      console.error('[ASSIGN_SELLER][COMMISSION] Error generando comisión:', stackForLog(commissionError));
       commissionWarning = SELLER_COMMISSION_FAILED;
     }
 

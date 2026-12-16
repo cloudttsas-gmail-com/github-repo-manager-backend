@@ -3,6 +3,7 @@ import PlatformChatMessage from '../models/PlatformChatMessage.js';
 import PlatformMessage from '../models/PlatformMessage.js';
 import { contactKey, isBsuid } from '../utils/whatsappIds.js';
 import { templateSendParts } from '../utils/whatsappMessage.js';
+import { errorForLog } from '../utils/logPrivacy.js';
 
 /**
  * Inbox of Operix's own WhatsApp numbers (Administración › Plataforma › Conversaciones de Operix).
@@ -41,7 +42,7 @@ export const recordPlatformOutbound = async (account, to, { type, body, template
       status: error ? 'failed' : 'sent', error, context: account.inbox?.context, sentBy: account.inbox?.sentBy,
     });
   } catch (error) {
-    console.error('[PLATFORM INBOX] outbound not recorded:', error.message);
+    console.error('[PLATFORM INBOX] outbound not recorded:', errorForLog(error));
     return null;
   }
 };
@@ -76,7 +77,7 @@ export const recordPlatformInbound = async ({ phoneNumberId, from, userId, profi
     });
     return await PlatformChatMessage.create({ ...parts, conversationId: conversation._id, waMessageId, direction: 'inbound', type, body: text, status: 'received' });
   } catch (error) {
-    console.error('[PLATFORM INBOX] inbound not recorded:', error.message);
+    console.error('[PLATFORM INBOX] inbound not recorded:', errorForLog(error));
     return null;
   }
 };
@@ -99,7 +100,7 @@ export const recordPlatformEcho = async ({ phoneNumberId, to, toUserId, waMessag
       context: 'whatsapp_app', sentBy: { name: 'App de WhatsApp' },
     });
   } catch (error) {
-    console.error('[PLATFORM INBOX] echo not recorded:', error.message);
+    console.error('[PLATFORM INBOX] echo not recorded:', errorForLog(error));
     return null;
   }
 };
@@ -118,7 +119,7 @@ export const recordPlatformReaction = async ({ messageId, emoji, by }) => {
     await message.save();
     return true;
   } catch (error) {
-    console.error('[PLATFORM INBOX] reaction not recorded:', error.message);
+    console.error('[PLATFORM INBOX] reaction not recorded:', errorForLog(error));
     return false;
   }
 };
@@ -126,7 +127,7 @@ export const recordPlatformReaction = async ({ messageId, emoji, by }) => {
 /** Saves the R2 copy (or why there is none) of a message's file. */
 export const setPlatformMedia = async (messageId, stored) => {
   const set = Object.fromEntries(Object.entries(stored).map(([k, v]) => [`media.${k}`, v]));
-  await PlatformChatMessage.updateOne({ _id: messageId }, { $set: set }).catch((error) => console.error('[PLATFORM INBOX] media not saved:', error.message));
+  await PlatformChatMessage.updateOne({ _id: messageId }, { $set: set }).catch((error) => console.error('[PLATFORM INBOX] media not saved:', errorForLog(error)));
 };
 
 /** Meta changed a contact's BSUID: the chats with it keep the new one (and reply to it). */
@@ -135,7 +136,7 @@ export const renamePlatformUserId = async (previous, next) => {
     await PlatformConversation.updateMany({ waId: previous }, { $set: { waId: next } });
     await PlatformConversation.updateMany({ userId: previous }, { $set: { userId: next } });
   } catch (error) {
-    console.error('[PLATFORM INBOX] BSUID not updated:', error.message);
+    console.error('[PLATFORM INBOX] BSUID not updated:', errorForLog(error));
   }
 };
 
@@ -156,6 +157,6 @@ export const recordPlatformStatus = async (status) => {
     if (status.status === 'failed') message.error = status.errors?.[0]?.title || status.errors?.[0]?.message || 'Meta no entregó el mensaje';
     await message.save();
   } catch (error) {
-    console.error('[PLATFORM INBOX] status not recorded:', error.message);
+    console.error('[PLATFORM INBOX] status not recorded:', errorForLog(error));
   }
 };

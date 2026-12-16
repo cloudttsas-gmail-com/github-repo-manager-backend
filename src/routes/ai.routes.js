@@ -5,6 +5,7 @@ import CallLog from '../models/CallLog.js';
 import UserCompany from '../models/UserCompany.js';
 import { protect, teamOnly } from '../middleware/auth.js';
 import { requireBusinessType } from '../middleware/businessType.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 const router = express.Router();
 
@@ -76,7 +77,7 @@ router.post('/call-logs', protect, teamOnly, requireBusinessType('real_estate'),
     if (error.code === 11000) {
       return res.status(409).json({ error: 'Esa llamada ya está registrada en otro cliente.' });
     }
-    console.error('Error guardando call log:', error);
+    console.error('Error guardando call log:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al guardar el registro de la llamada.' });
   }
 });
@@ -128,7 +129,7 @@ router.get('/call-logs/client/:clientId', protect, teamOnly, requireBusinessType
       },
     });
   } catch (error) {
-    console.error('Error consultando call logs:', error);
+    console.error('Error consultando call logs:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al consultar el historial de llamadas.' });
   }
 });

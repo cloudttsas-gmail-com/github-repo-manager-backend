@@ -1,5 +1,6 @@
 import { aiChatService } from '../services/aiChat/aiChat.service.js';
 import { limitService } from '../services/limit.service.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 /**
  * Controller for AI-powered data queries.
@@ -47,7 +48,7 @@ export const askAI = async (req, res, next) => {
     res.end();
   } catch (error) {
     // Si hay error durante el stream, enviamos un evento de error
-    console.error('Streaming error:', error);
+    console.error('Streaming error:', stackForLog(error));
     res.write(`data: ${JSON.stringify({ error: error.message })}\n\n`);
     res.end();
   }

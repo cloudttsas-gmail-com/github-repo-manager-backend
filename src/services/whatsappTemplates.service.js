@@ -15,6 +15,7 @@ import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.s
 import ScheduledNotice from '../models/ScheduledNotice.js';
 import { isImportReviewPaused } from './importReview.service.js';
 import { recordNoticeInChat } from './noticeChat.service.js';
+import { errorForLog } from '../utils/logPrivacy.js';
 
 /**
  * WhatsApp notices of each company to its buyers.
@@ -538,7 +539,7 @@ const holdNotice = async ({ company, to, notice, values, clientId }) => {
       values,
     });
   } catch (error) {
-    console.error(`[WHATSAPP NOTICE] ${notice} could not be held:`, error.message);
+    console.error(`[WHATSAPP NOTICE] ${notice} could not be held:`, errorForLog(error));
   }
 };
 
@@ -604,7 +605,7 @@ export const sendCompanyNotice = async ({
     });
     return { success: true, provider: 'meta', data };
   } catch (error) {
-    console.error(`[WHATSAPP NOTICE] ${notice} was not sent:`, error.message);
+    console.error(`[WHATSAPP NOTICE] ${notice} was not sent:`, errorForLog(error));
     // Only an answer of Meta (error.status) or a number refused before calling it says for sure that
     // nothing went out; a timeout or a dropped connection may come after Meta took the message
     const uncertain = requested && !error.status && error.code !== RECIPIENT_NOT_ALLOWED;

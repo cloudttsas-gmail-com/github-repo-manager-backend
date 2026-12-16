@@ -1,4 +1,5 @@
 import { ZodError } from 'zod';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 const validate = (schema) => (req, res, next) => {
   try {
@@ -19,7 +20,7 @@ const validate = (schema) => (req, res, next) => {
         errors: messages,
       });
     }
-    console.error('Validation unexpected error:', error);
+    console.error('Validation unexpected error:', stackForLog(error));
     next(error);
   }
 };

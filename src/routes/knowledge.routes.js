@@ -7,6 +7,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 const router = express.Router();
 
@@ -52,7 +53,7 @@ router.get('/', companyMiddleware, async (req, res) => {
       data: { entries, total, page, limit, totalPages: Math.ceil(total / limit) },
     });
   } catch (error) {
-    console.error('Error listando base de conocimiento:', error);
+    console.error('Error listando base de conocimiento:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al listar la base de conocimiento.' });
   }
 });
@@ -83,7 +84,7 @@ router.post('/', canWrite, companyMiddleware, async (req, res) => {
     await logAudit(req, { action: 'CREATE_KNOWLEDGE', module: 'KNOWLEDGE', targetId: String(entry._id), details: { pregunta: entry.pregunta } });
     res.status(201).json({ success: true, data: { entry } });
   } catch (error) {
-    console.error('Error creando entrada de conocimiento:', error);
+    console.error('Error creando entrada de conocimiento:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al crear la entrada.' });
   }
 });
@@ -112,7 +113,7 @@ router.put('/:id', canWrite, companyMiddleware, async (req, res) => {
     await logAudit(req, { action: 'UPDATE_KNOWLEDGE', module: 'KNOWLEDGE', targetId: String(entry._id), details: { pregunta: entry.pregunta } });
     res.json({ success: true, data: { entry } });
   } catch (error) {
-    console.error('Error actualizando entrada de conocimiento:', error);
+    console.error('Error actualizando entrada de conocimiento:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al actualizar la entrada.' });
   }
 });
@@ -133,7 +134,7 @@ router.delete('/:id', canWrite, companyMiddleware, async (req, res) => {
     await logAudit(req, { action: 'DELETE_KNOWLEDGE', module: 'KNOWLEDGE', targetId: String(entry._id), details: { pregunta: entry.pregunta } });
     res.json({ success: true, message: 'Entrada eliminada correctamente.' });
   } catch (error) {
-    console.error('Error eliminando entrada de conocimiento:', error);
+    console.error('Error eliminando entrada de conocimiento:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al eliminar la entrada.' });
   }
 });

@@ -15,6 +15,7 @@ import {
 } from '../utils/portfolioSheet.js';
 import { bogotaDay } from './statementSummary.service.js';
 import { SELLER_COMMISSION_FAILED, syncCommissionSeller } from './commission.service.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 /**
  * «Actualizar columnas»: upload again a portfolio file that was already imported (plantilla de
@@ -487,7 +488,7 @@ export const applyColumnUpdate = async ({ plan, tenantId, companyId, columns, cl
       const warning = await syncCommissionSeller({ contract: { ...c.contract, sellerId: c.sellerId }, sellerId: c.sellerId, tenantId, companyId });
       if (warning) commissionWarnings.push({ lot: c.lot.nomenclature, warning });
     } catch (error) {
-      console.error('[UPDATE_COLUMNS][COMMISSION]', error);
+      console.error('[UPDATE_COLUMNS][COMMISSION]', stackForLog(error));
       commissionWarnings.push({ lot: c.lot.nomenclature, warning: SELLER_COMMISSION_FAILED });
     }
   }

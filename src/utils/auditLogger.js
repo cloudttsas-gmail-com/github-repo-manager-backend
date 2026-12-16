@@ -1,5 +1,6 @@
 import AuditLog from '../models/AuditLog.js';
 import { clientIpOf } from './actor.js';
+import { stackForLog } from './logPrivacy.js';
 
 /**
  * Utility to log critical operations in the system
@@ -32,6 +33,6 @@ export const logAudit = async (req, { action, module, targetId, details, session
     if (session) await AuditLog.create([doc], { session });
     else await AuditLog.create(doc);
   } catch (error) {
-    console.error('Audit Log Error:', error);
+    console.error('Audit Log Error:', stackForLog(error));
   }
 };

@@ -1,5 +1,6 @@
 import Lot from '../models/Lot.js';
 import { logAudit } from './auditLogger.js';
+import { stackForLog } from './logPrivacy.js';
 
 /**
  * Checks for expired reservations (apartado and separado) and releases them.
@@ -70,7 +71,7 @@ export const checkLotExpirations = async (tenantId, companyId) => {
     };
 
   } catch (error) {
-    console.error('Error in checkLotExpirations:', error);
+    console.error('Error in checkLotExpirations:', stackForLog(error));
     return { error: error.message };
   }
 };
