@@ -31,6 +31,25 @@ const shownIssue = (issue) => ({
   note: issue.note, resolvedBy: issue.resolvedBy?.name, resolvedAt: issue.resolvedAt,
 });
 
+// A screen asks for the list, the state and the pending items at once, and each needs every contract of
+// the project checked: the ones that arrive together wait for the same check. Short, so whoever reloads
+// after a fix never gets a check from before it
+const SHARED_MS = 500;
+const running = new Map();
+
+/** evaluateImportReview of the whole project for the screens; empty when it is not under review. */
+export const evaluateForScreens = (company) => {
+  if (!isUnderReview(company.importReview)) return Promise.resolve(new Map());
+  const key = String(company._id);
+  const current = running.get(key);
+  if (current && Date.now() - current.startedAt < SHARED_MS) return current.result;
+  const entry = { startedAt: Date.now(), result: evaluateImportReview(company) };
+  running.set(key, entry);
+  const forget = () => { if (running.get(key) === entry) running.delete(key); };
+  entry.result.then(forget, forget);
+  return entry.result;
+};
+
 const levelOf = ({ level, issues }) => {
   if (level === 'critical' || level === 'confirm') return level;
   return issues.some((issue) => issue.level === 'lots') ? 'lots' : 'complete';
@@ -41,7 +60,7 @@ const levelOf = ({ level, issues }) => {
  * `evaluated` is evaluateImportReview's answer, when the caller already has it.
  */
 export const importReviewRows = async (company, { marked = false, evaluated } = {}) => {
-  const contracts = evaluated || (isUnderReview(company.importReview) ? await evaluateImportReview(company) : new Map());
+  const contracts = evaluated || await evaluateForScreens(company);
   const issues = await ImportIssue.find({ ...listedIssues(company._id), status: marked ? 'resolved' : 'open' }).select('-contracts').sort({ row: 1 }).lean();
   const sales = await Contract.find({ companyId: company._id, lot: { $in: issues.map((issue) => issue.lotId).filter(Boolean) }, status: { $ne: 'TERMINADO' } })
     .select('lot client').populate('client', 'name idNumber').lean();
@@ -92,7 +111,7 @@ export const reviewPending = async (companyId) => {
   const company = await Company.findById(companyId).select('tenantId importReview').lean();
   if (!company) return [{ key: 'import_issues', count: 0 }];
   const review = company.importReview;
-  const evaluated = isUnderReview(review) ? await evaluateImportReview(company) : new Map();
+  const evaluated = await evaluateForScreens(company);
   const items = [{ key: 'import_issues', count: rowCounts(await importReviewRows(company, { evaluated })).lots }];
   if (!isUnderReview(review)) return items;
   const { held } = reviewCounts(evaluated);
