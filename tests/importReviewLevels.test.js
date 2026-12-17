@@ -156,12 +156,13 @@ describe('Review of imported data by levels', () => {
         no_value: await sale(project, { contract: { totalValue: 0 } }),
         no_start_date: await sale(project, { contract: { startDate: null } }),
         zero_quota: await sale(project, { quotas: [[1, '2027-01-10', 300000], [2, '2027-02-10', 0]] }),
-        sum_mismatch: await sale(project, { contract: { totalValue: 900000 } }),
+        sum_over: await sale(project, { contract: { totalValue: 200000 } }),
+        sum_short: await sale(project, { contract: { totalValue: 900000 } }),
       };
       for (const [key, one] of Object.entries(cases)) expect([key, await problems(project, one)]).toEqual([key, [key]]);
       // Up to $1.000 is rounding
       expect(await problems(project, await sale(project, { contract: { totalValue: 301000 } }))).toEqual([]);
-      expect(await problems(project, await sale(project, { contract: { totalValue: 301001 } }))).toEqual(['sum_mismatch']);
+      expect(await problems(project, await sale(project, { contract: { totalValue: 301001 } }))).toEqual(['sum_short']);
     });
 
     it('asks about the doubtful ones', async () => {
@@ -295,7 +296,7 @@ describe('Review of imported data by levels', () => {
       const send = (body) => request(app).post(`/api/clients/statement/${wrong.contract._id}/send?companyId=${project._id}`).set('Authorization', `Bearer ${org.token}`).send(body);
       const asked = await send({ channel: 'email' });
       expect(asked.status).toBe(409);
-      expect(asked.body.data.importReview).toMatchObject({ count: 1, items: [{ contractId: String(wrong.contract._id), reasons: ['Las cuotas no suman el contrato'] }] });
+      expect(asked.body.data.importReview).toMatchObject({ count: 1, items: [{ contractId: String(wrong.contract._id), reasons: ['Faltan cuotas para completar el contrato'] }] });
       expect((await send({ channel: 'email', confirmReview: true })).body.data?.importReview).toBeUndefined();
     });
   });
@@ -317,7 +318,12 @@ describe('Review of imported data by levels', () => {
       expect(refused.body.message).toBe('Falta 1 contrato por revisar');
       expect((await fresh(project)).importReview.pausedAt).toBeInstanceOf(Date);
 
+      const pending = async (token = org.token) => Object.fromEntries((await request(app).get(`/api/dashboard/pending?companyId=${project._id}`).set('Authorization', `Bearer ${token}`)).body.data.items
+        .filter((i) => i.key.startsWith('import_')).map((i) => [i.key, i.count]));
+      expect(await pending()).toEqual({ import_issues: 0, import_review: 1 });
+      expect(await pending(await member('vendedor', project))).toEqual({});
       const marked = await api('post', project, '/marks').send({ contractId: wrong.contract._id, problem: 'future_date', note: 'La firma es en marzo' });
+      expect(await pending()).toEqual({ import_issues: 0, import_review: 0, import_review_ready: 1 });
       expect(marked.status).toBe(200);
       expect((await api('post', project, '/resume').send({})).body.data.resumed).toBe(true);
       const state = (await api('get', project)).body.data;
@@ -360,7 +366,7 @@ describe('Review of imported data by levels', () => {
       const critical = await sale(project, { contract: { totalValue: 999999999 } });
       const mark = (one, problem, note) => api('post', project, '/marks').send({ contractId: one.contract._id, problem, note });
       expect((await mark(doubt, 'future_date', ' ')).status).toBe(400);
-      expect((await mark(critical, 'sum_mismatch', 'así es')).status).toBe(400);
+      expect((await mark(critical, 'sum_short', 'así es')).status).toBe(400);
       const marked = await mark(doubt, 'future_date', 'La firma es en marzo');
       expect(marked.body.data).toMatchObject({ note: 'La firma es en marzo', by: 'Owner levels' });
       expect(await problems(project, doubt)).toEqual([]);
@@ -388,12 +394,13 @@ describe('Review of imported data by levels', () => {
       const page = await list('limit=2');
       expect(page.data).toHaveLength(2);
       expect(page.data[0].contractId).toBe(String(critical.contract._id));
-      expect(page.data[0].problems[0]).toMatchObject({ key: 'sum_mismatch', level: 'critical' });
+      expect(page.data[0].problems[0]).toMatchObject({ key: 'sum_short', level: 'critical' });
       expect(page.data[0].problems[0].fingerprint).toBeUndefined();
       expect(page.pagination).toEqual({ page: 1, limit: 2, total: 4, pages: 2 });
       expect(page.counts).toMatchObject({ critical: 1, confirm: 3 });
       expect((await list('problem=future_date')).pagination.total).toBe(3);
       expect((await list('level=critical')).pagination.total).toBe(1);
+      expect((await list(`contract=${critical.contract._id}`)).data).toHaveLength(1);
       expect((await list('q=unica')).data[0].contractId).toBe(String(critical.contract._id));
     });
   });

@@ -94,18 +94,20 @@ export const getImportReview = async (req, res, next) => {
 
 /**
  * GET /api/import-review/items?level=&problem=&q=&marked=&page=&limit=: the contracts with something to
- * look at, the worst first. `marked=1` lists the ones with something marked «Está bien así».
+ * look at, the worst first. `contract=` only one, with whether it is held. `marked=1` lists the ones with something marked «Está bien así».
  */
 export const listReviewItems = async (req, res, next) => {
   try {
     const company = await loadCompany(req);
-    const rows = isUnderReview(company.importReview) ? await evaluateImportReview(company) : new Map();
+    const scope = mongoose.isValidObjectId(req.query.contract) ? { contractIds: [req.query.contract] } : {};
+    const rows = isUnderReview(company.importReview) ? await evaluateImportReview(company, scope) : new Map();
     const { level, problem, marked } = req.query;
     const search = plain(req.query.q || '');
     const matches = (p) => (marked === '1' ? Boolean(p.mark) : !p.mark)
-      && (!REVIEW_LEVELS.includes(level) || p.level === level)
       && (!PROBLEMS[problem] || p.key === problem);
     const found = [...rows.values()]
+      // By the worst level of the contract, like the counts
+      .filter((row) => !REVIEW_LEVELS.includes(level) || row.level === level)
       .filter((row) => row.problems.some(matches))
       .filter((row) => !search || [row.name, row.lot, row.idNumber].some((text) => plain(text).includes(search)))
       .sort((a, b) => (REVIEW_LEVELS.indexOf(a.level) + 1 || 9) - (REVIEW_LEVELS.indexOf(b.level) + 1 || 9)

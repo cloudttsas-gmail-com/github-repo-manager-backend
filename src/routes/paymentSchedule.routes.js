@@ -96,7 +96,7 @@ router.post('/generate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
       reason
     } = req.body;
 
-    if (!contractId || !totalValue || !installmentsCount || !installmentValue) {
+    if (!contractId || !totalValue || [installmentsCount, installmentValue].some((v) => v === undefined || v === null || v === '')) {
       return res.status(400).json({
         success: false,
         message: 'Parámetros obligatorios faltantes: contractId, totalValue, installmentsCount, installmentValue'

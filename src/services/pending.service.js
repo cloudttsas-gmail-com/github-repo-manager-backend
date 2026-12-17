@@ -14,6 +14,7 @@ import { unseenLegalAlerts } from './legalFollowUp.service.js';
 import { unseenRefundAlerts } from './contractRefund.service.js';
 import { graceRules } from './businessCalendar.service.js';
 import { collectionLedger, incompletePlans } from './collections.service.js';
+import { reviewPending } from './importReviewChecks.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RESERVATION_WARNING_DAYS = 3;
@@ -196,6 +197,11 @@ export const buildPendingItems = async ({ tenantId, companyId, role, userId, bus
     // Refunds of terminated contracts whose deadline is near or passed, until I open the list
     tasks.push(unseenRefundAlerts({ tenantId, companyId, userId })
       .then((result) => items.push({ key: 'refund_alerts', ...result })));
+  }
+
+  // Imported data still wrong: contracts that get no automatic message and rows that did not get in
+  if (can(PERMISSIONS.IMPORT_MANAGE)) {
+    tasks.push(reviewPending(companyId).then((result) => result.forEach((item) => items.push(item))));
   }
 
   await Promise.all(tasks);

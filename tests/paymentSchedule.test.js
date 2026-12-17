@@ -67,6 +67,23 @@ describe('Generating and restructuring a payment plan never loses payments', () 
     await UserAccount.deleteMany({ email: /plan\.test$/ });
   });
 
+  it('a contract already paid in full can drop the quotas it does not owe, and only then', async () => {
+    const { contract, quotas } = await contractWithPaidQuota();
+    const owing = await generate(planBody(contract._id, { installmentsCount: 0, installmentValue: 0 }));
+    expect(owing.statusCode).toBe(400);
+    expect(await Quota.countDocuments({ contract: contract._id })).toBe(3);
+
+    const paid = await generate(planBody(contract._id, { totalValue: 1000000, installmentsCount: 0, installmentValue: 0 }));
+    expect(paid.statusCode).toBe(200);
+    const left = await Quota.find({ contract: contract._id }).lean();
+    expect(left.map((q) => [String(q._id), q.amountPaid])).toEqual([[String(quotas[0]._id), 1000000]]);
+    expect(await Contract.findById(contract._id).lean()).toMatchObject({ totalValue: 1000000, installmentsCount: 1 });
+
+    const empty = await Contract.create({ ...scope, client: client._id, lot: new mongoose.Types.ObjectId(), totalValue: 1000000 });
+    expect((await generate(planBody(empty._id, { installmentsCount: 0, installmentValue: 0 }))).statusCode).toBe(400);
+    expect((await generate(planBody(contract._id, { installmentsCount: '' }))).statusCode).toBe(400);
+  });
+
   it('generate refuses to delete quotas that have payments', async () => {
     const { contract, quotas } = await contractWithPaidQuota();
     const res = await generate(planBody(contract._id, { preserveExistingPayments: false }));

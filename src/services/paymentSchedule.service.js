@@ -292,10 +292,12 @@ export async function generateContractSchedule({
     if (!isAmount(totalValue, { positive: true })) {
       throw new AppError('El valor total del contrato debe ser un número mayor a 0', 400);
     }
-    if (!isQuotaCount(installmentsCount, 1)) {
+    // 0 leaves only the quotas with payments, when they already add up to the contract (checked below)
+    const paidUp = Number(installmentsCount) === 0 && preserveExistingPayments;
+    if (!isQuotaCount(installmentsCount, paidUp ? 0 : 1)) {
       throw new AppError(`El número de cuotas debe ser un número entero entre 1 y ${MAX_QUOTAS}`, 400);
     }
-    if (!isAmount(installmentValue, { positive: true })) {
+    if (!isAmount(installmentValue, { positive: !paidUp })) {
       throw new AppError('El valor de la cuota debe ser un número mayor a 0', 400);
     }
     if (!isQuotaCount(initialQuotasCount || 0, 0) || !isAmount(initialQuotaValue || 0, { positive: false })) {
@@ -320,6 +322,9 @@ export async function generateContractSchedule({
     // Existing quotas
     const existingQuotas = await Quota.find({ contract: contractId, tenantId, companyId }).session(session);
     const paidOrPartialQuotas = existingQuotas.filter(q => q.status === 'pagado' || (q.amountPaid && q.amountPaid > 0));
+    if (paidUp && paidOrPartialQuotas.length === 0) {
+      throw new AppError('Sin pagos, el plan necesita al menos una cuota', 400);
+    }
 
     // Quotas with money are never deleted: their payments and receipts point to them
     if (preserveExistingPayments === false && paidOrPartialQuotas.length > 0) {
@@ -416,8 +421,8 @@ export async function generateContractSchedule({
 
     // Update contract metadata
     contract.totalValue = parsedTotalValue;
-    contract.installmentsCount = parsedInstallmentsCount;
-    contract.installmentValue = parsedInstallmentValue;
+    contract.installmentsCount = paidUp ? paidOrPartialQuotas.filter((q) => q.type === 'normal').length : parsedInstallmentsCount;
+    if (!paidUp) contract.installmentValue = parsedInstallmentValue;
     if (startDate) contract.startDate = new Date(startDate);
     if (paymentDay) contract.paymentDay = paymentDay;
     if (initialQuotasCount) contract.initialQuotasCount = initialQuotasCount;

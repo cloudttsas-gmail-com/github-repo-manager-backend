@@ -31,7 +31,8 @@ export const PROBLEMS = {
   no_value: { level: 'critical', scope: 'contract', label: 'Contrato sin valor' },
   no_start_date: { level: 'critical', scope: 'contract', label: 'Sin fecha de inicio de cuotas' },
   zero_quota: { level: 'critical', scope: 'contract', label: 'Cuotas en cero' },
-  sum_mismatch: { level: 'critical', scope: 'contract', label: 'Las cuotas no suman el contrato' },
+  sum_over: { level: 'critical', scope: 'contract', label: 'Las cuotas suman más que el contrato' },
+  sum_short: { level: 'critical', scope: 'contract', label: 'Faltan cuotas para completar el contrato' },
   shared_id: { level: 'confirm', scope: 'contract', label: 'Una cédula con dos nombres' },
   same_name: { level: 'confirm', scope: 'client', label: 'Mismo nombre con otra cédula' },
   same_id: { level: 'confirm', scope: 'client', label: 'Cédula repetida en otro comprador' },
@@ -140,8 +141,9 @@ const contractProblems = (contract, { quotas, importedQuotas, repeated, sharedId
   if (zero.length) add('zero_quota', zero.length === 1 ? `Cuota ${zero[0]}` : `${zero.length} cuotas: de la ${zero[0]} a la ${zero[zero.length - 1]}`);
   if (total > 0) {
     const sum = live.reduce((acc, q) => acc + (q.value || 0), 0);
-    if (!live.length && SIGNED.test(contract.status || '')) add('sum_mismatch', `Sin cuotas · contrato ${money(total)}`);
-    else if (live.length && Math.abs(sum - total) > ROUNDING) add('sum_mismatch', `Cuotas ${money(sum)} · contrato ${money(total)}`);
+    if (!live.length && SIGNED.test(contract.status || '')) add('sum_short', `Sin cuotas · contrato ${money(total)}`);
+    else if (live.length && sum - total > ROUNDING) add('sum_over', `Sobran ${money(sum - total)}: cuotas ${money(sum)} · contrato ${money(total)}`);
+    else if (live.length && total - sum > ROUNDING) add('sum_short', `Faltan ${money(total - sum)}: cuotas ${money(sum)} · contrato ${money(total)}`);
   }
 
   if (sharedId) {
@@ -181,7 +183,7 @@ const contractProblems = (contract, { quotas, importedQuotas, repeated, sharedId
 
 /**
  * Checks the imported contracts in force of a project (or only those of `contractIds` / `clientIds`).
- * Returns Map(contractId → { contractId, clientId, name, idNumber, phone, email, lot, level, held,
+ * Returns Map(contractId → { contractId, clientId, name, idNumber, phone, email, lot, lotId, level, held,
  * problems: [{ key, label, level, scope, detail, fingerprint, mark?, related?, nameInFile? }] }).
  * `level` is the worst open problem (a marked one no longer counts) and `held` whether it stops the
  * automatic messages. `company` needs `tenantId` and `importReview`.
@@ -269,6 +271,7 @@ export const evaluateImportReview = async (company, { contractIds, clientIds } =
       phone: client.phone || '',
       email: client.email || '',
       lot: lotLabel(contract.lot),
+      lotId: contract.lot ? String(contract.lot._id) : null,
       contractDate: contract.contractDate || null,
       startDate: contract.startDate || null,
       paymentDay: contract.paymentDay || null,
@@ -321,6 +324,22 @@ export const assertHeldConfirmed = async (companyId, { contractIds, clientIds },
     409,
     { importReview: { count: items.length, items } },
   );
+};
+
+/**
+ * The review in «Pendientes»: contracts to review and rows not imported. A project that waits for
+ * everything (mode «all») and has nothing left gets «ready to activate» instead.
+ */
+export const reviewPending = async (companyId) => {
+  const company = await Company.findById(companyId).select('tenantId importReview').lean();
+  const review = company?.importReview;
+  const issues = await ImportIssue.countDocuments({ companyId, kind: { $ne: ISSUE_KINDS.SHARED_ID }, status: 'open' });
+  const items = [{ key: 'import_issues', count: issues }];
+  if (!isUnderReview(review)) return items;
+  const { held } = reviewCounts(await evaluateImportReview(company));
+  items.push({ key: 'import_review', count: held });
+  if (review.pausedAt && review.mode === 'all' && !held) items.push({ key: 'import_review_ready', count: 1 });
+  return items;
 };
 
 /** Contracts per level and per problem, over the whole evaluation (never over a page). */
