@@ -87,7 +87,7 @@ const paymentAttemptSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['PENDIENTE', 'APROBADO', 'RECHAZADO'],
+    enum: ['PENDIENTE', 'APROBADO', 'RECHAZADO', 'ANULADO'],
     default: 'PENDIENTE',
     index: true,
   },
@@ -122,6 +122,17 @@ const paymentAttemptSchema = new mongoose.Schema({
   },
   rejectedAt: {
     type: Date,
+  },
+  // ANULADO: an approved payment taken back off its quotas (repeated, or it never came in). It stays visible
+  voidedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+  },
+  voidedAt: {
+    type: Date,
+  },
+  voidReason: {
+    type: String,
   },
   receiptNumber: {
     type: Number,

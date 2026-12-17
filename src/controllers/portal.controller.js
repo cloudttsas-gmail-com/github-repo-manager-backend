@@ -152,6 +152,7 @@ export const getPortalSummary = async (req, res, next) => {
       let statusStr = 'pending';
       if (a.status === 'APROBADO') statusStr = 'approved';
       if (a.status === 'RECHAZADO') statusStr = 'rejected';
+      if (a.status === 'ANULADO') statusStr = 'voided';
       // Pending rows from the migration were already on the quotas: not «in review»
       if (a.status === 'PENDIENTE' && isAppliedToQuotas(a)) statusStr = 'registered';
 
@@ -321,6 +322,7 @@ export const getMyPayments = async (req, res, next) => {
       let statusStr = 'pending';
       if (a.status === 'APROBADO') statusStr = 'approved';
       if (a.status === 'RECHAZADO') statusStr = 'rejected';
+      if (a.status === 'ANULADO') statusStr = 'voided';
       // Pending rows from the migration were already on the quotas: not «in review»
       if (a.status === 'PENDIENTE' && isAppliedToQuotas(a)) statusStr = 'registered';
 

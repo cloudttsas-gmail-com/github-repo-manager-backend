@@ -1,21 +1,41 @@
 import express from 'express';
-import { protect, checkPermission } from '../middleware/auth.js';
+import { protect, checkPermission, teamOnly } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS } from '../config/permissions.js';
-import { getImportReview, resumeReview } from '../controllers/importReview.controller.js';
+import {
+  changeContractBuyer, changeContractDates, chooseMode, getImportReview, listIssues, listReviewItems, markAsRight,
+  mergeProjectBuyers, pauseReview, registerIssueSale, removeMark, resolveImportIssue, resumeReview,
+} from '../controllers/importReview.controller.js';
 
-// Review of the active project after an import (pause of its automatic messages)
+// Review of the active project after an import: its wrong data, the fixes and the pause of its messages
 const router = express.Router();
 
 router.use(protect);
+router.use(teamOnly);
 router.use(tenantMiddleware);
 router.use(requireBusinessType('real_estate'));
 router.use(companyMiddleware);
 
-// Any member of the project sees the review; only follow-up activates the messages again
+const canImport = checkPermission(PERMISSIONS.IMPORT_MANAGE);
+const canEditClients = checkPermission(PERMISSIONS.CLIENTES_EDIT);
+
+// Any member of the project sees the state; the lists carry buyers' data and are for whoever can fix them
 router.get('/', getImportReview);
-router.post('/resume', checkPermission(PERMISSIONS.CARTERA_FOLLOWUP), resumeReview);
+router.get('/items', canEditClients, listReviewItems);
+router.get('/issues', canEditClients, listIssues);
+
+router.put('/mode', canImport, chooseMode);
+router.post('/resume', canImport, resumeReview);
+router.post('/pause', canImport, pauseReview);
+router.post('/marks', canImport, markAsRight);
+router.delete('/marks/:id', canImport, removeMark);
+router.post('/issues/:id/resolve', canImport, resolveImportIssue);
+router.post('/issues/:id/register-sale', canImport, registerIssueSale);
+
+router.put('/contracts/:id/buyer', canEditClients, changeContractBuyer);
+router.put('/contracts/:id/dates', canEditClients, changeContractDates);
+router.post('/buyers/merge', canEditClients, mergeProjectBuyers);
 
 export default router;

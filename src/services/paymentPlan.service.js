@@ -69,13 +69,13 @@ export const updatePaymentPlanPolicy = async ({ tenantId, companyId, input, req 
   return policy;
 };
 
-const historyAuthor = (req) => ({
+export const historyAuthor = (req) => ({
   recordedBy: req?.user?.userId,
   recordedByName: req?.user?.fullName,
   recordedAt: new Date(),
 });
 
-const pushHistory = (contract, entry) => {
+export const pushHistory = (contract, entry) => {
   contract.planHistory = [...(contract.planHistory || []), entry];
 };
 

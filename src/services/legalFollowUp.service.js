@@ -14,6 +14,7 @@ import { companyWhatsAppAccount, sendCompanyNotice, propertyName } from './whats
 import { roleName } from './deadlineNotice.service.js';
 import { graceRules } from './businessCalendar.service.js';
 import { isImportReviewPaused } from './importReview.service.js';
+import { heldContracts } from './importReviewChecks.service.js';
 
 /**
  * «Alarma: para requerimiento». A contract that falls behind the project rule (3 overdue quotas by
@@ -285,6 +286,10 @@ export const evaluateLegalFollowUp = async ({ company, contractIds, now = new Da
     ],
   }).select('tenantId companyId client lot legalFollowUp').lean();
   result.evaluated = contracts.length;
+  // Contracts whose imported data is still wrong never move on their own
+  const wrongData = !paused && rule.enabled && contracts.length
+    ? await heldContracts(company._id, contractIds ? { contractIds: contracts.map((c) => c._id) } : {})
+    : new Map();
 
   for (const contract of contracts) {
     const figures = stats.get(String(contract._id));
@@ -308,7 +313,7 @@ export const evaluateLegalFollowUp = async ({ company, contractIds, now = new Da
       continue;
     }
 
-    if (paused || !behind || !rule.enabled || follow.stage || follow.holdUntilCurrent) continue;
+    if (paused || !behind || !rule.enabled || follow.stage || follow.holdUntilCurrent || wrongData.has(String(contract._id))) continue;
 
     const claimed = await Contract.findOneAndUpdate(
       { _id: contract._id, ...noStage, 'legalFollowUp.holdUntilCurrent': { $ne: true }, ...inForce },
@@ -336,15 +341,15 @@ export const evaluateLegalFollowUp = async ({ company, contractIds, now = new Da
  * What the round would do today, writing nothing and ignoring the pause (the review after an import
  * previews with it): `count`, the contracts in force that meet the rule with no stage and no hold, and
  * `team`, the alerts they bring, each contract told to its own recipients as sendLegalRequirementAlert
- * does. `stats` (overdueQuotasByContract of the whole project) can be passed to avoid computing it again.
+ * does. `held` (a Set of contract ids) leaves out the ones with wrong imported data. `stats` (overdueQuotasByContract of the whole project) can be passed to avoid computing it again.
  */
-export const previewLegalTriggers = async (company, now = new Date(), { stats } = {}) => {
+export const previewLegalTriggers = async (company, now = new Date(), { stats, held = new Set() } = {}) => {
   const none = { count: 0, team: 0 };
   const rule = resolveLegalRule(company);
   if (!rule.enabled) return none;
   const tenantId = company.tenantId?._id || company.tenantId;
   const figures = stats || await overdueQuotasByContract({ tenantId, companyId: company._id }, now);
-  const behind = [...figures.entries()].filter(([, row]) => meetsRule(row, rule)).map(([id]) => toId(id));
+  const behind = [...figures.entries()].filter(([id, row]) => meetsRule(row, rule) && !held.has(String(id))).map(([id]) => toId(id));
   if (!behind.length) return none;
   const contracts = await Contract.find({
     _id: { $in: behind }, tenantId, companyId: company._id, ...inForce, ...noStage, 'legalFollowUp.holdUntilCurrent': { $ne: true },

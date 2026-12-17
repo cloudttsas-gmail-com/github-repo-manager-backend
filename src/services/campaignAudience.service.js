@@ -10,6 +10,7 @@ import { withPromiseStates } from './collectionActions.service.js';
 import { weeklyWhatsAppContacts } from './contactPolicy.service.js';
 import { isClientExcludedFromCampaigns } from './clientNoticeExclusions.service.js';
 import { ARREARS_RANGES } from './arrears.service.js';
+import { heldContracts } from './importReviewChecks.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const toId = (value) => new mongoose.Types.ObjectId(String(value));
@@ -34,6 +35,7 @@ export const EXCLUSION_REASONS = {
   open_promise: 'Tiene un acuerdo de pago vigente',
   weekly_limit: 'Ya llegó al límite de mensajes de la semana',
   client_excluded: 'El equipo lo excluyó de los avisos de WhatsApp',
+  import_review: 'Detenido: datos importados por corregir',
 };
 
 /** A Colombian mobile (3XX XXX XXXX) as +57…, or null: sends go to WhatsApp, never to landlines. */
@@ -131,10 +133,11 @@ export const loadClientSummaries = async ({ tenantId, companyId, clientIds, sell
  * `category` MARKETING needs an explicit authorization; utility sends only skip opted-out buyers.
  * `document` 'recibo' leaves out buyers without an approved payment (the header has nothing to attach).
  * `contacts` (optional) are WhatsApp contacts already counted this week, so a running send adds its own.
+ * `importReview` false keeps the contracts held for wrong imported data (a person sends to them by hand).
  * Returns { matched, recipients: [{ client, contract, summary, phone }], excluded: { reason: count },
  * reasons: Map clientId → reason, matchedIds: Set }.
  */
-export const buildAudience = async ({ tenantId, companyId, filters, exclusions = {}, category = 'UTILITY', policy, document, contacts, clientExclusions = true }, now = new Date()) => {
+export const buildAudience = async ({ tenantId, companyId, filters, exclusions = {}, category = 'UTILITY', policy, document, contacts, clientExclusions = true, importReview = true }, now = new Date()) => {
   const rows = await loadClientSummaries({ tenantId, companyId, clientIds: filters.clientIds, sellerId: filters.sellerId }, now);
 
   let matched = rows.filter((row) => matchesMora(row.summary, filters.mora));
@@ -161,7 +164,7 @@ export const buildAudience = async ({ tenantId, companyId, filters, exclusions =
   }
 
   const ids = matched.map((row) => row.client._id);
-  const [pending, promises, weekly, withReceipt] = await Promise.all([
+  const [pending, promises, weekly, withReceipt, wrongData] = await Promise.all([
     exclusions.pendingPayment === false || !ids.length ? [] : PaymentAttempt.find({
       tenantId: toId(tenantId), companyId: toId(companyId), status: 'PENDIENTE', clientId: { $in: ids },
     }).select('clientId appliedToQuotas quotaValue').lean(),
@@ -172,6 +175,7 @@ export const buildAudience = async ({ tenantId, companyId, filters, exclusions =
     document === 'recibo' && ids.length ? PaymentAttempt.find({
       tenantId: toId(tenantId), companyId: toId(companyId), status: 'APROBADO', clientId: { $in: ids },
     }).distinct('clientId') : null,
+    importReview && ids.length ? heldContracts(companyId, filters.clientIds ? { clientIds: ids } : {}) : new Map(),
   ]);
   const inReview = new Set(pending.filter((p) => !isAppliedToQuotas(p)).map((p) => String(p.clientId)));
   const promised = new Set((promises.length ? await withPromiseStates(promises, { tenantId, companyId }, now) : [])
@@ -211,6 +215,7 @@ export const buildAudience = async ({ tenantId, companyId, filters, exclusions =
     if (!phone) reason = 'no_phone';
     else if (phones.has(phone)) reason = 'duplicate_phone';
     else if (consent === 'baja' || optedOutPhones.has(phone)) reason = 'opted_out';
+    else if (wrongData.has(String(row.contract._id))) reason = 'import_review';
     else if (clientExclusions && isClientExcludedFromCampaigns(row.client)) reason = 'client_excluded';
     else if (category === 'MARKETING' && consent !== 'autorizado') reason = 'no_consent';
     else if (hasReceipt && !hasReceipt.has(id)) reason = 'no_document';

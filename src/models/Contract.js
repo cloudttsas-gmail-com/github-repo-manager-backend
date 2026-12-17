@@ -17,7 +17,7 @@ export const REFUND_STATUSES = ['pendiente', 'parcial', 'devuelto', 'vencido'];
 
 // Plan changes and legal states registered on the contract (approvals happen outside Operix)
 const planHistorySchema = new mongoose.Schema({
-  kind: { type: String, enum: ['extension', 'otrosi', 'recalculation', 'legal_status', 'deadline_change', 'termination', 'lot_transfer', 'refund_payment'], required: true },
+  kind: { type: String, enum: ['extension', 'otrosi', 'recalculation', 'legal_status', 'deadline_change', 'termination', 'lot_transfer', 'refund_payment', 'import_correction'], required: true },
   summary: String,
   changes: mongoose.Schema.Types.Mixed,
   reason: String,
@@ -337,6 +337,8 @@ const contractSchema = new mongoose.Schema({
   juridicalRequirement: String,
   observations: String,
   excelRowId: Number,
+  // Last Excel import that brought it: the review of imported data checks it against this day
+  importedAt: Date,
   status: { type: String, default: 'ACTIVO' }, // ACTIVO (sold in Operix), FIRMADO (imported), TERMINADO, etc.
   termination: { type: terminationSchema, default: undefined },
   // Payment plan rules: 'v2' for contracts sold under the project policy; older contracts have none

@@ -1,14 +1,34 @@
+import mongoose from 'mongoose';
 import Company from '../models/Company.js';
+import ImportIssue, { ISSUE_KINDS } from '../models/ImportIssue.js';
+import ImportReviewMark from '../models/ImportReviewMark.js';
 import AppError from '../utils/AppError.js';
+import { actorOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { errorForLog } from '../utils/logPrivacy.js';
+import { syncPortalAccount } from '../utils/portalAccount.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
+import { plain } from '../utils/portfolioSheet.js';
 import {
-  importReviewChecks, importReviewOverdue, importReviewPreview, resumeImportReview,
+  ACTIVATION_MODES, importReviewOverdue, importReviewPreview, pauseAgain, resumeImportReview, setActivationMode,
 } from '../services/importReview.service.js';
+import {
+  evaluateImportReview, isUnderReview, PROBLEMS, reviewCounts, REVIEW_LEVELS,
+} from '../services/importReviewChecks.service.js';
+import { listedIssues, resolveIssue } from '../services/importIssues.service.js';
+import { mergeBuyers, moveContractToBuyer } from '../services/buyerMerge.service.js';
+import { editImportedDates } from '../services/importedContractDates.service.js';
+import { evaluateContractLegalFollowUp } from '../services/legalFollowUp.service.js';
 import { kickNotices, planProjectReminders } from '../services/automaticNotices.service.js';
 import { kickCampaigns } from '../services/campaignSender.service.js';
+import { importRowAsSold } from './import.controller.js';
 
-/** Review of the active project after an import: its automatic messages wait until someone activates them. */
+/**
+ * Review of the active project after an import: what is wrong in the imported data, which contracts get no
+ * automatic message because of it, how the messages are activated and the fixes that live only here.
+ */
+
+const MIN_NOTE = 3;
 
 const loadCompany = async (req) => {
   const company = await Company.findOne({ _id: req.user.companyId, tenantId: req.user.tenantId });
@@ -16,42 +36,125 @@ const loadCompany = async (req) => {
   return company;
 };
 
-/** GET /api/import-review: { paused: false } or the pause with what would go out and the data to check. */
+const can = (req, permission) => hasPermission(req.user.role, permission, req.user.businessType);
+
+const noteOf = (req) => {
+  const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 500) : '';
+  if (note.length < MIN_NOTE) throw new AppError('Escribe una nota que explique por qué está bien', 400);
+  return note;
+};
+
+const idOf = (value, message) => {
+  if (!mongoose.isValidObjectId(value)) throw new AppError(message, 404);
+  return value;
+};
+
+const pageOf = (req) => {
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(Math.max(1, parseInt(req.query.limit, 10) || 25), 100);
+  return { page, limit, skip: (page - 1) * limit };
+};
+
+const paginationOf = ({ page, limit }, total) => ({ page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) });
+
+/**
+ * GET /api/import-review: the state of the review. `?light=1` (the strip of every page) only says whether
+ * the project is paused. Otherwise, with a review: the contracts per level and, while paused, what would go
+ * out once activated.
+ */
 export const getImportReview = async (req, res, next) => {
   try {
     const company = await loadCompany(req);
     const review = company.importReview;
-    if (!review?.pausedAt) return res.json({ success: true, data: { paused: false } });
+    const paused = Boolean(review?.pausedAt);
+    if (req.query.light === '1') return res.json({ success: true, data: { paused } });
+
+    const issues = await ImportIssue.countDocuments({ ...listedIssues(company._id), status: 'open' });
+    if (!isUnderReview(review)) return res.json({ success: true, data: { paused: false, issues } });
+
     const now = new Date();
-    const overdue = await importReviewOverdue(company, now);
-    const [preview, checks] = await Promise.all([importReviewPreview(company, now, { overdue }), importReviewChecks(company, now, { overdue })]);
+    const rows = await evaluateImportReview(company);
+    const data = {
+      paused,
+      active: !paused,
+      mode: review.mode || null,
+      pausedAt: review.pausedAt,
+      by: { name: review.by?.name || '', role: review.by?.role || '' },
+      file: review.file || '',
+      activatedAt: review.activatedAt,
+      activatedBy: { name: review.activatedBy?.name || '' },
+      canResume: can(req, PERMISSIONS.IMPORT_MANAGE),
+      counts: reviewCounts(rows),
+      issues,
+    };
+    if (paused) data.preview = await importReviewPreview(company, now, { overdue: await importReviewOverdue(company, now), rows });
+    res.json({ success: true, data });
+  } catch (error) { next(error); }
+};
+
+/**
+ * GET /api/import-review/items?level=&problem=&q=&marked=&page=&limit=: the contracts with something to
+ * look at, the worst first. `contract=` only one, with whether it is held. `marked=1` lists the ones with something marked «Está bien así».
+ */
+export const listReviewItems = async (req, res, next) => {
+  try {
+    const company = await loadCompany(req);
+    const scope = mongoose.isValidObjectId(req.query.contract) ? { contractIds: [req.query.contract] } : {};
+    const rows = isUnderReview(company.importReview) ? await evaluateImportReview(company, scope) : new Map();
+    const { level, problem, marked } = req.query;
+    const search = plain(req.query.q || '');
+    const matches = (p) => (marked === '1' ? Boolean(p.mark) : !p.mark)
+      && (!PROBLEMS[problem] || p.key === problem);
+    const found = [...rows.values()]
+      // By the worst level of the contract, like the counts
+      .filter((row) => !REVIEW_LEVELS.includes(level) || row.level === level)
+      .filter((row) => row.problems.some(matches))
+      .filter((row) => !search || [row.name, row.lot, row.idNumber].some((text) => plain(text).includes(search)))
+      .sort((a, b) => (REVIEW_LEVELS.indexOf(a.level) + 1 || 9) - (REVIEW_LEVELS.indexOf(b.level) + 1 || 9)
+        || a.lot.localeCompare(b.lot, 'es', { numeric: true }));
+    const paging = pageOf(req);
     res.json({
       success: true,
-      data: {
-        paused: true,
-        pausedAt: review.pausedAt,
-        by: { name: review.by?.name || '', role: review.by?.role || '' },
-        file: review.file || '',
-        canResume: hasPermission(req.user.role, PERMISSIONS.CARTERA_FOLLOWUP, req.user.businessType),
-        preview,
-        checks,
-      },
+      data: found.slice(paging.skip, paging.skip + paging.limit)
+        .map((row) => ({ ...row, problems: row.problems.map(({ fingerprint: _fingerprint, ...p }) => p) })),
+      counts: reviewCounts(rows),
+      problems: Object.entries(PROBLEMS).map(([key, { level: of, label }]) => ({ key, level: of, label })),
+      pagination: paginationOf(paging, found.length),
     });
   } catch (error) { next(error); }
 };
 
-/** POST /api/import-review/resume: «Activar», the automatic messages of the project go out again. */
+/** PUT /api/import-review/mode { mode }: how the project wants to activate its messages. */
+export const chooseMode = async (req, res, next) => {
+  try {
+    const { mode } = req.body || {};
+    if (!ACTIVATION_MODES.includes(mode)) throw new AppError('Elige cómo se activan los avisos', 400);
+    const company = await loadCompany(req);
+    if (!(await setActivationMode(company._id, mode))) throw new AppError('Este proyecto no está en pausa por una importación', 409);
+    await logAudit(req, { action: 'IMPORT_REVIEW_MODE', module: 'IMPORT', targetId: company._id, details: { before: company.importReview?.mode, after: mode } });
+    res.json({ success: true, data: { mode } });
+  } catch (error) { next(error); }
+};
+
+/**
+ * POST /api/import-review/resume { mode }: «Activar». With «ready» the messages go out for the contracts
+ * that are ready; with «all», only when nothing critical or to confirm is left.
+ */
 export const resumeReview = async (req, res, next) => {
   try {
     const company = await loadCompany(req);
-    const { resumed, review } = await resumeImportReview(company._id);
+    const mode = req.body?.mode || company.importReview?.mode || 'ready';
+    if (!ACTIVATION_MODES.includes(mode)) throw new AppError('Elige cómo se activan los avisos', 400);
+    const counts = isUnderReview(company.importReview) ? reviewCounts(await evaluateImportReview(company)) : null;
+    if (mode === 'all' && counts?.held) {
+      throw new AppError(counts.held === 1 ? 'Falta 1 contrato por revisar' : `Faltan ${counts.held} contratos por revisar`, 409, { counts });
+    }
+    const { resumed, review } = await resumeImportReview(company._id, { actor: actorOf(req), mode });
     if (resumed) {
       await logAudit(req, {
         action: 'IMPORT_REVIEW_RESUME', module: 'IMPORT', targetId: company._id,
-        details: { pausedAt: review?.pausedAt, pausedBy: review?.by?.name, file: review?.file },
+        details: { pausedAt: review?.pausedAt, pausedBy: review?.by?.name, file: review?.file, mode, ready: counts?.ready, held: counts?.held },
       });
-    }
-    if (resumed) {
       // Today's reminders are queued now instead of at the next hourly round, and the held sends go on
       planProjectReminders(company._id);
       kickCampaigns();
@@ -59,5 +162,171 @@ export const resumeReview = async (req, res, next) => {
       kickNotices();
     }
     res.json({ success: true, data: { resumed } });
+  } catch (error) { next(error); }
+};
+
+/** POST /api/import-review/pause: stops again the automatic messages of a project activated after an import. */
+export const pauseReview = async (req, res, next) => {
+  try {
+    const company = await loadCompany(req);
+    const paused = await pauseAgain(company._id, { actor: actorOf(req) });
+    if (paused) {
+      await logAudit(req, { action: 'IMPORT_REVIEW_PAUSE', module: 'IMPORT', targetId: company._id, details: { again: true, activatedAt: company.importReview?.activatedAt } });
+    }
+    res.json({ success: true, data: { paused: paused || Boolean(company.importReview?.pausedAt) } });
+  } catch (error) { next(error); }
+};
+
+// ---------------------------------------------------------------- «Está bien así»
+
+/** POST /api/import-review/marks { contractId, problem, note }: a doubtful figure is right as it is. */
+export const markAsRight = async (req, res, next) => {
+  try {
+    const company = await loadCompany(req);
+    const { contractId, problem } = req.body || {};
+    const note = noteOf(req);
+    if (!PROBLEMS[problem]) throw new AppError('Ese aviso no existe', 400);
+    if (PROBLEMS[problem].level !== 'confirm') throw new AppError('Este dato hay que corregirlo: no se puede dejar así', 400);
+    const rows = isUnderReview(company.importReview)
+      ? await evaluateImportReview(company, { contractIds: [idOf(contractId, 'Contrato no encontrado')] }) : new Map();
+    const found = rows.get(String(contractId))?.problems.find((p) => p.key === problem && !p.mark);
+    if (!found) throw new AppError('Ese aviso ya no está en el contrato', 409);
+
+    const by = actorOf(req);
+    const mark = await ImportReviewMark.findOneAndUpdate(
+      { companyId: company._id, problem, fingerprint: found.fingerprint },
+      { $set: { tenantId: company.tenantId, note, by } },
+      { new: true, upsert: true },
+    );
+    await logAudit(req, { action: 'IMPORT_REVIEW_MARK', module: 'IMPORT', targetId: contractId, details: { problem, detail: found.detail, note } });
+    // Confirmed figures count again: a contract far behind may have to go to para_requerimiento now
+    await evaluateContractLegalFollowUp({ contractId, tenantId: company.tenantId, companyId: company._id });
+    res.json({ success: true, data: { id: String(mark._id), problem, note, by: by.name } });
+  } catch (error) { next(error); }
+};
+
+/** DELETE /api/import-review/marks/:id: the figure is in doubt again. */
+export const removeMark = async (req, res, next) => {
+  try {
+    const mark = await ImportReviewMark.findOneAndDelete({ _id: idOf(req.params.id, 'Marca no encontrada'), tenantId: req.user.tenantId, companyId: req.user.companyId });
+    if (!mark) throw new AppError('Marca no encontrada', 404);
+    await logAudit(req, { action: 'IMPORT_REVIEW_UNMARK', module: 'IMPORT', targetId: mark._id, details: { problem: mark.problem, note: mark.note, markedBy: mark.by?.name } });
+    res.json({ success: true });
+  } catch (error) { next(error); }
+};
+
+// ---------------------------------------------------------------- rows that did not get in
+
+/** GET /api/import-review/issues?status=&q=&page=&limit=: the tab «No se importaron». */
+export const listIssues = async (req, res, next) => {
+  try {
+    const company = await loadCompany(req);
+    const filter = { ...listedIssues(company._id), status: req.query.status === 'resolved' ? 'resolved' : 'open' };
+    const search = plain(req.query.q || '');
+    const paging = pageOf(req);
+    // At most a few hundred per project; the money first, then the errors, then by row
+    const order = [ISSUE_KINDS.AVAILABLE_WITH_PAYMENTS, ISSUE_KINDS.ERROR, ISSUE_KINDS.SOLD_WITHOUT_BUYER, ISSUE_KINDS.WARNING];
+    const all = (await ImportIssue.find(filter).select('-rowData -contracts').lean())
+      .filter((issue) => !search || [issue.lot, issue.message, issue.row].some((text) => plain(text).includes(search)))
+      .sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || (a.row || 0) - (b.row || 0));
+    res.json({
+      success: true,
+      data: all.slice(paging.skip, paging.skip + paging.limit).map((issue) => ({
+        id: String(issue._id), kind: issue.kind, message: issue.message, file: issue.file, sheet: issue.sheet, row: issue.row, lot: issue.lot, amount: issue.amount,
+        status: issue.status, note: issue.note, resolvedBy: issue.resolvedBy?.name, resolvedAt: issue.resolvedAt,
+      })),
+      pagination: paginationOf(paging, all.length),
+    });
+  } catch (error) { next(error); }
+};
+
+/** POST /api/import-review/issues/:id/resolve { note } */
+export const resolveImportIssue = async (req, res, next) => {
+  try {
+    const note = noteOf(req);
+    const issue = await resolveIssue({ companyId: req.user.companyId, issueId: idOf(req.params.id, 'Aviso no encontrado'), note, actor: actorOf(req) });
+    if (!issue) throw new AppError('Este aviso ya estaba resuelto', 409);
+    await logAudit(req, { action: 'IMPORT_ISSUE_RESOLVE', module: 'IMPORT', targetId: issue._id, details: { kind: issue.kind, lot: issue.lot, row: issue.row, note } });
+    res.json({ success: true });
+  } catch (error) { next(error); }
+};
+
+/**
+ * POST /api/import-review/issues/:id/register-sale: a lot that came as Disponible with payments was
+ * sold. Creates its contract, quotas and payments from the row of the file; the contract then goes
+ * through the same checks as the others.
+ */
+export const registerIssueSale = async (req, res, next) => {
+  try {
+    const { companyId } = req.user;
+    const filter = { _id: idOf(req.params.id, 'Aviso no encontrado'), companyId, kind: ISSUE_KINDS.AVAILABLE_WITH_PAYMENTS };
+    // Claimed first, so two clicks never register it twice; given back if the row is refused
+    const issue = await ImportIssue.findOneAndUpdate({ ...filter, status: 'open' }, { $set: { status: 'resolved' } }).lean();
+    if (!issue) throw new AppError('Este aviso ya estaba resuelto', 409);
+    const giveBack = () => ImportIssue.updateOne(filter, { $set: { status: 'open' } });
+    let body;
+    try {
+      ({ body } = await importRowAsSold(req, { rowData: issue.rowData || [], rowNumber: issue.row, fileName: issue.file }));
+    } catch (error) {
+      await giveBack();
+      throw error;
+    }
+    if (!body.success || !body.summary.contractsCreated) {
+      await giveBack();
+      throw new AppError(body.errors?.[0] || body.message || 'La fila no se pudo registrar como vendida', 409);
+    }
+    const actor = actorOf(req);
+    await ImportIssue.updateOne(filter, {
+      $set: { status: 'resolved', note: 'Registrado como vendido con sus pagos', resolvedBy: actor, resolvedAt: new Date() }, $unset: { rowData: 1 },
+    });
+    await logAudit(req, {
+      action: 'IMPORT_ISSUE_REGISTER_SALE', module: 'IMPORT', targetId: issue.lotId, details: { lot: issue.lot, row: issue.row, amount: issue.amount, payments: body.summary.paymentsRegistered },
+    });
+    res.json({ success: true, message: `${issue.lot} quedó vendido con ${body.summary.paymentsRegistered} pagos`, data: { payments: body.summary.paymentsRegistered, warnings: body.warnings } });
+  } catch (error) { next(error); }
+};
+
+// ---------------------------------------------------------------- fixes
+
+/** PUT /api/import-review/contracts/:id/buyer { clientId } or { buyer: { name, idNumber, phone, email } } */
+export const changeContractBuyer = async (req, res, next) => {
+  try {
+    const { tenantId, companyId, userId } = req.user;
+    const { clientId, buyer } = req.body || {};
+    const { contract, from, to, created } = await moveContractToBuyer({
+      tenantId, companyId, userId, clientId, buyer, contractId: idOf(req.params.id, 'Contrato no encontrado'),
+    });
+    await logAudit(req, {
+      action: 'CHANGE_CONTRACT_BUYER', module: 'CONTRACTS', targetId: contract._id, details: { from, to: to._id, name: to.name, idNumber: to.idNumber, created },
+    });
+    res.json({ success: true, message: `El contrato quedó a nombre de ${to.name}`, data: { clientId: String(to._id), created } });
+  } catch (error) { next(error); }
+};
+
+/** POST /api/import-review/buyers/merge { keepId, removeIds }: buyers that are the same person become one. */
+export const mergeProjectBuyers = async (req, res, next) => {
+  try {
+    const { tenantId, companyId } = req.user;
+    const { keepId, removeIds } = req.body || {};
+    const { kept, removed, contracts } = await mergeBuyers({ tenantId, companyId, keepId, removeIds });
+    // The access it may have taken over follows its cédula and email
+    await syncPortalAccount(kept, { previousEmail: removed.find((r) => r.email)?.email })
+      .catch((error) => console.error('[IMPORT_REVIEW] Could not update the portal account:', errorForLog(error)));
+    await logAudit(req, { action: 'MERGE_CLIENTS', module: 'CLIENTS', targetId: kept._id, details: { kept: { name: kept.name, idNumber: kept.idNumber }, removed: removed.map(({ _id, name, idNumber }) => ({ _id, name, idNumber })), contracts } });
+    res.json({ success: true, message: `${kept.name} quedó con todos los contratos`, data: { clientId: String(kept._id), contracts } });
+  } catch (error) { next(error); }
+};
+
+/** PUT /api/import-review/contracts/:id/dates { contractDate, startDate, paymentDay } */
+export const changeContractDates = async (req, res, next) => {
+  try {
+    const { tenantId, companyId } = req.user;
+    const { contractDate, startDate, paymentDay } = req.body || {};
+    const { contract, changes, movedQuotas, movedPayments } = await editImportedDates({
+      tenantId, companyId, contractId: idOf(req.params.id, 'Contrato no encontrado'), contractDate, startDate, paymentDay, req,
+    });
+    await evaluateContractLegalFollowUp({ contractId: contract._id, tenantId, companyId });
+    await logAudit(req, { action: 'EDIT_IMPORTED_DATES', module: 'CONTRACTS', targetId: contract._id, details: { ...changes, movedQuotas, movedPayments } });
+    res.json({ success: true, message: 'Fechas corregidas', data: { movedQuotas, movedPayments } });
   } catch (error) { next(error); }
 };

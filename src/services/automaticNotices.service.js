@@ -16,6 +16,7 @@ import { graceRules, payByRules } from './businessCalendar.service.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { isNoticeEnabled } from './noticeSwitches.service.js';
 import { isImportReviewPaused, IMPORT_REVIEW_SKIP } from './importReview.service.js';
+import { heldContracts, isNoticeHeld } from './importReviewChecks.service.js';
 import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.service.js';
 import { RECIPIENT_NOT_ALLOWED } from '../utils/recipientAllowlist.js';
 
@@ -211,9 +212,12 @@ export const planQuotaReminders = async (company, now = new Date()) => {
   const reminders = resolveReminders(company?.reminders);
   if (!reminders.enabled || !companyWhatsAppAccount(company)) return 0;
   const candidates = await planCandidates(company, now);
+  // Contracts whose imported data is still wrong get no reminder until it is fixed
+  const wrongData = candidates.size ? await heldContracts(company._id) : new Map();
 
   let queued = 0;
   for (const { notice, key, quota, contract } of candidates.values()) {
+    if (wrongData.has(String(contract._id))) continue;
     // Turned off in this project: it is kept for a manual send instead of going out
     const held = !isNoticeEnabled(company, notice);
     const doc = await enqueue({
@@ -289,7 +293,7 @@ export const prepareDelivery = async (notice, company, policy, now) => {
     const scope = { tenantId: notice.tenantId, companyId: notice.companyId };
     const contacts = await weeklyWhatsAppContacts({ ...scope, clientIds: [notice.clientId], excludeNoticeId: notice._id }, now);
     const audience = await buildAudience({
-      ...scope, filters: { mora: 'all', clientIds: [String(notice.clientId)] }, exclusions: {}, category: 'UTILITY', policy, contacts, clientExclusions: false,
+      ...scope, filters: { mora: 'all', clientIds: [String(notice.clientId)] }, exclusions: {}, category: 'UTILITY', policy, contacts, clientExclusions: false, importReview: false,
     }, now);
     if (!audience.recipients.length) return { skipReason: audience.reasons.get(String(notice.clientId)) || 'no_longer_matches' };
   }
@@ -330,8 +334,8 @@ export const deliver = async (notice, company, policy, now) => {
     // A person decided to send it: the project switch and the buyer's automatic exclusion do not
     // stop it, the manual exclusion does (and the opt-out, weekly limit… below)
     if (isClientExcluded(buyer, notice.notice, 'manual')) return skip(notice, 'client_excluded');
-  } else if (await isImportReviewPaused(company)) {
-    // Paused while imported data is reviewed: left out, never held
+  } else if (await isImportReviewPaused(company) || await isNoticeHeld(company._id, notice)) {
+    // Paused while imported data is reviewed, or this contract's data is still wrong: left out, never held
     return skip(notice, IMPORT_REVIEW_SKIP);
   } else if (!isNoticeEnabled(company, notice.notice) || isClientExcluded(buyer, notice.notice, 'auto')) {
     // Turned off in the project, or this buyer left out of its automatic send: kept for a manual send
