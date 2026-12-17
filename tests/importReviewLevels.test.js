@@ -174,8 +174,20 @@ describe('Review of imported data by levels', () => {
       const ahead = [['2027-01-10'], ['2027-02-10'], ['2027-03-10']].map(([due], i) => [i + 1, due, 100000, 100000]);
       expect(await problems(project, await sale(project, { quotas: ahead }))).toEqual(['paid_ahead']);
       expect(await problems(project, await sale(project, { quotas: ahead.slice(1) }))).toEqual([]);
-      expect(await problems(project, await sale(project, { quotas: [[1, '2027-01-10', 100000], [2, '2027-02-10', 100000], [3, '2027-03-10', 100000], [4, '2027-04-10', 400000]] }))).toEqual(['big_quota']);
+      expect(await problems(project, await sale(project, { quotas: [[1, '2027-01-10', 100000], [2, '2027-02-10', 100000], [3, '2027-03-10', 100000], [4, '2027-04-10', 400000]] }))).toEqual([]);
+      expect(await problems(project, await sale(project, { quotas: [[1, '2027-01-10', 100000], [2, '2027-02-10', 100000], [3, '2027-03-10', 100000], [4, '2027-04-10', 1000000]] }))).toEqual(['big_quota']);
       expect(await problems(project, await sale(project, { lot: { price: 1000000 } }))).toEqual(['price_gap']);
+    });
+
+    it('says when what is missing is the rest of the initial quota', async () => {
+      const project = await activated();
+      const quotas = [1, 2, 3].map((n) => [n, `2027-0${n}-10`, 300000]);
+      const detail = async (totalValue) => {
+        const { contract } = await sale(project, { quotas, contract: { totalValue } });
+        return (await evaluateImportReview(await fresh(project))).get(String(contract._id)).problems[0];
+      };
+      expect(await detail(1000000)).toMatchObject({ key: 'sum_short', detail: expect.stringContaining('una inicial del 10 %') });
+      expect((await detail(1070000)).detail).not.toContain('inicial');
     });
 
     it('finds a payment repeated in two lots only above the quota', async () => {

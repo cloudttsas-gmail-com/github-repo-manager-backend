@@ -40,7 +40,7 @@ export const PROBLEMS = {
   heavy_arrears: { level: 'confirm', scope: 'contract', label: 'Más de 12 cuotas vencidas' },
   future_date: { level: 'confirm', scope: 'contract', label: 'Contrato con fecha futura' },
   paid_ahead: { level: 'confirm', scope: 'contract', label: 'Cuotas pagadas por adelantado' },
-  big_quota: { level: 'confirm', scope: 'contract', label: 'Una cuota mucho mayor que las demás' },
+  big_quota: { level: 'confirm', scope: 'contract', label: 'Posible dígito de más en una cuota' },
   same_payment: { level: 'confirm', scope: 'contract', label: 'El mismo pago en varios lotes' },
   price_gap: { level: 'confirm', scope: 'contract', label: 'Contrato muy distinto del precio de lista' },
   no_advisor: { level: 'complete', scope: 'contract', label: 'Sin asesor' },
@@ -51,7 +51,10 @@ export const REVIEW_LEVELS = ['critical', 'confirm', 'complete'];
 const ROUNDING = 1000;
 const HEAVY_ARREARS = 12;
 const PAID_AHEAD_QUOTAS = 3;
-const BIG_QUOTA_TIMES = 3;
+// Larger quotas are normal (some buyers pay more every six months); about ten times is a digit too many
+const BIG_QUOTA_TIMES = 8;
+// Usual initial quotas, to say when what is missing is the rest of one
+const INITIAL_PERCENTAGES = [10, 20, 30, 40, 50];
 const PRICE_RATIO = [0.5, 1.8];
 // Two people with the same name are normal and the cédula tells them apart; a cédula this close is a typo
 const ID_TYPO = 2;
@@ -131,6 +134,14 @@ const clientProblems = (client, { byId, byName }) => {
   return problems;
 };
 
+/** «…» when what the plan lacks is exactly the rest of a usual initial quota; '' otherwise. */
+const missingInitial = (live, total, missing) => {
+  const initial = live.filter((q) => q.type === 'inicial').reduce((acc, q) => acc + (q.value || 0), 0);
+  const share = ((initial + missing) / total) * 100;
+  const percentage = INITIAL_PERCENTAGES.find((p) => Math.abs(share - p) <= 0.1);
+  return percentage ? `. Es lo que falta para completar una inicial del ${percentage} %` : '';
+};
+
 /** Problems of one contract, from its quotas and imported payments. */
 const contractProblems = (contract, { quotas, importedQuotas, repeated, sharedId, importedAt, rules }) => {
   const problems = [];
@@ -149,7 +160,7 @@ const contractProblems = (contract, { quotas, importedQuotas, repeated, sharedId
     const sum = live.reduce((acc, q) => acc + (q.value || 0), 0);
     if (!live.length && SIGNED.test(contract.status || '')) add('sum_short', `Sin cuotas · contrato ${money(total)}`);
     else if (live.length && sum - total > ROUNDING) add('sum_over', `Sobran ${money(sum - total)}: cuotas ${money(sum)} · contrato ${money(total)}`);
-    else if (live.length && total - sum > ROUNDING) add('sum_short', `Faltan ${money(total - sum)}: cuotas ${money(sum)} · contrato ${money(total)}`);
+    else if (live.length && total - sum > ROUNDING) add('sum_short', `Faltan ${money(total - sum)}: cuotas ${money(sum)} · contrato ${money(total)}${missingInitial(live, total, total - sum)}`);
   }
 
   if (sharedId) {
@@ -165,7 +176,8 @@ const contractProblems = (contract, { quotas, importedQuotas, repeated, sharedId
   const ahead = normal.filter((q) => q.amountPaid > 0 && q.dueDate > importedAt && importedQuotas.has(String(q._id)));
   if (ahead.length >= PAID_AHEAD_QUOTAS) add('paid_ahead', `${ahead.length} cuotas pagadas vencían después de importar`, [start, ahead.length]);
   const usual = normal.filter((q) => q.value > 0).map((q) => q.value);
-  if (usual.length > 2) {
+  // A plan that lacks quotas is already asked about: the large one may be what completes it
+  if (usual.length > 2 && !problems.some((p) => p.key === 'sum_short')) {
     const middle = median(usual);
     const sizeOf = (q) => Math.max(q.value || 0, importedQuotas.has(String(q._id)) ? q.amountPaid || 0 : 0);
     const big = normal.filter((q) => sizeOf(q) > BIG_QUOTA_TIMES * middle);
