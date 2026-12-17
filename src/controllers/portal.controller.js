@@ -21,6 +21,7 @@ import { claimPaymentRequest } from '../utils/idempotency.js';
 import { parsePositiveAmount } from '../utils/math.js';
 import { isAppliedToQuotas } from '../services/paymentApplication.service.js';
 import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 /**
  * Get dashboard home data for the client portal
@@ -403,7 +404,6 @@ export const reportPortalPayment = async (req, res, next) => {
     let captureUrl = null;
     if (file) {
       captureUrl = await uploadToR2(file, 'payments');
-      console.log('[LOG][PORTAL_REPORT_PAYMENT] Archivo subido exitosamente:', captureUrl);
     }
 
     const targetDate = parseBusinessDate(fechaPago);
@@ -452,7 +452,7 @@ export const reportPortalPayment = async (req, res, next) => {
       message: 'Pago reportado exitosamente. Pendiente de aprobación.',
     });
   } catch (error) {
-    console.error('[LOG][PORTAL_REPORT_PAYMENT] Error crítico:', error);
+    console.error('[LOG][PORTAL_REPORT_PAYMENT] Error crítico:', stackForLog(error));
     next(error);
   }
 };
@@ -549,7 +549,7 @@ export const getPortalReceiptPDF = async (req, res, next) => {
 
     await generateReceiptStream(receiptData, res);
   } catch (error) {
-    console.error('[LOG][PORTAL_GET_RECEIPT_PDF] Error crítico:', error);
+    console.error('[LOG][PORTAL_GET_RECEIPT_PDF] Error crítico:', stackForLog(error));
     next(error);
   }
 };
@@ -674,7 +674,7 @@ export const getPortalStatementPDF = async (req, res, next) => {
 
     await generateStatementStream(statementData, res);
   } catch (error) {
-    console.error('[LOG][PORTAL_GET_STATEMENT_PDF] Error crítico:', error);
+    console.error('[LOG][PORTAL_GET_STATEMENT_PDF] Error crítico:', stackForLog(error));
     next(error);
   }
 };

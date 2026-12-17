@@ -18,7 +18,7 @@ import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
 import AppError from '../utils/AppError.js';
 import { GRAPH_API_VERSION } from '../config/meta.js';
 import { connectMetaNumber, verifyManualNumber } from '../services/metaNumbers.service.js';
-import { accountForPlatformPhone, isPlatformPhoneNumberId } from '../services/platformWhatsapp.service.js';
+import { accountForPlatformPhone, assertNumberIsFree, isPlatformPhoneNumberId } from '../services/platformWhatsapp.service.js';
 import { recordPlatformEcho, recordPlatformInbound, recordPlatformReaction, recordPlatformStatus, renamePlatformUserId, setPlatformMedia } from '../services/platformInbox.service.js';
 import { messageLabel, parseWhatsappMessage, renderTemplateMessage, templateSendParts, withQuotedReplies } from '../utils/whatsappMessage.js';
 import { storeWhatsappMedia } from '../services/whatsappMedia.service.js';
@@ -34,7 +34,9 @@ import { sendNoticeBatch } from '../services/noticeBatch.service.js';
 import { SELLER_ROLES } from '../services/collectionActions.service.js';
 import AuditLog from '../models/AuditLog.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { assertPlatformSecretsKey, encryptSecret } from '../utils/secretBox.js';
 import { actorOf as fullActorOf } from '../utils/actor.js';
+import { errorForLog } from '../utils/logPrivacy.js';
 
 /**
  * The active project (`?companyId=`, checked by companyMiddleware) owns the WhatsApp number:
@@ -105,7 +107,7 @@ export const handleWebhook = async (req, res) => {
 
   res.status(200).send('EVENT_RECEIVED');
   processWebhookEvent(req.body).catch((error) => {
-    console.error('[WHATSAPP WEBHOOK] processing error:', error.message);
+    console.error('[WHATSAPP WEBHOOK] processing error:', errorForLog(error));
   });
 };
 
@@ -193,7 +195,7 @@ const storeChatMedia = async (company, message) => {
   if (!message?.media || message.media.url) return;
   const stored = await storeWhatsappMedia(companyWhatsAppAccount(company), message.media);
   const set = Object.fromEntries(Object.entries(stored).map(([k, v]) => [`media.${k}`, v]));
-  await Message.updateOne({ _id: message._id }, { $set: set }).catch((error) => console.error('[WHATSAPP WEBHOOK] media not saved:', error.message));
+  await Message.updateOne({ _id: message._id }, { $set: set }).catch((error) => console.error('[WHATSAPP WEBHOOK] media not saved:', errorForLog(error)));
 };
 
 const processInboundMessage = async (value, messageData) => {
@@ -237,7 +239,7 @@ const processInboundMessage = async (value, messageData) => {
     // «NO» to Operix's news (plataforma_novedades) turns them off for that inmobiliaria (found by its phone)
     if (phone && parsed.type === 'text') {
       await applyMarketingOptOut({ from: phone, text })
-        .catch((error) => console.error('[WHATSAPP WEBHOOK] opt-out not applied:', error.message));
+        .catch((error) => console.error('[WHATSAPP WEBHOOK] opt-out not applied:', errorForLog(error)));
     }
     console.log(`[WHATSAPP WEBHOOK] ${messageData.type} message to an Operix number stored in its inbox${phone ? '' : ' (sender by BSUID)'}`);
     if (stored?.media && !stored.media.url) {
@@ -1083,25 +1085,28 @@ const startDefaultTemplates = (company) => {
       const failed = results.filter((r) => r.result === 'error').length;
       console.log(`[WHATSAPP CONNECT] Default templates for project ${company._id}: ${results.length - failed} ok, ${failed} failed`);
     })
-    .catch((error) => console.error(`[WHATSAPP CONNECT] Default templates not created for project ${company._id}:`, error.message))
+    .catch((error) => console.error(`[WHATSAPP CONNECT] Default templates not created for project ${company._id}:`, errorForLog(error)))
     .finally(() => templateJobs.delete(job));
   templateJobs.add(job);
 };
 
 export const settleTemplateJobs = () => Promise.allSettled([...templateJobs]);
 
-// Keeps a number checked by Meta in the active project and starts its default templates
+// Keeps a number checked by Meta in the active project, its credentials encrypted, and starts its
+// default templates
 const saveProjectNumber = async (company, { accessToken, wabaId, phoneNumberId, displayPhoneNumber, verifiedName, pin }, mode) => {
+  // Again: another project may have connected it while Meta answered
+  await assertNumberIsFree(phoneNumberId, company._id);
   company.integrations = {
     ...(company.integrations || {}),
     whatsappEnabled: true,
     whatsappWabaId: wabaId,
     whatsappPhoneId: phoneNumberId,
-    whatsappAccessToken: accessToken,
+    whatsappAccessToken: encryptSecret(accessToken),
     whatsappDisplayPhone: displayPhoneNumber,
     whatsappVerifiedName: verifiedName,
     whatsappConnectionMode: mode,
-    whatsappPin: pin,
+    whatsappPin: encryptSecret(pin),
     whatsappConnectedAt: new Date(),
   };
   await company.save();
@@ -1121,10 +1126,12 @@ export const connect = async (req, res, next) => {
     // The number is connected to the active project
     const company = await activeCompany(req);
     if (!company) return next(new AppError('Empresa no encontrada', 404));
+    assertPlatformSecretsKey();
 
     // Code exchange, subscription and (cloud) registration with a random PIN; nothing is saved if Meta fails
     const connected = await connectMetaNumber({
       code, wabaId: passedWabaId, phoneNumberId: passedPhoneNumberId, mode,
+      checkNumber: (phoneNumberId) => assertNumberIsFree(phoneNumberId, company._id),
     });
 
     res.status(200).json({ success: true, data: await saveProjectNumber(company, connected, mode) });
@@ -1160,11 +1167,8 @@ export const connectManual = async (req, res, next) => {
     const company = await activeCompany(req);
     if (!company) return next(new AppError('Empresa no encontrada', 404));
 
-    // One number, one project: Meta's webhooks find the project by the number
-    const taken = await Company.exists({ _id: { $ne: company._id }, 'integrations.whatsappPhoneId': phoneNumberId });
-    if (taken || await isPlatformPhoneNumberId(phoneNumberId)) {
-      return next(new AppError('Ese número ya está conectado en Operix (en otro proyecto o como número de Operix).', 409));
-    }
+    assertPlatformSecretsKey();
+    await assertNumberIsFree(phoneNumberId, company._id);
 
     const verified = await verifyManualNumber({ accessToken, wabaId, phoneNumberId, mode, pin });
     console.log(`[WHATSAPP CONNECT] Number ${phoneNumberId} (WABA ${wabaId}, ${mode}) connected by hand to project ${company._id}`);

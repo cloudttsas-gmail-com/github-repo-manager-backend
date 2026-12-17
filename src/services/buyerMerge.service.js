@@ -89,7 +89,7 @@ export const moveContractToBuyer = async ({ tenantId, companyId, contractId, cli
  * Merges buyers that are the same person into `keepId`: their contracts, payments and history go to it,
  * it takes the contact data it lacks, and the others are deleted. An opt-out of any of them stays. The
  * portal access of the kept buyer wins; without one, it takes over the access of another.
- * Returns { kept, removed: [{ _id, name, idNumber }], contracts } (contracts moved).
+ * Returns { kept, removed: [{ _id, name, idNumber, email }], contracts } (contracts moved).
  */
 export const mergeBuyers = async ({ tenantId, companyId, keepId, removeIds }) => inTransaction(async (session) => {
   const scope = { tenantId, companyId };
@@ -134,5 +134,5 @@ export const mergeBuyers = async ({ tenantId, companyId, keepId, removeIds }) =>
   }
 
   await Client.deleteMany({ _id: { $in: ids }, ...scope }, { session });
-  return { kept, removed: others.map(({ _id, name, idNumber }) => ({ _id, name, idNumber })), contracts };
+  return { kept, removed: others.map(({ _id, name, idNumber, email }) => ({ _id, name, idNumber, email })), contracts };
 });

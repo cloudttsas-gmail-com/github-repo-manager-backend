@@ -1,7 +1,18 @@
 import Limit from '../models/Limit.js';
 import Usage from '../models/Usage.js';
 import { limitService } from '../services/limit.service.js';
+import Company from '../models/Company.js';
+import User from '../models/User.js';
 import AppError from '../utils/AppError.js';
+
+/** The company itself, its projects and its people: the only targets its owner sees. */
+const targetsOfTenant = async (tenantId) => {
+  const [companies, users] = await Promise.all([
+    Company.distinct('_id', { tenantId }),
+    User.distinct('_id', { tenantId }),
+  ]);
+  return [tenantId, ...companies, ...users];
+};
 
 /**
  * Get all limits for the current context.
@@ -15,14 +26,7 @@ export const getLimits = async (req, res, next) => {
     let query = {};
 
     if (role !== 'superadmin') {
-      // Find all targetIds that belong to this tenant or are the tenant itself
-      query = {
-        $or: [
-          { targetType: 'tenant', targetId: tenantId },
-          { targetType: 'company', tenantId: tenantId },
-          { targetType: 'user', tenantId: tenantId }
-        ]
-      };
+      query = { targetId: { $in: await targetsOfTenant(tenantId) } };
     } else {
       // Superadmin can filter by any target if provided
       if (targetId) query.targetId = targetId;
@@ -79,16 +83,15 @@ export const getUsageStats = async (req, res, next) => {
     const { tenantId, role } = req.user;
     const { feature, targetType, targetId } = req.query;
 
-    let query = {};
-    if (feature) query.feature = feature;
-    if (targetType) query.targetType = targetType;
-    if (targetId) query.targetId = targetId;
+    const query = {};
+    if (feature) query.feature = String(feature);
+    if (targetType) query.targetType = String(targetType);
+    if (targetId) query.targetId = String(targetId);
 
-    if (role !== 'superadmin') {
-       // Filter by tenant context
-    }
+    // The filter asked for stays on top of what the owner may see
+    const filters = role === 'superadmin' ? [query] : [query, { targetId: { $in: await targetsOfTenant(tenantId) } }];
 
-    const usage = await Usage.find(query).sort({ updatedAt: -1 }).limit(100);
+    const usage = await Usage.find({ $and: filters }).sort({ updatedAt: -1 }).limit(100);
     res.status(200).json({ success: true, data: usage });
   } catch (error) {
     next(error);

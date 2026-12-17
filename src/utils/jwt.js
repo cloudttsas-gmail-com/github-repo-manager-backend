@@ -12,9 +12,13 @@ export const generateAccessToken = (payload) => {
   );
 };
 
-export const generateRefreshToken = (accountId) => {
+/**
+ * A refresh token renews the kind of session it was opened for: with `clientMembershipId`, only that
+ * portal session (and the phone it was verified with); without it, the teams of the account.
+ */
+export const generateRefreshToken = (accountId, { clientMembershipId, verifiedPhone } = {}) => {
   return jwt.sign(
-    { accountId },
+    { accountId, ...(clientMembershipId ? { scope: 'portal', userId: String(clientMembershipId), verifiedPhone } : { scope: 'team' }) },
     process.env.JWT_REFRESH_SECRET,
     { expiresIn: process.env.JWT_REFRESH_EXPIRE || '7d' }
   );

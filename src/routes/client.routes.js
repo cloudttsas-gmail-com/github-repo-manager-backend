@@ -24,6 +24,7 @@ import { collectionLedger, incompletePlans } from '../services/collections.servi
 import { ARREARS_RANGES, LEGACY_ARREARS_RANGES } from '../services/arrears.service.js';
 import { LEGAL_STAGES } from '../models/Contract.js';
 import { graceRules } from '../services/businessCalendar.service.js';
+import { errorForLog, stackForLog } from '../utils/logPrivacy.js';
 
 const router = express.Router();
 
@@ -93,7 +94,7 @@ const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}
   const aggregatePipeline = [
     { $match: matchQuery },
     // The data-validation token is a secret link of the buyer: never in list responses
-    { $unset: 'validationToken' },
+    { $unset: ['validationToken', 'validationTokenExpiresAt'] },
     // Join with Contracts (a terminated one owes nothing and does not count in the totals)
     {
       $lookup: {
@@ -341,7 +342,7 @@ router.get('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIEW), a
       },
     });
   } catch (error) {
-    console.error('Error fetching clients:', error);
+    console.error('Error fetching clients:', stackForLog(error));
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -380,7 +381,7 @@ router.get('/stats', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIE
       },
     });
   } catch (error) {
-    console.error('Error fetching client stats:', error);
+    console.error('Error fetching client stats:', stackForLog(error));
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -407,7 +408,7 @@ router.get('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_DETAI
     }
 
     // The data-validation token is a secret link of the buyer: never in the panel's responses
-    const client = await Client.findOne(query).select('-validationToken');
+    const client = await Client.findOne(query);
     if (!client) {
       return res.status(404).json({ success: false, message: 'Cliente no encontrado' });
     }
@@ -517,7 +518,7 @@ router.post('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_CREATE)
       const { registerPortalUserForClient } = await import('../utils/clientAuthHelper.js');
       await registerPortalUserForClient(client, tenantId, companyId, password);
     } catch (authHelperError) {
-      console.error('Error executing registerPortalUserForClient:', authHelperError);
+      console.error('Error executing registerPortalUserForClient:', stackForLog(authHelperError));
     }
 
     await logAudit(req, {
@@ -530,6 +531,7 @@ router.post('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_CREATE)
     // The data-validation token only travels in the message to the buyer
     const created = client.toObject();
     delete created.validationToken;
+    delete created.validationTokenExpiresAt;
     res.status(201).json({ success: true, data: created });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -548,7 +550,7 @@ router.put('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_EDIT)
       { _id: id, tenantId, companyId },
       { name, idNumber, phone, email, address, behavior },
       { new: true, runValidators: true }
-    ).select('-validationToken');
+    );
 
     if (!client) {
       return res.status(404).json({ success: false, message: 'Cliente no encontrado' });
@@ -560,7 +562,7 @@ router.put('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_EDIT)
       const { syncPortalAccount } = await import('../utils/portalAccount.js');
       portalAccess = await syncPortalAccount(client, { previousEmail: previous?.email });
     } catch (syncError) {
-      console.error('[CLIENT_UPDATE] Could not update the portal account:', syncError.message);
+      console.error('[CLIENT_UPDATE] Could not update the portal account:', errorForLog(syncError));
     }
 
     await logAudit(req, {
@@ -734,7 +736,7 @@ router.post('/resend-welcome/:clientId', companyMiddleware, checkPermission(PERM
     if (!outcome.sent.length && !outcome.held) return res.status(502).json({ success: false, message: outcome.message });
     res.json({ success: true, message: outcome.message, data: { sent: outcome.sent, held: outcome.held } });
   } catch (error) {
-    console.error('Error in resend-welcome:', error);
+    console.error('Error in resend-welcome:', stackForLog(error));
     res.status(500).json({ success: false, message: error.message });
   }
 });

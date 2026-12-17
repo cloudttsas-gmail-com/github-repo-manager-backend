@@ -12,6 +12,7 @@ jest.unstable_mockModule('../src/utils/storage.js', () => ({
 }));
 const { default: app } = await import('../src/app.js');
 const { buildStatementSummary } = await import('../src/services/statementSummary.service.js');
+const { isWithinContactHours, resolveContactPolicy } = await import('../src/services/contactPolicy.service.js');
 const { publicLinkUrl } = await import('../src/utils/publicLinks.js');
 const { generateAccessToken } = await import('../src/utils/jwt.js');
 import UserAccount from '../src/models/UserAccount.js';
@@ -179,7 +180,14 @@ describe('Account statement in every channel', () => {
     // Ley 2300: the panel sends only inside the contact hours. Only Date is faked, timers stay real.
     const ONLY_DATE = { doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] };
     const at = (iso) => { jest.useFakeTimers(ONLY_DATE); jest.setSystemTime(new Date(iso)); };
-    beforeEach(() => at('2026-11-25T10:00:00-05:00')); // a Wednesday morning
+    // The last morning it may send: the quotas are counted from today, so a fixed date stops matching them
+    const lastContactMorning = () => {
+      const day = new Date(Date.now() - DAY);
+      const morning = () => `${day.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' })}T10:00:00-05:00`;
+      while (!isWithinContactHours(new Date(morning()), resolveContactPolicy())) day.setTime(day.getTime() - DAY);
+      return morning();
+    };
+    beforeEach(() => at(lastContactMorning()));
     afterEach(() => jest.useRealTimers());
 
     it('outside the contact hours the panel cannot send it, and says from when it can', async () => {

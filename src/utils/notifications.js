@@ -5,6 +5,7 @@
  */
 
 import { Resend } from 'resend';
+import { errorForLog } from './logPrivacy.js';
 
 const SENDME_API_BASE = 'https://app.sendme123.com/api';
 const SENDME_API_KEY = process.env.SENDME_API_KEY;
@@ -37,18 +38,18 @@ const metaWhatsAppProvider = {
       }
 
       const result = await whatsappService.sendTextMessage(config, to, message);
-      console.log(`[WHATSAPP META SUCCESS] To: ${to}, Message: ${message.substring(0, 30)}...`);
+      console.log('[WHATSAPP META SUCCESS]');
       return { success: true, provider: 'meta', data: result };
     } catch (error) {
-      console.error('[WHATSAPP META ERROR]', error);
+      console.error('[WHATSAPP META ERROR]', errorForLog(error));
       return { success: false, error: error.message };
     }
   }
 };
 
 const dummyWhatsAppProvider = {
-  send: async (to, message) => {
-    console.log(`[WHATSAPP DUMMY PROVIDER] Sending to ${to}: ${message}`);
+  send: async () => {
+    console.log('[WHATSAPP DUMMY PROVIDER] Message not sent');
     return { success: true, provider: 'dummy' };
   },
 };
@@ -62,8 +63,6 @@ const resendEmailProvider = {
         throw new Error('RESEND_API_KEY is not configured');
       }
 
-      console.log(`[EMAIL RESEND ATTEMPT] To: ${to}, Subject: ${subject}`);
-      
       const { data, error } = await getResend().emails.send({
         from: process.env.EMAIL_FROM || 'Recaudos <info@operix.com.co>',
         to: [to],
@@ -75,10 +74,10 @@ const resendEmailProvider = {
         throw error;
       }
 
-      console.log(`[EMAIL RESEND SUCCESS] To: ${to}, ID: ${data?.id}`);
+      console.log(`[EMAIL RESEND SUCCESS] ID: ${data?.id}`);
       return { success: true, provider: 'resend', data };
     } catch (error) {
-      console.error('[EMAIL RESEND ERROR]', error);
+      console.error('[EMAIL RESEND ERROR]', errorForLog(error));
       return { success: false, error: error.message };
     }
   },
@@ -105,21 +104,20 @@ const sendMeEmailProvider = {
       });
 
       const data = await response.json();
-      console.log(`[EMAIL SENDME SUCCESS] To: ${to}, Subject: ${subject}... Response:`, data);
-      
       if (!response.ok) throw new Error(data.message || 'Error from SendMe Email API');
+      console.log('[EMAIL SENDME SUCCESS]');
 
       return { success: true, provider: 'sendme', data };
     } catch (error) {
-      console.error('[EMAIL SENDME ERROR]', error);
+      console.error('[EMAIL SENDME ERROR]', errorForLog(error));
       return { success: false, error: error.message };
     }
   },
 };
 
 const dummyEmailProvider = {
-  send: async (to, subject, htmlMessage) => {
-    console.log(`[EMAIL DUMMY PROVIDER] Sending to ${to}: [${subject}]`);
+  send: async () => {
+    console.log('[EMAIL DUMMY PROVIDER] Email not sent');
     return { success: true, provider: 'dummy' };
   },
 };
@@ -147,7 +145,7 @@ const isNotificationsEnabled = process.env.ENABLE_NOTIFICATIONS === 'true';
  */
 export const sendWhatsApp = async (to, message) => {
   if (!isNotificationsEnabled) {
-    console.log(`[WHATSAPP DISABLED] Would have sent to ${to}: ${message}`);
+    console.log('[WHATSAPP DISABLED] Message not sent');
     return { success: true, provider: 'disabled' };
   }
   const provider = whatsappProviders[activeWhatsAppProvider] || dummyWhatsAppProvider;
@@ -159,7 +157,7 @@ export const sendWhatsApp = async (to, message) => {
  */
 export const sendEmail = async (to, subject, htmlMessage) => {
   if (!isNotificationsEnabled) {
-    console.log(`[EMAIL DISABLED] Would have sent to ${to}: [${subject}]`);
+    console.log('[EMAIL DISABLED] Email not sent');
     return { success: true, provider: 'disabled' };
   }
   const provider = emailProviders[activeEmailProvider] || dummyEmailProvider;

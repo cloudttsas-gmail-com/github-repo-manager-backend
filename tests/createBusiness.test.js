@@ -271,6 +271,32 @@ describe('Create a business for a new or an existing account', () => {
       expect(welcomes[0].passwordLink).toBe(false);
     });
 
+    it('replaces the one of a person who works in another inmobiliaria: whoever created them there may know it, and wrote the phone', async () => {
+      for (const extra of [{}, { passwordCreatedAt: new Date() }]) { // its link may have gone to that phone
+        const { account } = await buyerAccount({ phone: '3001110000', ...extra });
+        await User.updateOne({ accountId: account._id }, { role: 'vendedor' });
+        const hash = await hashOf(account._id);
+        expect((await create({ email: account.email })).body.data).toMatchObject({ needsPassword: true, replacesPassword: true });
+        expect((await reuse(account)).body.data).toMatchObject({ passwordLink: true, passwordReplaced: true });
+        expect(await hashOf(account._id)).not.toBe(hash);
+        const after = await UserAccount.findById(account._id);
+        expect(after.passwordCreatedAt).toBeUndefined();
+        expect(after.phone).not.toBe('3001110000'); // the WhatsApp Operix typed for the new business
+      }
+    });
+
+    it('not the one of an owner, nor of an account of Operix', async () => {
+      const owner = await buyerAccount({ phone: '3001110000' });
+      await User.updateOne({ accountId: owner.account._id }, { role: 'tenant_admin' });
+      const operix = await buyerAccount({ role: 'superadmin' });
+      for (const { account } of [owner, operix]) {
+        const hash = await hashOf(account._id);
+        expect((await reuse(account)).body.data.passwordReplaced).toBe(false);
+        expect(await hashOf(account._id)).toBe(hash);
+      }
+      expect((await UserAccount.findById(owner.account._id)).phone).toBe('3001110000');
+    });
+
     it('a deactivated team access does not count as working in a team', async () => {
       const { account } = await buyerAccount();
       await User.updateOne({ accountId: account._id }, { role: 'vendedor', status: 'inactive' });

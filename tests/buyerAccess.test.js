@@ -13,6 +13,8 @@ import { registerPortalUserForClient } from '../src/utils/clientAuthHelper.js';
 const stamp = Date.now();
 const password = 'Password123!';
 const doc = `9${String(stamp).slice(-9)}`;
+// Someone who bought only in company A: the team of A may edit how they sign in
+const singleDoc = `6${String(stamp).slice(-9)}`;
 
 const bearer = (res) => `Bearer ${res.body.data.accessToken}`;
 
@@ -24,6 +26,7 @@ describe('Buyer access to the portal', () => {
   let b;
   let clientA;
   let clientB;
+  let single;
 
   const signInBuyer = async (pass = doc) => {
     const login = await request(app).post('/api/auth/admin/login').send({ email: doc, password: pass, portal: 'cliente' });
@@ -42,11 +45,13 @@ describe('Buyer access to the portal', () => {
     };
     a = await register('owner-a');
     b = await register('owner-b');
-    // The same person bought in two companies: one client per project, one account
+    // The same person bought in two companies, with the same phone: one client per project, one account
     clientA = await Client.create({ tenantId: a.tenantId, companyId: a.companyId, name: 'Comprador Doble', idNumber: doc, phone: '3001112233' });
     await registerPortalUserForClient(clientA, a.tenantId, a.companyId);
-    clientB = await Client.create({ tenantId: b.tenantId, companyId: b.companyId, name: 'Comprador Doble', idNumber: doc, phone: '3004445566' });
+    clientB = await Client.create({ tenantId: b.tenantId, companyId: b.companyId, name: 'Comprador Doble', idNumber: doc, phone: '+57 300 111 2233' });
     await registerPortalUserForClient(clientB, b.tenantId, b.companyId);
+    single = await Client.create({ tenantId: a.tenantId, companyId: a.companyId, name: 'Comprador Único', idNumber: singleDoc, phone: '3004445566' });
+    await registerPortalUserForClient(single, a.tenantId, a.companyId);
   });
 
   afterAll(async () => {
@@ -58,7 +63,7 @@ describe('Buyer access to the portal', () => {
     await User.deleteMany({ tenantId });
     await Company.deleteMany({ tenantId });
     await Tenant.deleteMany({ _id: tenantId });
-    await UserAccount.deleteMany({ $or: [{ email: /buyeraccess\.test$/ }, { documentoIdentidad: { $in: [doc, `${doc}1`] } }] });
+    await UserAccount.deleteMany({ $or: [{ email: /buyeraccess\.test$/ }, { documentoIdentidad: { $in: [doc, singleDoc, `${singleDoc}1`] } }] });
   });
 
   it('a buyer in the company sign-in is sent to the client portal without spending a code', async () => {
@@ -182,34 +187,34 @@ describe('Buyer access to the portal', () => {
   });
 
   it('editing the client\'s document and email changes how the buyer signs in', async () => {
-    const res = await request(app).put(`/api/clients/${clientA._id}?companyId=${a.companyId}`)
+    const res = await request(app).put(`/api/clients/${single._id}?companyId=${a.companyId}`)
       .set('Authorization', `Bearer ${a.token}`)
-      .send({ name: 'Comprador Doble', idNumber: `${doc}1`, phone: '3001112233', email: `comprador.${stamp}@buyeraccess.test` });
+      .send({ name: 'Comprador Único', idNumber: `${singleDoc}1`, phone: '3004445566', email: `comprador.${stamp}@buyeraccess.test` });
     expect(res.statusCode).toBe(200);
     expect(res.body.portalAccess.skipped).toEqual([]);
-    const account = await UserAccount.findOne({ documentoIdentidad: `${doc}1` });
+    const account = await UserAccount.findOne({ documentoIdentidad: `${singleDoc}1` });
     expect(account).toBeTruthy();
     expect(account.email).toBe(`comprador.${stamp}@buyeraccess.test`);
   });
 
   it('an email that belongs to another account is left alone and reported', async () => {
-    const res = await request(app).put(`/api/clients/${clientA._id}?companyId=${a.companyId}`)
+    const res = await request(app).put(`/api/clients/${single._id}?companyId=${a.companyId}`)
       .set('Authorization', `Bearer ${a.token}`)
-      .send({ name: 'Comprador Doble', idNumber: `${doc}1`, phone: '3001112233', email: `owner-b.${stamp}@buyeraccess.test` });
+      .send({ name: 'Comprador Único', idNumber: `${singleDoc}1`, phone: '3004445566', email: `owner-b.${stamp}@buyeraccess.test` });
     expect(res.statusCode).toBe(200);
     expect(res.body.portalAccess.skipped).toEqual(['email']);
-    const account = await UserAccount.findOne({ documentoIdentidad: `${doc}1` });
+    const account = await UserAccount.findOne({ documentoIdentidad: `${singleDoc}1` });
     expect(account.email).toBe(`comprador.${stamp}@buyeraccess.test`);
   });
 
   it('the client record carries the portal access, and its password changes with the team API', async () => {
-    const record = await request(app).get(`/api/clients/${clientA._id}?companyId=${a.companyId}`).set('Authorization', `Bearer ${a.token}`);
+    const record = await request(app).get(`/api/clients/${single._id}?companyId=${a.companyId}`).set('Authorization', `Bearer ${a.token}`);
     expect(record.statusCode).toBe(200);
     const { userId } = record.body.data.portalAccess;
     const changed = await request(app).put(`/api/admin-users/change-password/${userId}`)
       .set('Authorization', `Bearer ${a.token}`).send({ password: 'DesdeLaFicha2026', companyId: a.companyId });
     expect(changed.statusCode).toBe(200);
-    const account = await UserAccount.findOne({ documentoIdentidad: `${doc}1` }).select('+passwordHash');
+    const account = await UserAccount.findOne({ documentoIdentidad: `${singleDoc}1` }).select('+passwordHash');
     expect(await account.comparePassword('DesdeLaFicha2026')).toBe(true);
 
     const noAccess = await Client.create({ tenantId: a.tenantId, companyId: a.companyId, name: 'Sin portal', idNumber: `Y${stamp}`, phone: '3007776655' });
@@ -221,6 +226,6 @@ describe('Buyer access to the portal', () => {
     const res = await request(app).get(`/api/admin-users/all?companyId=${b.companyId}&limit=50`).set('Authorization', `Bearer ${b.token}`);
     const buyer = res.body.data.users.find((u) => u.role === 'cliente');
     expect(buyer.email).not.toMatch(/@portal\.com$/);
-    expect(buyer.cedula).toBe(`${doc}1`);
+    expect(buyer.cedula).toBe(doc);
   });
 });

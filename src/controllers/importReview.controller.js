@@ -5,6 +5,8 @@ import ImportReviewMark from '../models/ImportReviewMark.js';
 import AppError from '../utils/AppError.js';
 import { actorOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { errorForLog } from '../utils/logPrivacy.js';
+import { syncPortalAccount } from '../utils/portalAccount.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { plain } from '../utils/portfolioSheet.js';
 import {
@@ -305,7 +307,10 @@ export const mergeProjectBuyers = async (req, res, next) => {
     const { tenantId, companyId } = req.user;
     const { keepId, removeIds } = req.body || {};
     const { kept, removed, contracts } = await mergeBuyers({ tenantId, companyId, keepId, removeIds });
-    await logAudit(req, { action: 'MERGE_CLIENTS', module: 'CLIENTS', targetId: kept._id, details: { kept: { name: kept.name, idNumber: kept.idNumber }, removed, contracts } });
+    // The access it may have taken over follows its cédula and email
+    await syncPortalAccount(kept, { previousEmail: removed.find((r) => r.email)?.email })
+      .catch((error) => console.error('[IMPORT_REVIEW] Could not update the portal account:', errorForLog(error)));
+    await logAudit(req, { action: 'MERGE_CLIENTS', module: 'CLIENTS', targetId: kept._id, details: { kept: { name: kept.name, idNumber: kept.idNumber }, removed: removed.map(({ _id, name, idNumber }) => ({ _id, name, idNumber })), contracts } });
     res.json({ success: true, message: `${kept.name} quedó con todos los contratos`, data: { clientId: String(kept._id), contracts } });
   } catch (error) { next(error); }
 };

@@ -1,3 +1,4 @@
+import { isValidationLinkOpen } from '../utils/validationLink.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
 import AppError from '../utils/AppError.js';
 import { whatsappService } from './whatsapp.service.js';
@@ -34,6 +35,7 @@ const noticesOf = (notice) => (notice === 'cuota_por_vencer' ? ['cuota_por_vence
 const prepareHeld = async (doc, company, policy, now) => {
   if (doc.immediate) {
     if (!doc.phone) return { skipReason: 'no_phone' };
+    if (doc.notice === 'validar_datos' && !(await isValidationLinkOpen(doc.values?.validationUrl, company._id))) return { skipReason: 'link_closed' };
     return { phone: doc.phone, name: doc.values?.clientName || doc.values?.name || null, send: doc.notice, values: doc.values || {} };
   }
   return prepareDelivery(doc, company, policy, now);

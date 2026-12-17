@@ -1,3 +1,5 @@
+import { errorForLog, pathForLog, stackForLog } from '../utils/logPrivacy.js';
+
 /**
  * Centralized Error Handler
  * Handles error types, prepares response, and executes external monitoring hooks.
@@ -40,11 +42,11 @@ const errorHandler = (err, req, res, next) => {
   // 3. Centralized Logging & External Monitoring Hook
   const logDetails = {
     timestamp: new Date().toISOString(),
-    path: req.path,
+    path: pathForLog(req.path),
     method: req.method,
     statusCode,
-    message: err.message,
-    ...(process.env.NODE_ENV === 'development' ? { stack: err.stack } : {})
+    message: errorForLog(err),
+    ...(process.env.NODE_ENV === 'development' ? { stack: stackForLog(err) } : {})
   };
 
   // LOG TO CONSOLE (Always)
@@ -53,7 +55,7 @@ const errorHandler = (err, req, res, next) => {
   } else {
     // In production, you would send this to Sentry, Logtail, etc.
     // example: externalMonitor.captureException(err, { extra: logDetails });
-    console.error(`❌ [${logDetails.timestamp}] ${req.method} ${req.path} - ${statusCode}: ${message}`);
+    console.error(`❌ [${logDetails.timestamp}] ${req.method} ${logDetails.path} - ${statusCode}: ${errorForLog(message)}`);
   }
 
   // 4. Send Response

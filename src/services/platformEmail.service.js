@@ -2,6 +2,7 @@ import PlatformMessage from '../models/PlatformMessage.js';
 import { sendEmail } from '../utils/notifications.js';
 import { PASSWORD_SETUP_DAYS } from '../utils/passwordSetup.js';
 import { fillTemplateBody, freeStaleClaim, templateButton } from './platformWhatsapp.service.js';
+import { errorForLog } from '../utils/logPrivacy.js';
 
 /**
  * The email side of Operix's messages to the inmobiliarias (Mensajes a inmobiliarias): the same text
@@ -114,7 +115,7 @@ export const sendPlatformEmail = async ({ to, templateName, values = {}, context
     const write = claim
       ? PlatformMessage.updateOne({ _id: claim._id }, { $set: { status, ...extra }, ...(free ? { $unset: { dedupeKey: 1 } } : {}) })
       : PlatformMessage.create({ ...base, status, ...extra });
-    return write.catch((error) => console.error('[PLATFORM EMAIL] message not recorded:', error.message));
+    return write.catch((error) => console.error('[PLATFORM EMAIL] message not recorded:', errorForLog(error)));
   };
   try {
     const { subject, html } = platformEmail(templateName, values, { unsubscribeUrl, businessType });

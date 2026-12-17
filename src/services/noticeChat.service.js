@@ -5,6 +5,7 @@ import { whatsappService } from './whatsapp.service.js';
 import { CLIENT_NOTICES } from './clientNoticeExclusions.service.js';
 import { switchKeyOf } from './noticeSwitches.service.js';
 import { templateSendParts } from '../utils/whatsappMessage.js';
+import { errorForLog } from '../utils/logPrivacy.js';
 
 /** What the chat list shows of a notice. */
 const CHAT_LABELS = {
@@ -73,7 +74,7 @@ export const recordNoticeInChat = async ({ company, to, notice, templateName, la
     await conversation.save();
     return message;
   } catch (error) {
-    console.error(`[WHATSAPP NOTICE] ${notice} went out but was not kept in the chat:`, error.message);
+    console.error(`[WHATSAPP NOTICE] ${notice} went out but was not kept in the chat:`, errorForLog(error));
     return null;
   }
 };

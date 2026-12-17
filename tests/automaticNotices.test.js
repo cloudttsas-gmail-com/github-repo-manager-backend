@@ -25,6 +25,7 @@ import {
 } from '../src/services/automaticNotices.service.js';
 import { DEFAULT_TEMPLATES, quotaNumberText, sendCompanyNotice } from '../src/services/whatsappTemplates.service.js';
 import { projectAccountants } from '../src/services/commission.service.js';
+import { registerPortalUserForClient, resendWelcomeNotification } from '../src/utils/clientAuthHelper.js';
 import { mediaMessageText } from '../src/controllers/whatsapp.controller.js';
 
 const stamp = Date.now();
@@ -460,6 +461,22 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
     }
   });
 
+  it('a new buyer gets the welcome by WhatsApp, with the address of their project', async () => {
+    const client = await Client.create({ tenantId: org.tenantId, companyId: org.companyId, name: 'Comprador nuevo', idNumber: `NEW${stamp}`, phone: '3002220041' });
+    sent.length = 0;
+    await registerPortalUserForClient(client, org.tenantId, org.companyId);
+    expect(sent.map((x) => x.name)).toEqual(['operix_bienvenida']);
+    expect(JSON.stringify(sent[0].components)).toContain(`notices-${stamp}`);
+  });
+
+  it('asking the buyer to confirm the data sends a link of this project', async () => {
+    const client = await Client.findOne({ tenantId: org.tenantId, phone: '3002220041' });
+    sent.length = 0;
+    await resendWelcomeNotification(client, org.tenantId, org.companyId);
+    expect(sent.map((x) => x.name)).toEqual(['operix_validar_datos']);
+    expect(JSON.stringify(sent[0].components)).toContain(client.validationToken);
+  });
+
   it('keeps the reminders of the queue in the chat of their buyer', async () => {
     const reminder = await ScheduledNotice.findOne({ clientId: buyers.soon.client._id, status: 'sent', notice: 'cuota_por_vencer' }).lean();
     const message = await Message.findOne({ waId: reminder.waMessageId }).lean();
@@ -482,6 +499,17 @@ describe('Automatic WhatsApp notices (plan, reminders, rejected payment)', () =>
       expect(held.statusCode).toBe(200);
       expect(held.body.data).toEqual({ sent: [], held: true });
       expect(held.body.message).toBe('El WhatsApp no salió: este proyecto tiene apagado el aviso. Quedó en Plantillas WA › «Enviar manualmente».');
+
+      // It waits for the team as long as its link opens: one that expired, or was used, is not sent
+      const waiting = async () => (await auth(request(app).get(`/api/whatsapp/notices/validar_datos/held?${q}`))).body.data;
+      const { items } = await waiting();
+      expect(items.map((i) => i.clientId)).toEqual([String(client._id)]);
+      await Client.updateOne({ _id: client._id }, { validationTokenExpiresAt: new Date(Date.now() - 1000) });
+      sent.length = 0;
+      const byHand = await auth(request(app).post(`/api/whatsapp/notices/validar_datos/held/send?${q}`)).send({ ids: [items[0].id] });
+      expect(byHand.body.data.results).toEqual([{ id: items[0].id, result: 'skipped', reason: 'link_closed' }]);
+      expect(sent).toHaveLength(0);
+      expect((await waiting()).items).toHaveLength(0);
     } finally {
       await auth(request(app).put(`/api/whatsapp/notices/validar_datos?${q}`)).send({ enabled: true });
       await ScheduledNotice.updateMany({ companyId: org.companyId, status: 'held' }, { status: 'skipped', skipReason: 'test' });

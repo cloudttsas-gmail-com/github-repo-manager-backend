@@ -1,5 +1,6 @@
 import CommissionPlan from '../models/CommissionPlan.js';
 import AppError from '../utils/AppError.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 /**
  * Only the newest active plan generates commissions, so a project keeps one active plan: turning one
@@ -132,7 +133,7 @@ export const createCommissionPlan = async (req, res, next) => {
       const { syncRetroactiveCommissions } = await import('../services/commission.service.js');
       await syncRetroactiveCommissions({ tenantId, companyId });
     } catch (syncErr) {
-      console.error('[COMMISSION_PLAN] Error auto-syncing commissions:', syncErr);
+      console.error('[COMMISSION_PLAN] Error auto-syncing commissions:', stackForLog(syncErr));
     }
 
     res.status(201).json({
@@ -176,7 +177,7 @@ export const updateCommissionPlan = async (req, res, next) => {
       const { syncRetroactiveCommissions } = await import('../services/commission.service.js');
       await syncRetroactiveCommissions({ tenantId, companyId });
     } catch (syncErr) {
-      console.error('[COMMISSION_PLAN] Error auto-syncing commissions on update:', syncErr);
+      console.error('[COMMISSION_PLAN] Error auto-syncing commissions on update:', stackForLog(syncErr));
     }
 
     res.json({

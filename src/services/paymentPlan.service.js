@@ -30,6 +30,7 @@ import {
   addDays,
 } from './paymentPlanRules.js';
 import { rememberSaturdayPayment } from './businessCalendar.service.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 const SIGNED_STATUSES = ['firmado', 'con_otrosi'];
 const formatDate = (date) => (date ? toISODate(toCalendarDate(date)) : null);
@@ -103,7 +104,7 @@ const sendUpdatedPlan = async ({ contract, tenantId, companyId, reason }) => {
     const { sendPaymentPlanEmail } = await import('../utils/clientAuthHelper.js');
     await sendPaymentPlanEmail(client, quotas, contract, companyId, reason);
   } catch (error) {
-    console.error('[PAYMENT_PLAN] Error sending the updated plan:', error);
+    console.error('[PAYMENT_PLAN] Error sending the updated plan:', stackForLog(error));
   }
 };
 
@@ -188,7 +189,7 @@ export const recalculatePlanAfterInitialPayment = async ({ contractId, tenantId,
     await sendUpdatedPlan({ contract, tenantId, companyId, reason: 'completaste el pago de tu cuota inicial y tus cuotas ordinarias se ajustaron a esa fecha' });
     return { initialEnd: result.initialEnd, changes };
   } catch (error) {
-    console.error('[PAYMENT_PLAN] Error recalculating the plan after the initial payment:', error);
+    console.error('[PAYMENT_PLAN] Error recalculating the plan after the initial payment:', stackForLog(error));
     return null;
   }
 };

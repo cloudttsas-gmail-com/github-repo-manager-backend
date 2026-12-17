@@ -5,6 +5,7 @@ import { businessTypeOf } from '../config/businessTypes.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { validatePricing } from '../services/pricingRules.js';
 import { loadPlans } from '../services/pricing.service.js';
+import { companyFor } from '../utils/companyView.js';
 
 /**
  * Get all companies for the current tenant.
@@ -48,7 +49,7 @@ export const getCompanies = async (req, res, next) => {
 
     res.json({
       success: true,
-      data: { companies },
+      data: { companies: companies.map((company) => companyFor(req.user, company)) },
     });
   } catch (error) {
     next(error);
@@ -92,7 +93,7 @@ export const getCompany = async (req, res, next) => {
 
     res.json({
       success: true,
-      data: { company },
+      data: { company: companyFor(req.user, company) },
     });
   } catch (error) {
     next(error);

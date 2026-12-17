@@ -6,6 +6,7 @@ import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { simulateScheduleAdjustment, applyScheduleAdjustment, generateContractSchedule } from '../services/paymentSchedule.service.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 const router = express.Router();
 
@@ -34,7 +35,7 @@ router.post('/simulate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
 
     return res.json({ success: true, data: simulation });
   } catch (error) {
-    console.error('[PAYMENT_SCHEDULE] Error simulating:', error);
+    console.error('[PAYMENT_SCHEDULE] Error simulating:', stackForLog(error));
     return res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -71,7 +72,7 @@ router.post('/apply', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_EDI
 
     return res.json({ success: true, message: result.message });
   } catch (error) {
-    console.error('[PAYMENT_SCHEDULE] Error applying adjustment:', error);
+    console.error('[PAYMENT_SCHEDULE] Error applying adjustment:', stackForLog(error));
     return res.status(error.statusCode || 500).json({ success: false, message: error.message });
   }
 });
@@ -136,7 +137,7 @@ router.post('/generate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
 
     return res.json({ success: true, message: result.message, data: result });
   } catch (error) {
-    console.error('[PAYMENT_SCHEDULE] Error generating schedule:', error);
+    console.error('[PAYMENT_SCHEDULE] Error generating schedule:', stackForLog(error));
     return res.status(error.statusCode || 500).json({ success: false, message: error.message });
   }
 });

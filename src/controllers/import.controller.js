@@ -30,6 +30,7 @@ import {
 import {
   applyColumnUpdate, columnCatalog, parseColumnUpdateOptions, planColumnUpdate, planResponse,
 } from '../services/columnUpdate.service.js';
+import { errorForLog, stackForLog } from '../utils/logPrivacy.js';
 
 const quotaSlot = (q) => `${q.contract}|${q.type}|${q.number}`;
 
@@ -342,7 +343,7 @@ export const importExcel = async (req, res) => {
     });
     res.status(status).json(body);
   } catch (error) {
-    console.error('Import controller error:', error);
+    console.error('Import controller error:', stackForLog(error));
     res.status(500).json({
       success: false,
       message: 'Error al procesar el archivo Excel',
@@ -690,7 +691,7 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
 
       summary.rowsProcessed++;
     } catch (err) {
-      console.error(`Error processing row ${rowNum}:`, err);
+      console.error(`Error processing row ${rowNum}:`, stackForLog(err));
       errors.push(`Fila ${rowNum}: ${err.message}`);
     }
   }
@@ -871,7 +872,7 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
   try {
     await recordImportIssues({ tenantId, companyId, file: fileName, errors, warnings, rows: readRows, buyers: fileBuyers, special: specialIssues });
   } catch (issuesError) {
-    console.error('[IMPORT] The issues of the file were not saved:', issuesError.message);
+    console.error('[IMPORT] The issues of the file were not saved:', errorForLog(issuesError));
   }
 
   return {
@@ -1168,7 +1169,7 @@ export const exportExcel = async (req, res) => {
     console.log('--- Exportación completada con éxito ---');
     
   } catch (error) {
-    console.error('Export error:', error);
+    console.error('Export error:', stackForLog(error));
     res.status(500).json({ 
       success: false, 
       message: 'Error al exportar datos del sistema', 
@@ -1273,7 +1274,7 @@ export const downloadTemplate = async (req, res) => {
     res.send(buffer);
     
   } catch (error) {
-    console.error('Template error:', error);
+    console.error('Template error:', stackForLog(error));
     res.status(500).json({ 
       success: false, 
       message: 'Error al generar la plantilla', 
@@ -1325,7 +1326,7 @@ export const downloadLotsOnlyTemplate = async (req, res) => {
     res.setHeader('Content-Disposition', `attachment; filename=${fileName}`);
     res.send(buffer);
   } catch (error) {
-    console.error('Template error:', error);
+    console.error('Template error:', stackForLog(error));
     res.status(500).json({ 
       success: false, 
       message: 'Error al generar la plantilla de lotes', 
@@ -1540,7 +1541,7 @@ export const importLotsOnly = async (req, res) => {
 
         summary.rowsProcessed++;
       } catch (err) {
-        console.error(`Error processing lot row ${rowNum}:`, err);
+        console.error(`Error processing lot row ${rowNum}:`, stackForLog(err));
         errors.push(`Fila ${rowNum}: ${err.message}`);
       }
     }
@@ -1557,7 +1558,7 @@ export const importLotsOnly = async (req, res) => {
       warnings,
     });
   } catch (error) {
-    console.error('Import lots error:', error);
+    console.error('Import lots error:', stackForLog(error));
     res.status(500).json({
       success: false,
       message: 'Error al procesar el archivo de lotes',

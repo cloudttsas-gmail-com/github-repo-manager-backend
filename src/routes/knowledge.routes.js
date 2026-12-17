@@ -1,15 +1,23 @@
 import express from 'express';
 import KnowledgeBase from '../models/KnowledgeBase.js';
-import { protect } from '../middleware/auth.js';
+import { protect, checkPermission, teamOnly } from '../middleware/auth.js';
+import { PERMISSIONS } from '../config/permissions.js';
+import { escapeRegex } from '../utils/regex.js';
+import { logAudit } from '../utils/auditLogger.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 const router = express.Router();
 
 router.use(protect);
+router.use(teamOnly);
 router.use(tenantMiddleware);
 router.use(requireBusinessType('real_estate'));
+
+// The whole team reads the answers; whoever runs the collection writes them
+const canWrite = checkPermission(PERMISSIONS.COBRANZA_CAMPAIGNS);
 
 /**
  * GET /api/knowledge?companyId=xxx&categoria=pagos&search=...
@@ -31,11 +39,8 @@ router.get('/', companyMiddleware, async (req, res) => {
       filter.activo = req.query.activo === 'true';
     }
     if (req.query.search) {
-      filter.$or = [
-        { pregunta: { $regex: req.query.search, $options: 'i' } },
-        { respuesta: { $regex: req.query.search, $options: 'i' } },
-        { keywords: { $regex: req.query.search, $options: 'i' } },
-      ];
+      const pattern = { $regex: escapeRegex(String(req.query.search)), $options: 'i' };
+      filter.$or = [{ pregunta: pattern }, { respuesta: pattern }, { keywords: pattern }];
     }
 
     const [entries, total] = await Promise.all([
@@ -48,7 +53,7 @@ router.get('/', companyMiddleware, async (req, res) => {
       data: { entries, total, page, limit, totalPages: Math.ceil(total / limit) },
     });
   } catch (error) {
-    console.error('Error listando base de conocimiento:', error);
+    console.error('Error listando base de conocimiento:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al listar la base de conocimiento.' });
   }
 });
@@ -57,7 +62,7 @@ router.get('/', companyMiddleware, async (req, res) => {
  * POST /api/knowledge?companyId=xxx
  * Crea una entrada en la base de conocimiento de la empresa.
  */
-router.post('/', companyMiddleware, async (req, res) => {
+router.post('/', canWrite, companyMiddleware, async (req, res) => {
   try {
     const { tenantId, companyId } = req.user;
     const { pregunta, respuesta, keywords, categoria, activo } = req.body;
@@ -76,9 +81,10 @@ router.post('/', companyMiddleware, async (req, res) => {
       activo: activo !== undefined ? activo : true,
     });
 
+    await logAudit(req, { action: 'CREATE_KNOWLEDGE', module: 'KNOWLEDGE', targetId: String(entry._id), details: { pregunta: entry.pregunta } });
     res.status(201).json({ success: true, data: { entry } });
   } catch (error) {
-    console.error('Error creando entrada de conocimiento:', error);
+    console.error('Error creando entrada de conocimiento:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al crear la entrada.' });
   }
 });
@@ -87,7 +93,7 @@ router.post('/', companyMiddleware, async (req, res) => {
  * PUT /api/knowledge/:id?companyId=xxx
  * Actualiza una entrada de la empresa.
  */
-router.put('/:id', companyMiddleware, async (req, res) => {
+router.put('/:id', canWrite, companyMiddleware, async (req, res) => {
   try {
     const { tenantId, companyId } = req.user;
     const entry = await KnowledgeBase.findOne({ _id: req.params.id, tenantId, companyId });
@@ -104,9 +110,10 @@ router.put('/:id', companyMiddleware, async (req, res) => {
     if (activo !== undefined) entry.activo = activo;
 
     await entry.save();
+    await logAudit(req, { action: 'UPDATE_KNOWLEDGE', module: 'KNOWLEDGE', targetId: String(entry._id), details: { pregunta: entry.pregunta } });
     res.json({ success: true, data: { entry } });
   } catch (error) {
-    console.error('Error actualizando entrada de conocimiento:', error);
+    console.error('Error actualizando entrada de conocimiento:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al actualizar la entrada.' });
   }
 });
@@ -115,7 +122,7 @@ router.put('/:id', companyMiddleware, async (req, res) => {
  * DELETE /api/knowledge/:id?companyId=xxx
  * Elimina una entrada de la empresa.
  */
-router.delete('/:id', companyMiddleware, async (req, res) => {
+router.delete('/:id', canWrite, companyMiddleware, async (req, res) => {
   try {
     const { tenantId, companyId } = req.user;
     const entry = await KnowledgeBase.findOneAndDelete({ _id: req.params.id, tenantId, companyId });
@@ -124,9 +131,10 @@ router.delete('/:id', companyMiddleware, async (req, res) => {
       return res.status(404).json({ error: 'Entrada no encontrada.' });
     }
 
+    await logAudit(req, { action: 'DELETE_KNOWLEDGE', module: 'KNOWLEDGE', targetId: String(entry._id), details: { pregunta: entry.pregunta } });
     res.json({ success: true, message: 'Entrada eliminada correctamente.' });
   } catch (error) {
-    console.error('Error eliminando entrada de conocimiento:', error);
+    console.error('Error eliminando entrada de conocimiento:', stackForLog(error));
     res.status(500).json({ error: 'Ocurrió un error al eliminar la entrada.' });
   }
 });

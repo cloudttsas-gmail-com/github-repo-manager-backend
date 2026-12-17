@@ -17,7 +17,10 @@ import { PERMISSIONS, canAssignRole, canManageMember, hasPermission } from '../c
 import { normalizeDocumentNumber, DOCUMENT_ERROR, NO_ACCESS_LABEL } from '../utils/teamProfile.js';
 import { sendTeamAccess, accessBlock } from '../services/teamAccess.service.js';
 import { isPlatformAccount, PLATFORM_ACCOUNT_ERROR } from '../utils/platformAccount.js';
+import { isSamePhone, opensAnotherTenant, SHARED_ACCOUNT_ERROR } from '../utils/sharedAccount.js';
+import { INVITATION_PENDING_ERROR, invitationTo } from '../utils/teamInvitation.js';
 import { issueEmailChange, emailChangePath, emailNotice, escapeHtml, appUrl, EMAIL_CHANGE_HOURS } from '../utils/emailChange.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 /**
  * The cédula sent for a member: { value } normalized ('' clears it), or { error } when it is not a
@@ -33,10 +36,22 @@ const checkDocumentNumber = async (tenantId, raw, exceptMembershipId) => {
   return { value };
 };
 
+const INTERNAL_EMAIL_ERROR = 'Ese correo es interno de Operix y no recibe mensajes. Escribe el correo de la persona.';
+
 /** What the team screen shows of a member's access: a profile without access is marked. */
 const accessFields = (account) => (account?.noAccess
   ? { profileIncomplete: true, accessLabel: NO_ACCESS_LABEL }
   : { profileIncomplete: false });
+
+/**
+ * What the team sees of the person of a membership. Until an invitation is accepted, only the email
+ * the team wrote: the rest is of an account of someone who does not work with them yet.
+ */
+const personFields = (membership, account) => {
+  const email = visibleEmail(account.email);
+  if (membership.invitedEmail) return { email: membership.invitedEmail, fullName: membership.invitedEmail, phone: '', invitationPending: true };
+  return { email, fullName: account.fullName, phone: account.phone || '' };
+};
 
 /**
  * Get all users (memberships) within the current tenant.
@@ -65,7 +80,7 @@ export const getAllUsers = async (req, res, next) => {
     // Search by email, name, the account's document or the member's cédula
     const pattern = search ? new RegExp(escapeRegex(String(search)), 'i') : null;
     memberships = memberships.filter((m) => m.accountId !== null && (!pattern || [
-      visibleEmail(m.accountId.email), m.accountId.fullName, m.accountId.documentoIdentidad, m.documentNumber,
+      ...(m.invitedEmail ? [m.invitedEmail] : [visibleEmail(m.accountId.email), m.accountId.fullName, m.accountId.documentoIdentidad]), m.documentNumber,
     ].some((value) => value && pattern.test(value))));
 
     const total = memberships.length;
@@ -87,16 +102,14 @@ export const getAllUsers = async (req, res, next) => {
       id: m._id,
       accountId: m.accountId._id,
       // A buyer without email has an internal placeholder; the team sees the document instead
-      email: visibleEmail(m.accountId.email),
+      ...personFields(m, m.accountId),
       ...(m.role === 'cliente' ? { cedula: m.accountId.documentoIdentidad || '' } : {}),
-      fullName: m.accountId.fullName,
-      phone: m.accountId.phone || '',
       documentNumber: m.documentNumber || '',
       ...accessFields(m.accountId),
       role: m.role,
       status: m.status,
       accountStatus: m.accountId.status,
-      lastLogin: m.accountId.lastLogin,
+      lastLogin: m.invitedEmail ? undefined : m.accountId.lastLogin,
       createdAt: m.createdAt,
       companies: projectsOf.get(String(m._id)) || [],
     }));
@@ -193,7 +206,8 @@ const canAssignCompanies = async (reqUser, companyIds) => {
 
 /**
  * Invite / create a new user within the current tenant.
- * If email already has a UserAccount → only create the membership.
+ * If email already has a UserAccount → only an invitation, that the person accepts with the link sent to
+ * that email (utils/teamInvitation.js): `access` says how it went.
  * If not → create UserAccount + User.
  */
 export const createUser = async (req, res, next) => {
@@ -228,6 +242,7 @@ export const createUser = async (req, res, next) => {
 
     // Check if a membership already exists in this tenant for this email
     let account = await UserAccount.findOne({ email });
+    let invitation = {};
 
     if (account) {
       // Check if membership already exists
@@ -244,6 +259,9 @@ export const createUser = async (req, res, next) => {
       if (req.user.role !== 'superadmin' && await isPlatformAccount(account)) {
         return next(new AppError('Ese correo no se puede agregar a esta empresa.', 403));
       }
+      // An internal address (a buyer without email, a profile without access) never gets the link
+      if (accessBlock(account)) return next(new AppError(INTERNAL_EMAIL_ERROR, 400));
+      invitation = await invitationTo(account);
     } else {
       // Create new UserAccount
       if (!password || password.length < 8) {
@@ -257,17 +275,12 @@ export const createUser = async (req, res, next) => {
         phone,
       });
     }
-    // An account that already exists (another inmobiliaria) keeps its mobile unless it had none
-    if (phone && !account.phone) {
-      account.phone = phone;
-      await account.save({ validateBeforeSave: false });
-    }
-
     // Create membership
     const membership = await User.create({
       accountId: account._id,
       tenantId,
       role,
+      ...invitation,
       ...(documentNumber.value ? { documentNumber: documentNumber.value } : {}),
     });
 
@@ -284,19 +297,22 @@ export const createUser = async (req, res, next) => {
       await UserCompany.insertMany(assignments);
     }
 
+    const access = membership.invitedEmail
+      ? await sendTeamAccess({ membership, account, actor: req.user, companyId: companyIds[0] || req.query.companyId })
+      : undefined;
+
     res.status(201).json({
       success: true,
       data: {
         user: {
           id: membership._id,
           accountId: account._id,
-          email: account.email,
-          fullName: account.fullName,
-          phone: account.phone || '',
+          ...personFields(membership, account),
           documentNumber: membership.documentNumber || '',
           role: membership.role,
           status: membership.status,
         },
+        ...(access ? { access } : {}),
       },
     });
   } catch (error) {
@@ -306,10 +322,11 @@ export const createUser = async (req, res, next) => {
 
 /**
  * Completes a profile without access with its email: the account takes the real email (or, when
- * another account already uses it and it is not on this team, the membership moves to that account
- * and the placeholder is deleted). Returns the account the membership points at, or an AppError.
+ * another account already uses it and it is not on this team, the membership moves to that account,
+ * as an invitation like in createUser, and the placeholder is deleted). Returns the account the
+ * membership points at, or an AppError.
  */
-const completeProfileEmail = async (membership, email) => {
+const completeProfileEmail = async (membership, email, actor) => {
   const placeholder = membership.accountId;
   const existing = await UserAccount.findOne({ email, _id: { $ne: placeholder._id } });
   if (!existing) {
@@ -321,9 +338,11 @@ const completeProfileEmail = async (membership, email) => {
   if (await User.exists({ accountId: existing._id, tenantId: membership.tenantId })) {
     return new AppError('Ese correo ya es de otra persona del equipo', 409);
   }
-  if (placeholder.phone && !existing.phone) existing.phone = placeholder.phone;
-  await existing.save({ validateBeforeSave: false });
-  membership.accountId = existing._id;
+  if (actor.role !== 'superadmin' && await isPlatformAccount(existing)) {
+    return new AppError('Ese correo no se puede agregar a esta empresa.', 403);
+  }
+  if (accessBlock(existing)) return new AppError(INTERNAL_EMAIL_ERROR, 400);
+  membership.set({ accountId: existing._id, ...(await invitationTo(existing)) });
   await membership.save();
   await UserAccount.deleteOne({ _id: placeholder._id, noAccess: true });
   return existing;
@@ -432,6 +451,9 @@ export const updateUser = async (req, res, next) => {
       return next(new AppError('No puedes asignar ese rol', 403));
     }
 
+    // Only the person accepts, with the link sent to their email
+    if (membership.invitedEmail && status === 'active') return next(new AppError(INVITATION_PENDING_ERROR, 400));
+
     // Projects to take away from the member (only ones the requester may assign)
     const { removeCompanyIds } = req.body;
     if (removeCompanyIds !== undefined && (!Array.isArray(removeCompanyIds) || !(await canAssignCompanies(req.user, removeCompanyIds)))) {
@@ -470,8 +492,24 @@ export const updateUser = async (req, res, next) => {
       }
     }
 
+    // The app sends the name and phone with every edit: only a real change counts, and never on the
+    // account of someone who has not accepted yet
+    const invited = Boolean(membership.invitedEmail);
+    const renamed = !invited && Boolean(fullName) && fullName !== account?.fullName;
+    const newPhone = !invited && phone !== undefined && phone !== (account?.phone || '') && !isSamePhone(phone, account?.phone);
+    if ((renamed || newPhone) && !isSelf && req.user.role !== 'superadmin' && await opensAnotherTenant(account?._id, tenantId)) {
+      return next(new AppError(SHARED_ACCOUNT_ERROR, 403));
+    }
+
+    // A buyer who joins the team is invited too: their password may still be the document
+    const joinsTeam = membership.role === 'cliente' && Boolean(role) && role !== 'cliente';
+    if (joinsTeam && accessBlock(account)) {
+      return next(new AppError('Para pasar a esta persona al equipo, escribe primero su correo en su ficha de cliente: ahí le llega el enlace para crear su contraseña.', 400));
+    }
+
     if (role) membership.role = role;
     if (status) membership.status = status;
+    if (joinsTeam) membership.set(await invitationTo(account));
     if (documentNumber.value !== undefined) membership.documentNumber = documentNumber.value || undefined;
     await membership.save();
 
@@ -509,9 +547,9 @@ export const updateUser = async (req, res, next) => {
     }
 
     // Update fullName on the account if provided
-    if ((fullName || phone !== undefined) && membership.accountId) {
-      if (fullName) membership.accountId.fullName = fullName;
-      if (phone !== undefined) membership.accountId.phone = phone;
+    if ((renamed || newPhone) && membership.accountId) {
+      if (renamed) membership.accountId.fullName = fullName;
+      if (newPhone) membership.accountId.phone = phone;
       await membership.accountId.save({ validateBeforeSave: false });
     }
 
@@ -519,7 +557,7 @@ export const updateUser = async (req, res, next) => {
     let access;
     let current = membership.accountId;
     if (email && current?.noAccess) {
-      const completed = await completeProfileEmail(membership, email);
+      const completed = await completeProfileEmail(membership, email, req.user);
       if (completed instanceof AppError) return next(completed);
       current = completed;
       await logAudit(req, {
@@ -528,18 +566,18 @@ export const updateUser = async (req, res, next) => {
         targetId: membership._id,
         details: { email: current.email, by: req.user.role === 'superadmin' ? 'operix' : 'project' },
       });
+    }
+    if (email || (joinsTeam && membership.invitedEmail)) {
       access = await sendTeamAccess({ membership, account: current, actor: req.user, companyId: req.body.companyId || req.query.companyId });
     }
 
     res.json({
       success: true,
-      ...(access ? { message: 'Perfil completado' } : {}),
+      ...(email ? { message: 'Perfil completado' } : {}),
       data: {
         user: {
           id: membership._id,
-          email: visibleEmail(current.email),
-          fullName: current.fullName,
-          phone: current.phone || '',
+          ...personFields(membership, current),
           documentNumber: membership.documentNumber || '',
           ...accessFields(current),
           role: membership.role,
@@ -623,6 +661,11 @@ export const changeUserPassword = async (req, res, next) => {
     }
     if (account.noAccess) {
       return next(new AppError('Este perfil no tiene acceso: completa su correo y su WhatsApp y Operix le envía el enlace para crear su contraseña', 400));
+    }
+
+    if (membership.invitedEmail) return next(new AppError(INVITATION_PENDING_ERROR, 403));
+    if (req.user.role !== 'superadmin' && await opensAnotherTenant(account._id, tenantId)) {
+      return next(new AppError(SHARED_ACCOUNT_ERROR, 403));
     }
 
     account.passwordHash = password;
@@ -929,7 +972,7 @@ export const uploadProfileImage = async (req, res, next) => {
       try {
         await deleteFromR2(account.profileImage);
       } catch (err) {
-        console.error('Error deleting old profile image:', err);
+        console.error('Error deleting old profile image:', stackForLog(err));
       }
     }
 

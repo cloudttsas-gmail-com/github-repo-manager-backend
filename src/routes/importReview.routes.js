@@ -1,5 +1,5 @@
 import express from 'express';
-import { protect, checkPermission } from '../middleware/auth.js';
+import { protect, checkPermission, teamOnly } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
@@ -13,6 +13,7 @@ import {
 const router = express.Router();
 
 router.use(protect);
+router.use(teamOnly);
 router.use(tenantMiddleware);
 router.use(requireBusinessType('real_estate'));
 router.use(companyMiddleware);

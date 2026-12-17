@@ -25,6 +25,7 @@ import { parsePositiveAmount } from '../utils/math.js';
 import { escapeRegex } from '../utils/regex.js';
 import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
 import { assertContractOpen, assertQuotaOpen } from '../services/contractTermination.service.js';
+import { errorForLog, stackForLog } from '../utils/logPrivacy.js';
 
 const SELLER_ROLES = ['vendedor', 'ejecutivo_comercial', 'agent'];
 
@@ -405,7 +406,7 @@ export const approvePayment = async (req, res, next) => {
       const { evaluateCommissionMilestones } = await import('../services/commission.service.js');
       await evaluateCommissionMilestones({ contractId: claimed.contractId, tenantId, companyId });
     } catch (commissionError) {
-      console.error('[LOG][APPROVE_PAYMENT] Error evaluando hitos de comisión:', commissionError);
+      console.error('[LOG][APPROVE_PAYMENT] Error evaluando hitos de comisión:', stackForLog(commissionError));
     }
 
     // Send notifications
@@ -413,7 +414,7 @@ export const approvePayment = async (req, res, next) => {
       const { sendConsolidatedPaymentNotifications } = await import('../utils/consolidatedNotifications.js');
       await sendConsolidatedPaymentNotifications(req, applied.map((entry) => entry.quotaId), companyId, claimed);
     } catch (notificationError) {
-      console.error('[LOG][APPROVE_PAYMENT] Error al enviar notificaciones consolidadas:', notificationError);
+      console.error('[LOG][APPROVE_PAYMENT] Error al enviar notificaciones consolidadas:', stackForLog(notificationError));
     }
 
     // «Alarma: para requerimiento»: the contract may have got current or fallen behind
@@ -436,7 +437,7 @@ export const approvePayment = async (req, res, next) => {
       data: { unappliedAmount: unapplied, lateInterestPaid: claimed.lateInterestPaid || 0 },
     });
   } catch (error) {
-    console.error('[LOG][APPROVE_PAYMENT] Error crítico en aprobación:', error);
+    console.error('[LOG][APPROVE_PAYMENT] Error crítico en aprobación:', stackForLog(error));
     next(error);
   }
 };
@@ -452,7 +453,7 @@ const revokeCommissionsAfterRevert = async ({ attempt, tenantId, companyId, entr
       revertedQuotaIds: (entries || []).map((e) => e.quotaId?._id || e.quotaId).filter(Boolean),
     });
   } catch (commissionError) {
-    console.error('[LOG][COMMISSIONS] Error revisando comisiones tras revertir un pago:', commissionError);
+    console.error('[LOG][COMMISSIONS] Error revisando comisiones tras revertir un pago:', stackForLog(commissionError));
     return { revoked: [], toReview: [] };
   }
 };
@@ -513,7 +514,7 @@ export const rejectPayment = async (req, res, next) => {
       const { queueRejectedPaymentNotice } = await import('../services/automaticNotices.service.js');
       await queueRejectedPaymentNotice(claimed);
     } catch (noticeError) {
-      console.error('[LOG][PAYMENTS] Error queuing the rejected payment notice:', noticeError.message);
+      console.error('[LOG][PAYMENTS] Error queuing the rejected payment notice:', errorForLog(noticeError));
     }
 
     // «Alarma: para requerimiento»: the contract may have got current or fallen behind
@@ -557,11 +558,6 @@ export const registerManualPayment = async (req, res, next) => {
 
     console.log('[LOG][REGISTER_MANUAL_PAYMENT] Solicitud de pago manual recibida:', {
       quotaId,
-      amount,
-      bank,
-      observations,
-      paymentDate,
-      fechaPago,
       paymentMethod,
       tenantId,
       companyId,
@@ -623,7 +619,6 @@ export const registerManualPayment = async (req, res, next) => {
     if (file) {
       const { uploadToR2 } = await import('../utils/storage.js');
       captureUrl = await uploadToR2(file, 'payments');
-      console.log('[LOG][REGISTER_MANUAL_PAYMENT] Archivo subido exitosamente:', captureUrl);
     }
 
     console.log('[LOG][REGISTER_MANUAL_PAYMENT] Fecha determinada para registro de pago:', finalPaymentDate);
@@ -681,7 +676,7 @@ export const registerManualPayment = async (req, res, next) => {
         approvedAt: new Date()
       });
     } catch (attemptError) {
-      console.error('[LOG][REGISTER_MANUAL_PAYMENT] Error creating PaymentAttempt:', attemptError);
+      console.error('[LOG][REGISTER_MANUAL_PAYMENT] Error creating PaymentAttempt:', stackForLog(attemptError));
     }
 
     // Initial quota fully paid: the ordinary quotas follow its completion date (new plan rules only)
@@ -691,7 +686,7 @@ export const registerManualPayment = async (req, res, next) => {
       const { sendConsolidatedPaymentNotifications } = await import('../utils/consolidatedNotifications.js');
       await sendConsolidatedPaymentNotifications(req, quotasToRecord.map((entry) => entry.quotaId), companyId, manualAttempt);
     } catch (error) {
-      console.error('[LOG][REGISTER_MANUAL_PAYMENT] Error sending consolidated notifications:', error);
+      console.error('[LOG][REGISTER_MANUAL_PAYMENT] Error sending consolidated notifications:', stackForLog(error));
     }
 
     // Activate commission milestones after a manual payment (quota inicial or quota #N paid)
@@ -699,7 +694,7 @@ export const registerManualPayment = async (req, res, next) => {
       const { evaluateCommissionMilestones } = await import('../services/commission.service.js');
       await evaluateCommissionMilestones({ contractId: quota.contract, tenantId, companyId });
     } catch (error) {
-      console.error('[LOG][REGISTER_MANUAL_PAYMENT] Error evaluando hitos de comisión:', error);
+      console.error('[LOG][REGISTER_MANUAL_PAYMENT] Error evaluando hitos de comisión:', stackForLog(error));
     }
 
     // «Alarma: para requerimiento»: the contract may have got current or fallen behind
@@ -727,7 +722,7 @@ export const registerManualPayment = async (req, res, next) => {
     });
   } catch (error) {
     if (!quotasChanged) await releaseRequest();
-    console.error('[LOG][REGISTER_MANUAL_PAYMENT] Error crítico:', error);
+    console.error('[LOG][REGISTER_MANUAL_PAYMENT] Error crítico:', stackForLog(error));
     next(error);
   }
 };
@@ -959,7 +954,7 @@ export const editPayment = async (req, res, next) => {
       const { evaluateCommissionMilestones } = await import('../services/commission.service.js');
       await evaluateCommissionMilestones({ contractId: attempt.contractId, tenantId, companyId });
     } catch (commissionError) {
-      console.error('[LOG][EDIT_PAYMENT] Error evaluando hitos de comisión:', commissionError);
+      console.error('[LOG][EDIT_PAYMENT] Error evaluando hitos de comisión:', stackForLog(commissionError));
     }
 
     // «Alarma: para requerimiento»: the contract may have got current or fallen behind
@@ -992,7 +987,7 @@ export const editPayment = async (req, res, next) => {
       }
     });
   } catch (error) {
-    console.error('[LOG][EDIT_PAYMENT] Error editando pago:', error);
+    console.error('[LOG][EDIT_PAYMENT] Error editando pago:', stackForLog(error));
     next(error);
   }
 };

@@ -496,6 +496,9 @@ describe('Review of imported data by levels', () => {
       expect(await Client.findById(drop.client._id)).toBeNull();
       const kept = await Client.findById(keep.client._id).lean();
       expect(kept).toMatchObject({ phone: drop.client.phone, email: drop.client.email, idNumber: keep.client.idNumber });
+      expect((await UserAccount.findById(account._id).lean()).documentoIdentidad).toBe(keep.client.idNumber);
+      const buyerToken = generateAccessToken({ accountId: account._id, userId: access._id, tenantId: org.tenantId, role: 'cliente', clientId: keep.client._id });
+      expect((await api('get', project, '', buyerToken)).status).toBe(403);
       expect(kept.contactConsent.status).toBe('baja');
       expect(await Contract.countDocuments({ client: keep.client._id })).toBe(2);
       expect(String((await PaymentAttempt.findOne({ contractId: drop.contract._id }).lean()).clientId)).toBe(String(keep.client._id));

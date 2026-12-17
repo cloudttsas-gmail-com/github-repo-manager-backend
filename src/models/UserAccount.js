@@ -51,9 +51,10 @@ const userAccountSchema = new mongoose.Schema({
     type: Boolean,
     default: undefined,
   },
-  // One-time link to create the password (the welcome of a new inmobiliaria): only the hash is kept
+  // One-time link to create the password (the welcome of a new inmobiliaria): only the hash is kept.
+  // `invitation`: it only went to the email, so using it also accepts the teams that invited the person
   passwordSetup: {
-    type: new mongoose.Schema({ tokenHash: String, expiresAt: Date }, { _id: false }),
+    type: new mongoose.Schema({ tokenHash: String, expiresAt: Date, invitation: Boolean }, { _id: false }),
     select: false,
     default: undefined,
   },
@@ -67,7 +68,7 @@ const userAccountSchema = new mongoose.Schema({
   // When the account created its password with a one-time link (the invitation was accepted)
   passwordCreatedAt: Date,
   // When Operix replaced the password with a random one (replacePassword, a buyer who becomes the owner
-  // of a business): sessions opened before it end, and the welcome carries the link to create a new one
+  // of a business or joins a team): sessions opened before it end, and the person gets the link to create a new one
   passwordReplacedAt: Date,
   // Invitation of an Operix superadmin (Administración › Plataforma › Superadministradores): last send
   invitation: {

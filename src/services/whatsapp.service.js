@@ -3,6 +3,7 @@ import { recordPlatformOutbound } from './platformInbox.service.js';
 import { contactKey, recipientFields } from '../utils/whatsappIds.js';
 import AppError from '../utils/AppError.js';
 import { assertRecipientAllowed } from '../utils/recipientAllowlist.js';
+import { stackForLog } from '../utils/logPrivacy.js';
 
 // Meta's codes for too many calls or too many changes in a short time
 const META_RATE_LIMIT_CODES = new Set([4, 17, 32, 613, 80007, 130429]);
@@ -68,7 +69,7 @@ class WhatsAppService {
       }
       return templates;
     } catch (error) {
-      console.error('WhatsApp Service Error (getTemplates):', error);
+      console.error('WhatsApp Service Error (getTemplates):', stackForLog(error));
       throw error;
     }
   }
@@ -90,7 +91,7 @@ class WhatsAppService {
 
       return result;
     } catch (error) {
-      console.error('WhatsApp Service Error (createTemplate):', error);
+      console.error('WhatsApp Service Error (createTemplate):', stackForLog(error));
       throw error;
     }
   }
@@ -129,7 +130,7 @@ class WhatsAppService {
 
       return result;
     } catch (error) {
-      console.error('WhatsApp Service Error (deleteTemplate):', error);
+      console.error('WhatsApp Service Error (deleteTemplate):', stackForLog(error));
       throw error;
     }
   }
@@ -166,7 +167,7 @@ class WhatsAppService {
 
       return data;
     } catch (error) {
-      console.error('WhatsApp Service Error:', error);
+      console.error('WhatsApp Service Error:', stackForLog(error));
       throw error;
     }
   }
@@ -213,7 +214,7 @@ class WhatsAppService {
 
       return data;
     } catch (error) {
-      console.error('WhatsApp Service Error:', error);
+      console.error('WhatsApp Service Error:', stackForLog(error));
       throw error;
     }
   }

@@ -3,6 +3,7 @@ import { RECIPIENT_NOT_ALLOWED } from '../utils/recipientAllowlist.js';
 import { GRAPH_API_URL } from '../config/meta.js';
 import { whatsappService } from './whatsapp.service.js';
 import AppError from '../utils/AppError.js';
+import { readSecret } from '../utils/secretBox.js';
 import { agencyName, inProject } from '../utils/agency.js';
 import { recordVersion } from './templateHistory.service.js';
 import Lot from '../models/Lot.js';
@@ -15,6 +16,7 @@ import ScheduledNotice from '../models/ScheduledNotice.js';
 import { isImportReviewPaused } from './importReview.service.js';
 import { isNoticeHeld } from './importReviewChecks.service.js';
 import { recordNoticeInChat } from './noticeChat.service.js';
+import { errorForLog } from '../utils/logPrivacy.js';
 
 /**
  * WhatsApp notices of each company to its buyers.
@@ -36,7 +38,8 @@ export const companyWhatsAppAccount = (company) => {
   const integrations = company?.integrations || {};
   if (integrations.whatsappConnectedAt && integrations.whatsappAccessToken && integrations.whatsappPhoneId) {
     return {
-      accessToken: integrations.whatsappAccessToken,
+      // Decrypted only when something is sent: most callers just ask whether there is a number
+      get accessToken() { return readSecret(integrations.whatsappAccessToken); },
       phoneNumberId: integrations.whatsappPhoneId,
       wabaId: integrations.whatsappWabaId,
       own: true,
@@ -537,7 +540,7 @@ const holdNotice = async ({ company, to, notice, values, clientId }) => {
       values,
     });
   } catch (error) {
-    console.error(`[WHATSAPP NOTICE] ${notice} could not be held:`, error.message);
+    console.error(`[WHATSAPP NOTICE] ${notice} could not be held:`, errorForLog(error));
   }
 };
 
@@ -614,7 +617,7 @@ export const sendCompanyNotice = async ({
     });
     return { success: true, provider: 'meta', data };
   } catch (error) {
-    console.error(`[WHATSAPP NOTICE] ${notice} was not sent:`, error.message);
+    console.error(`[WHATSAPP NOTICE] ${notice} was not sent:`, errorForLog(error));
     // Only an answer of Meta (error.status) or a number refused before calling it says for sure that
     // nothing went out; a timeout or a dropped connection may come after Meta took the message
     const uncertain = requested && !error.status && error.code !== RECIPIENT_NOT_ALLOWED;
