@@ -192,7 +192,17 @@ describe('Review of imported data by levels', () => {
       expect(await problems(project, third)).toEqual([]);
     });
 
-    it('finds one name with two cédulas and one cédula in two buyers', async () => {
+    it('takes two people with the same name as normal when their cédulas are different', async () => {
+      const project = await activated();
+      const first = await sale(project, { client: { name: 'Juan Pérez Gómez', idNumber: '52000111' } });
+      const second = await sale(project, { client: { name: 'Juan Pérez Gómez', idNumber: '79845306' } });
+      const noId = await sale(project, { client: { name: 'Juan Pérez Gómez', idNumber: 'SIN_CEDULA_X-9' } });
+      expect(await problems(project, first)).toEqual([]);
+      expect(await problems(project, second)).toEqual([]);
+      expect(await problems(project, noId)).toEqual(['no_id']);
+    });
+
+    it('finds one name with two cédulas almost equal and one cédula in two buyers', async () => {
       const project = await activated();
       const first = await sale(project, { client: { name: 'Rosalba  Peñuela Niño', idNumber: '52000111' } });
       const second = await sale(project, { client: { name: 'ROSALBA PENUELA NINO', idNumber: '52000112' } });
