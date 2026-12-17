@@ -286,6 +286,8 @@ describe('Full import v2', () => {
       res = await upload(book([
         // No NUMERO DE CUOTAS: the payments up to CUOTA #4 set it
         makeRow(base(61, { 'ESTADO DEL LOTE': 'Vendido', 'NUMERO DE CUOTAS ': '', normal: [[100], [100], [100], [50.5]] })),
+        // No NUMERO DE CUOTAS, but the value says it: 1.000 = 100 of initial + 9 quotas of 100
+        makeRow(base(68, { 'ESTADO DEL LOTE': 'Vendido', 'NUMERO DE CUOTAS ': '', 'VALOR TOTAL': 1000000, 'VALOR CUOTA': 100000, 'CUOTA INICIAL 1': 100000, normal: [[100000], [100000]] })),
         // NUMERO DE CUOTAS 2 but paid up to CUOTA #5: nothing is dropped
         makeRow(base(62, { 'ESTADO DEL LOTE': 'Vendido', 'NUMERO DE CUOTAS ': 2, 'VALOR CUOTA': 100, normal: [[100], [100], [100], [100], [70]] })),
         // Vendido without cédula nor payments: skipped, but said
@@ -306,6 +308,14 @@ describe('Full import v2', () => {
       const quotas = await Quota.find({ contract: contract._id, type: 'normal' }).sort({ number: 1 });
       expect(quotas.map((x) => x.amountPaid)).toEqual([100, 100, 100, 50.5]);
       expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/^Fila \d+: no decía el número de cuotas; quedó con 4, hasta la última que tiene pago/)]));
+    });
+
+    it('without NUMERO DE CUOTAS takes the count that completes the contract', async () => {
+      const contract = await contractOf(68);
+      expect(contract.installmentsCount).toBe(9);
+      const quotas = await Quota.find({ contract: contract._id });
+      expect(quotas.reduce((sum, x) => sum + x.value, 0)).toBe(contract.totalValue);
+      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/no decía el número de cuotas; se calcularon 9 con el valor del contrato/)]));
     });
 
     it('with a smaller NUMERO DE CUOTAS still imports every paid quota and warns', async () => {

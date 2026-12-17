@@ -117,13 +117,32 @@ const highestPaidQuota = (row) => Object.keys(row || {}).reduce((max, k) => {
   return Math.max(max, Number(m[1]));
 }, 0);
 
+// Pesos a plan may be off and still add up to its contract
+const PLAN_ROUNDING = 1000;
+
+/** Quotas that complete the contract after what was paid as initial; 0 when no whole number does. */
+const quotaCountFromValue = (row, { totalValue, installmentValue }) => {
+  if (!(totalValue > 0) || !(installmentValue > 0)) return 0;
+  const initial = initialQuotaNumbers(row).reduce((sum, j) => sum + (parseNumStringWithLocalization(getVal(row, `CUOTA INICIAL ${j}`)) || 0), 0);
+  const count = Math.round((totalValue - initial) / installmentValue);
+  return count > 0 && Math.abs(totalValue - initial - count * installmentValue) <= PLAN_ROUNDING ? count : 0;
+};
+
 /**
- * Makes NUMERO DE CUOTAS cover every paid quota of the row, so no payment is dropped: without a
- * count it becomes the highest paid quota. Returns the warning to show ('' when nothing changes).
+ * Makes NUMERO DE CUOTAS cover every paid quota of the row, so no payment is dropped. Without a count
+ * it is the one that completes the value of the contract (every sale has its plan defined) or, when
+ * none does, the highest paid quota. Returns the warning to show ('' when nothing changes).
  */
 const fitQuotaCount = (row, contractInfo, where) => {
   const highest = highestPaidQuota(row);
   const count = contractInfo.installmentsCount || 0;
+  if (!count) {
+    const complete = quotaCountFromValue(row, contractInfo);
+    if (complete && complete >= highest) {
+      contractInfo.installmentsCount = complete;
+      return `${where}: no decía el número de cuotas; se calcularon ${complete} con el valor del contrato, la inicial y la cuota`;
+    }
+  }
   if (!highest || highest <= count) return '';
   if (!count) {
     contractInfo.installmentsCount = highest;
