@@ -155,8 +155,6 @@ const terminationSchema = new mongoose.Schema({
   cancelledAmount: { type: Number, default: 0 },
   previousStatus: String,
   previousLotStatus: String,
-  // Loaded from a historical file (DESISTIMIENTOS): the lot was not touched
-  historical: { type: Boolean, default: undefined },
   recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   recordedByName: String,
   recordedByRole: String,

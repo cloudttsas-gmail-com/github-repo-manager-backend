@@ -3,8 +3,8 @@ import ImportIssue, { ISSUE_KINDS } from '../models/ImportIssue.js';
 import { couldBeSamePerson } from '../utils/personName.js';
 
 const hash = (text) => crypto.createHash('sha1').update(String(text)).digest('hex');
-// «Fila 12: …» and «DESISTIMIENTOS fila 12: …», as the importer writes its errors and warnings
-const ROW_MESSAGE = /^(?:([A-ZÁÉÍÓÚÑ ]+) )?fila (\d+): ([\s\S]+)$/i;
+// «Fila 12: …», as the importer writes its errors and warnings
+const ROW_MESSAGE = /^fila (\d+): ([\s\S]+)$/i;
 
 /**
  * Cédulas written with the names of two different people in the same file. The importer keeps one
@@ -23,12 +23,14 @@ export const sharedIdGroups = (buyers) => {
 
 const sharedKey = (idNumber) => `${ISSUE_KINDS.SHARED_ID}:${hash(idNumber)}`;
 
-const messageIssues = (kind, messages, rows) => messages.map((text) => {
-  const [, sheet, number, message] = text.match(ROW_MESSAGE) || [];
+const messageIssues = (kind, messages, rows, rowDataOf) => messages.map((text) => {
+  const [, number, message] = text.match(ROW_MESSAGE) || [];
   const row = number ? Number(number) : undefined;
-  const place = (!sheet && rows.get(row)) || {};
+  const place = rows.get(row) || {};
   return {
-    key: `${kind}:${sheet || ''}:${place.lot || row || ''}:${hash(message || text)}`, kind, message: message || text, sheet, row, lot: place.lot, lotId: place.lotId,
+    key: `${kind}::${place.lot || row || ''}:${hash(message || text)}`, kind, message: message || text, row, lot: place.lot, lotId: place.lotId,
+    // A row in error is not in the project at all
+    ...(rowDataOf && place.lot && { rowData: rowDataOf(row) }),
   };
 });
 
@@ -36,13 +38,14 @@ const messageIssues = (kind, messages, rows) => messages.map((text) => {
  * Keeps what an import left out or in doubt (ImportIssue). Importing a row again updates its issue, and
  * the open ones it no longer has are closed on their own; what someone already solved stays solved.
  * - `rows`: Map(row number → { lot, lotId }) of the portfolio sheet, every row read.
+ * - `rowDataOf(row)`: its cells, to finish in Operix a row that did not get in.
  * - `special`: issues with their own kind ({ key, kind, message, … }); their message is not repeated.
  */
-export const recordImportIssues = async ({ tenantId, companyId, file, errors, warnings, rows, buyers = [], special = [] }) => {
+export const recordImportIssues = async ({ tenantId, companyId, file, errors, warnings, rows, rowDataOf, buyers = [], special = [] }) => {
   const own = new Set(special.map((i) => i.text));
   const groups = sharedIdGroups(buyers);
   const issues = [
-    ...messageIssues(ISSUE_KINDS.ERROR, errors, rows),
+    ...messageIssues(ISSUE_KINDS.ERROR, errors, rows, rowDataOf),
     ...messageIssues(ISSUE_KINDS.WARNING, warnings.filter((w) => !own.has(w)), rows),
     ...special.map(({ text: _text, ...issue }) => issue),
     ...groups.map((group) => ({
@@ -80,8 +83,8 @@ export const recordImportIssues = async ({ tenantId, companyId, file, errors, wa
   return byKey.size;
 };
 
-/** The issues of the tab «No se importaron»: a cédula with two names is shown on its contracts instead. */
-export const listedIssues = (companyId) => ({ companyId, kind: { $ne: ISSUE_KINDS.SHARED_ID } });
+/** The issues of the tab «Lotes por completar»: a cédula with two names is shown on its contracts instead. */
+export const listedIssues = (companyId) => ({ companyId, kind: { $ne: ISSUE_KINDS.SHARED_ID }, sheet: null });
 
 /** Solves an issue by hand. Returns it, or null when it was not open any more. */
 export const resolveIssue = async ({ companyId, issueId, note, actor }) => ImportIssue.findOneAndUpdate(

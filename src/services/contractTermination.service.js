@@ -16,8 +16,7 @@ import { differs, loadCompanyClauses, terminationProposal } from './contractClau
 import { buildRefund } from './contractRefund.service.js';
 
 /**
- * «Terminar contrato» (desistimiento, incumplimiento or mutuo acuerdo) and the historical load of
- * terminated contracts. Spec: planes/2026-12-11-importacion-marbella-terminaciones-asesores.md (1).
+ * «Terminar contrato» (desistimiento, incumplimiento or mutuo acuerdo). Spec: planes/2026-12-11-importacion-marbella-terminaciones-asesores.md (1).
  *
  * Effects of a termination, all in one transaction: the contract becomes TERMINADO with its
  * `termination` and a `termination` entry in planHistory; its unpaid quotas are cancelled
@@ -130,7 +129,6 @@ const historyEntry = (termination) => ({
     cancelledQuotas: termination.cancelledQuotas,
     cancelledAmount: termination.cancelledAmount,
     previousStatus: termination.previousStatus,
-    ...(termination.historical ? { historical: true } : {}),
   },
   reason: termination.reason,
   documentUrl: termination.documentUrl,
@@ -140,9 +138,8 @@ const historyEntry = (termination) => ({
   recordedAt: termination.recordedAt,
 });
 
-/** Runs `fn` inside the caller's transaction or in a new one. */
-const inTransaction = async (session, fn) => {
-  if (session) return fn(session);
+/** Runs `fn` in a transaction. */
+const inTransaction = async (fn) => {
   const own = await mongoose.startSession();
   try {
     let result;
@@ -180,7 +177,7 @@ export const terminateContract = async ({ contractId, tenantId, companyId, body 
     documentUrl = await uploadToR2(file, 'contracts');
   }
 
-  return inTransaction(null, async (session) => {
+  return inTransaction(async (session) => {
     const quotas = await Quota.find({ contract: contract._id, tenantId, companyId }).session(session);
     const unpaid = quotas.filter((q) => !SETTLED_QUOTA_STATUSES.includes(q.status));
     const lot = await Lot.findOne({ _id: contract.lot, tenantId, companyId }).session(session);
@@ -288,128 +285,6 @@ export const terminateContract = async ({ contractId, tenantId, companyId, body 
     });
 
     return { contract: updated, lot: freedLot, cancelledQuotas: unpaid.length, cancelledCommissionInstallments };
-  });
-};
-
-const IMPORT_CONTRACT_FIELDS = [
-  'totalValue', 'negotiation', 'appendix', 'initialQuotaPercentage', 'initialQuotasCount', 'installmentsCount',
-  'installmentValue', 'paymentDay', 'bonus', 'bonusValue', 'commercial', 'juridicalRequirement', 'observations',
-  'excelRowId', 'legalStatus', 'recaudadoSiigo2024', 'recaudadoSiigo2025',
-];
-
-const IMPORT_QUOTA_FIELDS = ['_id', 'paymentMethod', 'paymentBank', 'paymentObservations', 'receiptNumber', 'receiptUrl', 'excelRowId'];
-
-/**
- * Historical load (DESISTIMIENTOS sheet): creates a contract that is already TERMINADO on a lot,
- * without changing the lot's current status (it may be available or sold to someone else today).
- * Paid quotas stay 'pagado'; the rest are created cancelled. It creates no payments: the importer
- * creates them for the paid quotas (with their receipts), passing each quota's _id and receipt.
- *
- * @param {Object} args
- * @param {Object} args.contract  Contract data (whitelisted fields, contractDate, startDate, sellerId, status before ending)
- * @param {Object} args.termination  { type, date, reason, refundAmount, retainedAmount, observations }
- * @param {Array}  [args.quotas]  [{ type: 'inicial'|'normal', number, value, amountPaid, dueDate, paymentDate, _id?, receiptNumber?, receiptUrl?, paymentMethod?, ... }]
- * @param {Object} [args.session]  Mongo session of the importer's transaction
- * @param {Object} [args.req]  Request of the importer, for the author and the audit log
- * @param {Object} [args.previousRefund]  Refund of the historical contract this one replaces (its payments are kept)
- */
-export const importTerminatedContract = async ({
-  tenantId, companyId, lotId, clientId, contract: data = {}, termination: terminationInput, quotas = [], session, req, previousRefund,
-}) => {
-  const contractDate = data.contractDate ? parseBusinessDate(data.contractDate, null) : null;
-  const input = parseTermination(terminationInput, { contractDate });
-  delete input.amountsGiven;
-  const clauses = await loadCompanyClauses({ tenantId, companyId });
-
-  if (!mongoose.isValidObjectId(lotId)) throw new AppError('Lote no encontrado', 404);
-  if (!mongoose.isValidObjectId(clientId)) throw new AppError('Cliente no encontrado', 404);
-
-  return inTransaction(session, async (tx) => {
-    const lot = await Lot.findOne({ _id: lotId, tenantId, companyId }).session(tx);
-    if (!lot) throw new AppError('Lote no encontrado', 404);
-    const client = await Client.findOne({ _id: clientId, tenantId, companyId }).session(tx);
-    if (!client) throw new AppError('Cliente no encontrado', 404);
-
-    const quotaDocs = (quotas || []).map((q) => {
-      const value = Number(q.value) || 0;
-      const amountPaid = Math.max(0, Number(q.amountPaid) || 0);
-      return {
-        tenantId,
-        companyId,
-        type: q.type === 'inicial' ? 'inicial' : 'normal',
-        number: Number(q.number) || 0,
-        value,
-        amountPaid,
-        dueDate: q.dueDate ? parseBusinessDate(q.dueDate, null) : undefined,
-        ...(q.paymentDate ? { paymentDate: parseBusinessDate(q.paymentDate, null) } : {}),
-        // The importer gives the paid quotas their id, receipt and payment data (its payments point at them)
-        ...Object.fromEntries(IMPORT_QUOTA_FIELDS.filter((key) => q[key] !== undefined).map((key) => [key, q[key]])),
-        status: value > 0 && amountPaid >= value ? 'pagado' : QUOTA_CANCELLED,
-      };
-    });
-
-    const fields = Object.fromEntries(IMPORT_CONTRACT_FIELDS.filter((key) => data[key] !== undefined).map((key) => [key, data[key]]));
-    const paidAmount = quotaDocs.reduce((sum, q) => sum + quotaPaidAmount(q), 0);
-    // Imported amounts stay exactly as in the file; the clauses only leave their proposal next to them
-    const proposal = terminationProposal({ type: input.type, contract: { totalValue: data.totalValue }, paidAmount, clauses });
-    const imported = { ...input };
-    delete imported.adjustmentReason;
-    const refund = buildRefund({ amount: input.refundAmount, terminationDate: input.date, contract: {}, clauses });
-    // A replaced historical contract keeps the refund payments the team had recorded on it
-    if (refund && previousRefund?.payments?.length) {
-      refund.payments = previousRefund.payments;
-      refund.paidAmount = Math.min(refund.amount, previousRefund.paidAmount || 0);
-      if (refund.amount - refund.paidAmount < 0.5) refund.settledAt = previousRefund.settledAt || new Date();
-    }
-    const termination = {
-      ...imported,
-      ...(proposal.applies ? {
-        retentionPercent: proposal.percent,
-        retentionBase: proposal.base,
-        proposedRetainedAmount: proposal.retainedAmount,
-        proposedRefundAmount: proposal.refundAmount,
-      } : {}),
-      ...(refund ? { refund } : {}),
-      paidAmount,
-      cancelledQuotas: quotaDocs.filter((q) => q.status === QUOTA_CANCELLED).length,
-      cancelledAmount: quotaDocs.filter((q) => q.status === QUOTA_CANCELLED).reduce((sum, q) => sum + Math.max(0, q.value - q.amountPaid), 0),
-      previousStatus: data.status ? String(data.status) : 'FIRMADO',
-      previousLotStatus: lot.status,
-      historical: true,
-      recordedBy: req?.user?.userId,
-      recordedByName: req?.user?.fullName,
-      recordedByRole: req?.user?.role,
-      recordedAt: new Date(),
-    };
-
-    const [created] = await Contract.create([{
-      ...fields,
-      tenantId,
-      companyId,
-      client: client._id,
-      lot: lot._id,
-      ...(contractDate ? { contractDate } : {}),
-      ...(data.startDate ? { startDate: parseBusinessDate(data.startDate, null) } : {}),
-      ...(mongoose.isValidObjectId(data.sellerId) ? { sellerId: data.sellerId } : {}),
-      status: CONTRACT_TERMINATED,
-      termination,
-      planHistory: [historyEntry(termination)],
-    }], { session: tx });
-
-    if (quotaDocs.length > 0) {
-      await Quota.insertMany(quotaDocs.map((q) => ({ ...q, contract: created._id })), { session: tx });
-    }
-
-    if (req) {
-      await logAudit(req, {
-        action: 'IMPORT_TERMINATED_CONTRACT',
-        module: 'CONTRACTS',
-        targetId: created._id,
-        details: { lotId: String(lot._id), clientId: String(client._id), type: termination.type, date: bogotaDay(termination.date) },
-        session: tx,
-      });
-    }
-    return created;
   });
 };
 

@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import Company from '../models/Company.js';
 import ImportIssue, { ISSUE_KINDS } from '../models/ImportIssue.js';
+import Contract from '../models/Contract.js';
 import ImportReviewMark from '../models/ImportReviewMark.js';
 import AppError from '../utils/AppError.js';
 import { actorOf } from '../utils/actor.js';
@@ -8,7 +9,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { errorForLog } from '../utils/logPrivacy.js';
 import { syncPortalAccount } from '../utils/portalAccount.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
-import { plain } from '../utils/portfolioSheet.js';
+import { normalizeHeader, paidInRow, plain } from '../utils/portfolioSheet.js';
 import {
   ACTIVATION_MODES, importReviewOverdue, importReviewPreview, pauseAgain, resumeImportReview, setActivationMode,
 } from '../services/importReview.service.js';
@@ -21,7 +22,8 @@ import { editImportedDates } from '../services/importedContractDates.service.js'
 import { evaluateContractLegalFollowUp } from '../services/legalFollowUp.service.js';
 import { kickNotices, planProjectReminders } from '../services/automaticNotices.service.js';
 import { kickCampaigns } from '../services/campaignSender.service.js';
-import { importRowAsSold } from './import.controller.js';
+import { applyRowFix, completeFromProject, parseRowFix, rowFields, rowOfIssue } from '../services/importRowFix.service.js';
+import { importCorrectedRow } from './import.controller.js';
 
 /**
  * Review of the active project after an import: what is wrong in the imported data, which contracts get no
@@ -215,9 +217,12 @@ export const removeMark = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
-// ---------------------------------------------------------------- rows that did not get in
+// ---------------------------------------------------------------- lots that did not get in complete
 
-/** GET /api/import-review/issues?status=&q=&page=&limit=: the tab «No se importaron». */
+// What is finished with the form of the lot; the other issues are corrected on their contract
+const FORM_KINDS = [ISSUE_KINDS.AVAILABLE_WITH_PAYMENTS, ISSUE_KINDS.RESERVED_WITH_PAYMENTS, ISSUE_KINDS.ERROR, ISSUE_KINDS.SOLD_WITHOUT_BUYER];
+
+/** GET /api/import-review/issues?status=&q=&page=&limit=: the tab «Lotes por completar». */
 export const listIssues = async (req, res, next) => {
   try {
     const company = await loadCompany(req);
@@ -225,16 +230,25 @@ export const listIssues = async (req, res, next) => {
     const search = plain(req.query.q || '');
     const paging = pageOf(req);
     // At most a few hundred per project; the money first, then the errors, then by row
-    const order = [ISSUE_KINDS.AVAILABLE_WITH_PAYMENTS, ISSUE_KINDS.ERROR, ISSUE_KINDS.SOLD_WITHOUT_BUYER, ISSUE_KINDS.WARNING];
+    const order = [...FORM_KINDS, ISSUE_KINDS.WARNING];
     const all = (await ImportIssue.find(filter).select('-rowData -contracts').lean())
       .filter((issue) => !search || [issue.lot, issue.message, issue.row].some((text) => plain(text).includes(search)))
       .sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind) || (a.row || 0) - (b.row || 0));
+    const shown = all.slice(paging.skip, paging.skip + paging.limit);
+    const contracts = await Contract.find({ companyId: company._id, lot: { $in: shown.map((issue) => issue.lotId).filter(Boolean) }, status: { $ne: 'TERMINADO' } })
+      .select('lot client').populate('client', 'name').lean();
+    const contractOf = new Map(contracts.map((contract) => [String(contract.lot), contract]));
     res.json({
       success: true,
-      data: all.slice(paging.skip, paging.skip + paging.limit).map((issue) => ({
-        id: String(issue._id), kind: issue.kind, message: issue.message, file: issue.file, sheet: issue.sheet, row: issue.row, lot: issue.lot, amount: issue.amount,
-        status: issue.status, note: issue.note, resolvedBy: issue.resolvedBy?.name, resolvedAt: issue.resolvedAt,
-      })),
+      data: shown.map((issue) => {
+        const contract = contractOf.get(String(issue.lotId));
+        return {
+          id: String(issue._id), kind: issue.kind, message: issue.message, file: issue.file, row: issue.row, lot: issue.lot, lotId: issue.lotId, amount: issue.amount,
+          canComplete: FORM_KINDS.includes(issue.kind) && Boolean(issue.lot),
+          contract: contract && { id: String(contract._id), clientId: String(contract.client?._id || ''), buyer: contract.client?.name || '' },
+          status: issue.status, note: issue.note, resolvedBy: issue.resolvedBy?.name, resolvedAt: issue.resolvedAt,
+        };
+      }),
       pagination: paginationOf(paging, all.length),
     });
   } catch (error) { next(error); }
@@ -251,38 +265,63 @@ export const resolveImportIssue = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
+const openIssue = (req) => ({
+  _id: idOf(req.params.id, 'Aviso no encontrado'), ...listedIssues(req.user.companyId), kind: { $in: FORM_KINDS }, status: 'open',
+});
+
+/** GET /api/import-review/issues/:id: the lot's form, filled with what the file had. */
+export const getIssue = async (req, res, next) => {
+  try {
+    const issue = await ImportIssue.findOne(openIssue(req)).lean();
+    if (!issue) throw new AppError('Este aviso ya estaba resuelto', 409);
+    const rowData = await rowOfIssue(issue);
+    if (!rowData) throw new AppError('Este aviso no guarda los datos del lote: créalo desde Lotes', 409);
+    res.json({ success: true, data: { id: String(issue._id), lot: issue.lot, message: issue.message, paid: paidInRow(Object.fromEntries(rowData)), fields: rowFields(rowData) } });
+  } catch (error) { next(error); }
+};
+
 /**
- * POST /api/import-review/issues/:id/register-sale: a lot that came as Disponible with payments was
- * sold. Creates its contract, quotas and payments from the row of the file; the contract then goes
- * through the same checks as the others.
+ * POST /api/import-review/issues/:id/fix { state, name, idNumber, phone, email, contractDate, totalValue,
+ * installmentsCount, installmentValue, startDate, paymentDay }: finishes a lot that did not get in
+ * complete. Its row is imported again with these data, so its payments, advisor and notes come too; the
+ * contract then goes through the same checks as the others.
  */
-export const registerIssueSale = async (req, res, next) => {
+export const fixIssue = async (req, res, next) => {
   try {
     const { companyId } = req.user;
-    const filter = { _id: idOf(req.params.id, 'Aviso no encontrado'), companyId, kind: ISSUE_KINDS.AVAILABLE_WITH_PAYMENTS };
+    const filter = openIssue(req);
+    const pending = await ImportIssue.findOne(filter).lean();
+    if (!pending) throw new AppError('Este aviso ya estaba resuelto', 409);
+    const rowData = await rowOfIssue(pending);
+    if (!rowData) throw new AppError('Este aviso no guarda los datos del lote: créalo desde Lotes', 409);
+    const fields = parseRowFix(req.body, { paid: paidInRow(Object.fromEntries(rowData)) });
+    const buyerCells = await completeFromProject(fields, { companyId, lotId: pending.lotId });
+    const corrected = applyRowFix(rowData.filter(([header]) => !buyerCells.some(([own]) => normalizeHeader(own) === normalizeHeader(header))), fields).concat(buyerCells);
+
     // Claimed first, so two clicks never register it twice; given back if the row is refused
-    const issue = await ImportIssue.findOneAndUpdate({ ...filter, status: 'open' }, { $set: { status: 'resolved' } }).lean();
+    const issue = await ImportIssue.findOneAndUpdate(filter, { $set: { status: 'resolved' } }).lean();
     if (!issue) throw new AppError('Este aviso ya estaba resuelto', 409);
-    const giveBack = () => ImportIssue.updateOne(filter, { $set: { status: 'open' } });
+    const giveBack = () => ImportIssue.updateOne({ _id: issue._id }, { $set: { status: 'open', rowData: issue.rowData } });
     let body;
     try {
-      ({ body } = await importRowAsSold(req, { rowData: issue.rowData || [], rowNumber: issue.row, fileName: issue.file }));
+      ({ body } = await importCorrectedRow(req, { rowData: corrected, rowNumber: issue.row || 2, fileName: issue.file }));
     } catch (error) {
       await giveBack();
       throw error;
     }
-    if (!body.success || !body.summary.contractsCreated) {
+    if (!body.success || body.errors.length) {
       await giveBack();
-      throw new AppError(body.errors?.[0] || body.message || 'La fila no se pudo registrar como vendida', 409);
+      throw new AppError(body.errors?.[0] || body.message || 'No se pudo guardar el lote', 409);
     }
-    const actor = actorOf(req);
-    await ImportIssue.updateOne(filter, {
-      $set: { status: 'resolved', note: 'Registrado como vendido con sus pagos', resolvedBy: actor, resolvedAt: new Date() }, $unset: { rowData: 1 },
+    const payments = body.summary.paymentsRegistered;
+    const done = { vendido: payments ? `vendido a ${fields.name}, con ${payments} pagos` : `vendido a ${fields.name}`, apartado: `apartado por ${fields.name}`, disponible: 'disponible' }[fields.state];
+    await ImportIssue.updateOne({ _id: issue._id }, {
+      $set: { status: 'resolved', note: `Quedó ${done}`, resolvedBy: actorOf(req), resolvedAt: new Date() }, $unset: { rowData: 1 },
     });
     await logAudit(req, {
-      action: 'IMPORT_ISSUE_REGISTER_SALE', module: 'IMPORT', targetId: issue.lotId, details: { lot: issue.lot, row: issue.row, amount: issue.amount, payments: body.summary.paymentsRegistered },
+      action: 'IMPORT_ISSUE_FIX', module: 'IMPORT', targetId: issue.lotId, details: { lot: issue.lot, row: issue.row, kind: issue.kind, state: fields.state, idNumber: fields.idNumber, payments },
     });
-    res.json({ success: true, message: `${issue.lot} quedó vendido con ${body.summary.paymentsRegistered} pagos`, data: { payments: body.summary.paymentsRegistered, warnings: body.warnings } });
+    res.json({ success: true, message: `${issue.lot} quedó ${done}`, data: { payments, warnings: body.warnings } });
   } catch (error) { next(error); }
 };
 
