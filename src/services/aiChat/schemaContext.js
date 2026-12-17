@@ -95,7 +95,7 @@ export const COLLECTIONS_SCHEMA = `
 - amount: Number (monto pagado)
 - banco: String (banco utilizado)
 - fechaPago: Date (fecha del pago)
-- status: String (enum: "PENDIENTE", "APROBADO", "RECHAZADO")
+- status: String (enum: "PENDIENTE", "APROBADO", "RECHAZADO", "ANULADO")
 - observacion: String
 - approvedAt: Date
 - createdAt: Date

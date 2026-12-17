@@ -1,6 +1,6 @@
 import express from 'express';
 import multer from 'multer';
-import { getPayments, approvePayment, rejectPayment, registerManualPayment, resendReceipt, exportSiigoExcel, editPayment } from '../controllers/payment.controller.js';
+import { getPayments, approvePayment, rejectPayment, registerManualPayment, resendReceipt, exportSiigoExcel, editPayment, voidPayment } from '../controllers/payment.controller.js';
 import { getOverdueStats } from '../controllers/statement.controller.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
@@ -54,6 +54,11 @@ router.put('/:id/edit',
   companyMiddleware, 
   checkPermission(PERMISSIONS.PAGOS_EDIT), 
   editPayment
+);
+router.put('/:id/void', 
+  companyMiddleware, 
+  checkPermission(PERMISSIONS.PAGOS_EDIT), 
+  voidPayment
 );
 router.post('/:id/resend-receipt', 
   companyMiddleware, 

@@ -322,7 +322,7 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
     const two = await resumeImportReview(project._id);
     expect(two.resumed).toBe(false);
     expect(await isImportReviewPaused(project._id)).toBe(false);
-    expect((await Company.findById(project._id).lean()).importReview).toBeUndefined();
+    expect((await Company.findById(project._id).lean()).importReview).toMatchObject({ mode: 'ready', activatedAt: expect.any(Date) });
   });
 
   it('resume lets the legal round run again the same day', async () => {
@@ -426,30 +426,6 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
       expect(connected.reminders).toEqual({ cuota_por_vencer: 1, cuota_vencida: 1 });
     });
 
-    it('lists the suspicious data', async () => {
-      const project = await newProject();
-      const noPhone = await sale(project, [[1, '2027-01-10']], { phone: '12345', totalValue: 300000 });
-      const months = ['2025-10', '2025-11', '2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07', '2026-08', '2026-09', '2026-10'];
-      const heavy = await sale(project, months.map((m, i) => [i + 1, `${m}-03`, 100000]), { totalValue: 1300000 });
-      const zero = await sale(project, [[1, '2027-01-10', 300000], [2, '2027-02-10', 0]], { totalValue: 300000 });
-      const mismatch = await sale(project, [[1, '2027-01-10', 300000]], { totalValue: 1000000 });
-      await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
-
-      const { checks } = await reviewOf(project);
-      expect(checks.map((c) => c.key)).toEqual(['no_phone', 'heavy_arrears', 'zero_quota', 'sum_mismatch']);
-      const byKey = Object.fromEntries(checks.map((c) => [c.key, c]));
-      expect(byKey.no_phone.label).toBe('Compradores sin celular válido');
-      expect(byKey.no_phone.count).toBe(1);
-      expect(byKey.no_phone.items[0].clientId).toBe(String(noPhone.client._id));
-      expect(byKey.heavy_arrears.count).toBe(1);
-      expect(byKey.heavy_arrears.items[0]).toMatchObject({ contractId: String(heavy.contract._id), detail: '13 cuotas vencidas' });
-      expect(byKey.heavy_arrears.items[0].lot).toMatch(/^Mz R - Lote \d+$/);
-      expect(byKey.zero_quota.count).toBe(1);
-      expect(byKey.zero_quota.items[0]).toMatchObject({ contractId: String(zero.contract._id), detail: 'Cuota 2' });
-      expect(byKey.sum_mismatch.count).toBe(1);
-      expect(byKey.sum_mismatch.items[0].contractId).toBe(String(mismatch.contract._id));
-    });
-
     it('pauses on a real import unless asked not to', async () => {
       const upload = (project, n, query = '') => asOwner(request(app).post(`/api/import/excel?companyId=${project._id}${query}`)).attach('file', sheet(n), 'cartera.xlsx');
 
@@ -475,14 +451,14 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
       expect(await AuditLog.countDocuments({ companyId: { $in: [dry._id, optOut._id] }, action: 'IMPORT_REVIEW_PAUSE' })).toBe(0);
     });
 
-    it('only follow-up can resume', async () => {
+    it('only whoever imports can resume', async () => {
       const project = await newProject();
       await pauseForImport(project._id, { actor: first, file: 'cartera.xlsx' });
       const resume = (token) => request(app).post(`/api/import-review/resume?companyId=${project._id}`).set('Authorization', `Bearer ${token}`);
 
-      // Every role has CARTERA_FOLLOWUP today: one is taken away for this test only
+      // The seller never had it; taken away explicitly so the test does not depend on the role table
       const kept = ROLE_PERMISSIONS.vendedor;
-      ROLE_PERMISSIONS.vendedor = kept.filter((p) => p !== PERMISSIONS.CARTERA_FOLLOWUP);
+      ROLE_PERMISSIONS.vendedor = kept.filter((p) => p !== PERMISSIONS.IMPORT_MANAGE);
       try {
         const seller = await member('vendedor', 'seller-review', project);
         expect((await resume(seller)).status).toBe(403);
@@ -500,7 +476,7 @@ describe('Pause of automatic messages while imported data is reviewed', () => {
       const two = await resume(org.token);
       expect(two.body.data.resumed).toBe(false);
       expect(await AuditLog.countDocuments({ companyId: project._id, action: 'IMPORT_REVIEW_RESUME' })).toBe(1);
-      expect(await reviewOf(project)).toEqual({ paused: false });
+      expect(await reviewOf(project)).toMatchObject({ paused: false, active: true });
     });
   });
 

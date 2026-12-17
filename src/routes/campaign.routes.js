@@ -384,6 +384,7 @@ router.post('/test', canSend, async (req, res, next) => {
     const { template } = picked;
     const { tenantId, companyId } = req.user;
     const audience = await buildAudience({
+      importReview: false,
       tenantId, companyId, filters: normalizeFilters(req.body?.filters), exclusions: { pendingPayment: false, openPromise: false },
       category: 'UTILITY', policy: { weeklyLimit: Infinity }, document: template.media?.source,
     });

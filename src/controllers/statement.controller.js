@@ -9,6 +9,7 @@ import AppError from '../utils/AppError.js';
 import { isValidPublicLink } from '../utils/publicLinks.js';
 import { sendEmail } from '../utils/notifications.js';
 import { agencyName, inProject } from '../utils/agency.js';
+import { assertHeldConfirmed } from '../services/importReviewChecks.service.js';
 import { sendCompanyNotice, money, shortDate, propertyName } from '../services/whatsappTemplates.service.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { isWithinContactHours, nextContactWindow, resolveContactPolicy } from '../services/contactPolicy.service.js';
@@ -87,6 +88,7 @@ export const deliverStatement = async ({ loaded, channel, source, req, actor, no
       company,
       to: destination,
       chatClientId: client._id,
+      contractId: loaded.contract._id,
       notice: 'estado_cuenta',
       force,
       // Sent from the panel by a person: the import review pause never stops it
@@ -178,6 +180,7 @@ export const sendClientStatement = async (req, res, next) => {
     if (!loaded) return next(new AppError('Contrato no encontrado', 404));
 
     const channel = req.body?.channel;
+    await assertHeldConfirmed(req.user.companyId, { contractIds: [loaded.contract._id] }, req.body?.confirmReview);
     const { status, delivery, turnedOff } = await deliverStatement({ loaded, channel, source: 'panel', req });
 
     await logAudit(req, {

@@ -192,6 +192,7 @@ const weeklyLimitReached = async (company, row, policy, now) => {
     category: 'UTILITY',
     policy,
     clientExclusions: false,
+    importReview: false,
   }, now);
   return audience.reasons.get(row.clientId) === 'weekly_limit';
 };

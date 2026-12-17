@@ -26,7 +26,8 @@ import { changedUserId, inboundSender, isBsuid } from '../utils/whatsappIds.js';
 import { applyMarketingOptOut } from '../services/tenantMessages.service.js';
 import crypto from 'crypto';
 import { listNoticeSwitches, setNoticeEnabled } from '../services/noticeSwitches.service.js';
-import { heldCounts, listHeldNotices, sendHeldNotices } from '../services/noticeManual.service.js';
+import { assertHeldConfirmed } from '../services/importReviewChecks.service.js';
+import { heldCounts, heldNoticeScope, listHeldNotices, sendHeldNotices } from '../services/noticeManual.service.js';
 import { CLIENT_NOTICES, exclusionOptions, setAutoExclusion, setClientExclusion } from '../services/clientNoticeExclusions.service.js';
 import { listNoticeRecipients, sellerRecipientClientIds } from '../services/noticeRecipients.service.js';
 import { sendNoticeBatch } from '../services/noticeBatch.service.js';
@@ -984,6 +985,7 @@ export const sendRecipientsNotice = async (req, res, next) => {
   try {
     const company = await activeCompany(req);
     const { contractIds, nextReminder, force, days, unchecked, uncheckedContractIds } = req.body || {};
+    await assertHeldConfirmed(company._id, { contractIds }, req.body?.confirmReview);
     const result = await sendNoticeBatch(company, req.params.notice, {
       contractIds,
       nextReminder,
@@ -1046,6 +1048,7 @@ export const sendHeldNoticesNow = async (req, res, next) => {
   try {
     const company = await activeCompany(req);
     const actor = { accountId: req.user.accountId, name: req.user.fullName || req.user.name || req.user.email };
+    await assertHeldConfirmed(company._id, await heldNoticeScope(company, req.body?.ids), req.body?.confirmReview);
     const results = await sendHeldNotices(company, req.params.notice, req.body?.ids, actor);
     const count = (result) => results.filter((r) => r.result === result).length;
     await logAudit(req, {

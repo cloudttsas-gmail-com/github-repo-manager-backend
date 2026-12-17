@@ -13,6 +13,7 @@ import { isNoticeEnabled, switchKeyOf } from './noticeSwitches.service.js';
 import { clientExclusionsOf, isClientExcluded } from './clientNoticeExclusions.service.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
 import { isImportReviewPaused } from './importReview.service.js';
+import { isNoticeHeld } from './importReviewChecks.service.js';
 import { recordNoticeInChat } from './noticeChat.service.js';
 
 /**
@@ -547,11 +548,13 @@ const holdNotice = async ({ company, to, notice, values, clientId }) => {
  * which is what the manual send does).
  * `manual` marks a send a person started right away (statement from the panel, team access, resent welcome):
  * it is never stopped by the import review pause, but the project switches apply as they always did.
+ * `contractId` (or `clientId`, when the notice is not about one contract) also stops it while the imported
+ * data of that contract is wrong (importReviewChecks.service.js), as the pause does.
  * `clientId` applies the buyer's exclusions; `chatClientId` only says whose chat keeps the notice.
  * Same result shape as sendWhatsApp: { success, provider, error } and never throws.
  */
 export const sendCompanyNotice = async ({
-  company, to, notice, values, force = false, manual = false, clientId = null, chatClientId = clientId,
+  company, to, notice, values, force = false, manual = false, clientId = null, chatClientId = clientId, contractId = null,
 }) => {
   if (process.env.ENABLE_NOTIFICATIONS !== 'true') {
     console.log(`[WHATSAPP DISABLED] Would have sent the ${notice} notice of ${company?.name || 'a company'}`);
@@ -566,6 +569,15 @@ export const sendCompanyNotice = async ({
         skipped: true,
         paused: true,
         error: 'Los mensajes automáticos de este proyecto están en pausa mientras se revisan los datos importados',
+      };
+    }
+    if (!manual && notice !== 'codigo' && await isNoticeHeld(company?._id, { contractId, clientId })) {
+      return {
+        success: false,
+        provider: 'paused',
+        skipped: true,
+        paused: true,
+        error: 'Este contrato tiene datos importados por corregir: no recibe mensajes automáticos hasta corregirlos',
       };
     }
     const switchedOff = !isNoticeEnabled(company, switchKeyOf(notice));

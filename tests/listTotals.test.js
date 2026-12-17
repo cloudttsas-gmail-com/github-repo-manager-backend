@@ -96,6 +96,6 @@ describe('Clientes, Cartera and Pagos counters cover the whole project', () => {
     const res = await auth(request(app).get(`/api/payments/all?companyId=${owner.companyId}&limit=1&status=RECHAZADO`));
     expect(res.statusCode).toBe(200);
     expect(res.body.data.pagination.total).toBe(1);
-    expect(res.body.data.statusCounts).toEqual({ PENDIENTE: 2, PAGADO: 1, RECHAZADO: 1 });
+    expect(res.body.data.statusCounts).toEqual({ PENDIENTE: 2, PAGADO: 1, RECHAZADO: 1, ANULADO: 0 });
   });
 });

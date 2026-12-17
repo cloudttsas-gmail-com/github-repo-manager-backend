@@ -43,6 +43,13 @@ const assertKnown = (notice) => {
   if (!NOTICE_SWITCHES[notice] || NOTICE_SWITCHES[notice].locked) throw new AppError('Ese aviso no se envía a mano.', 404);
 };
 
+/** The contracts (or buyers, for a notice without contract) of the held notices picked. */
+export const heldNoticeScope = async (company, ids) => {
+  const picked = (Array.isArray(ids) ? ids : []).map(String).filter((id) => /^[a-f\d]{24}$/i.test(id));
+  const docs = await ScheduledNotice.find({ _id: { $in: picked }, companyId: company._id, status: 'held' }).select('contractId clientId').lean();
+  return { contractIds: docs.map((d) => d.contractId).filter(Boolean), clientIds: docs.filter((d) => !d.contractId && d.clientId).map((d) => d.clientId) };
+};
+
 /** How many notices of each kind wait for a manual send in a project. */
 export const heldCounts = async (company) => {
   const rows = await ScheduledNotice.aggregate([

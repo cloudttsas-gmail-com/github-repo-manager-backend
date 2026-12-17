@@ -135,11 +135,17 @@ const companySchema = new mongoose.Schema({
     }, { _id: false }),
     default: undefined,
   },
-  // Automatic WhatsApp messages are paused while imported data is reviewed (importReview.service.js); missing = not paused
+  // Automatic WhatsApp messages are paused while imported data is reviewed (importReview.service.js): `pausedAt` missing =
+  // not paused. Activated (`activatedAt`), the contracts whose data is still wrong stay held (importReviewChecks.service.js)
   importReview: {
     pausedAt: Date,
     by: { accountId: mongoose.Schema.Types.Mixed, name: String, email: String, role: String, ip: String },
     file: String,
+    lastImportAt: Date,
+    // ready: activated for the contracts that are ready; all: only once nothing is left to fix
+    mode: { type: String, enum: ['ready', 'all'] },
+    activatedAt: Date,
+    activatedBy: { accountId: mongoose.Schema.Types.Mixed, name: String, email: String, role: String, ip: String },
   },
   // Quota reminders Operix sends on its own by WhatsApp (operix_cuota_por_vencer / operix_cuota_vencida); off until the project turns them on
   reminders: {

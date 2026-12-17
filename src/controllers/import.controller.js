@@ -13,9 +13,12 @@ import UserCompany from '../models/UserCompany.js';
 import { importTerminatedContract, parseTermination } from '../services/contractTermination.service.js';
 import { stageLabel } from '../services/legalFollowUp.service.js';
 import { pauseForImport } from '../services/importReview.service.js';
+import { recordImportIssues } from '../services/importIssues.service.js';
+import { ISSUE_KINDS } from '../models/ImportIssue.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { actorOf } from '../utils/actor.js';
 import { IMPORTED_ADVISOR_ROLE, noAccessEmail, normalizeDocumentNumber, randomPassword } from '../utils/teamProfile.js';
+import { importedDueDate } from '../utils/importedDueDate.js';
 import { getSequenceBlock } from '../models/Counter.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { buildUnitKey, buildNomenclature, missingIdentityFields, normalizePropertyType, stripFieldPrefix, identityFieldLabel } from '../utils/propertyIdentifier.js';
@@ -113,6 +116,10 @@ const highestPaidQuota = (row) => Object.keys(row || {}).reduce((max, k) => {
   if (!m || !(parseNumStringWithLocalization(row[k]) > 0)) return max;
   return Math.max(max, Number(m[1]));
 }, 0);
+
+/** Money of every paid quota of the row, initial and regular. */
+const paidInRow = (row) => Object.keys(row).reduce((sum, k) => (
+  /^cuota (inicial \d+|\s*#?\s*\d+)$/.test(normalizeHeader(k)) ? sum + (parseNumStringWithLocalization(row[k]) || 0) : sum), 0);
 
 /**
  * Makes NUMERO DE CUOTAS cover every paid quota of the row, so no payment is dropped: without a
@@ -264,9 +271,7 @@ const quotasOf = (row, { contractId, contractInfo, initialNumbers, base, mark })
   const lastQuota = Math.max(installmentsCount, highestPaidQuota(row));
   for (let j = 1; j <= lastQuota; j++) {
     const valFromExcel = parseNumStringWithLocalization(getValMulti(row, `CUOTA ${j}`, `CUOTA #${j}`));
-    const dueDate = new Date(startDate);
-    dueDate.setMonth(dueDate.getMonth() + (j - 1));
-    if (paymentDay && paymentDay >= 1 && paymentDay <= 31) dueDate.setDate(paymentDay);
+    const dueDate = importedDueDate(startDate, paymentDay, j);
 
     if (valFromExcel > 0) {
       const targetValue = installmentValue > 0 ? installmentValue : valFromExcel;
@@ -327,492 +332,15 @@ export const importExcel = async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'No se subió ningún archivo' });
     }
-
-    const { tenantId, companyId } = req.user;
-    const dryRun = req.query.dryRun === 'true';
-    const createClientsWithoutName = req.query.createClientsWithoutName !== 'false'; // Default true
-    // The project's automatic messages wait for a review of the imported data (default true)
-    const pauseNotices = req.query.pauseNotices !== 'false';
-
-    const company = await Company.findById(companyId).select('name propertyType');
-    if (!company) {
-      return res.status(404).json({ success: false, message: 'Empresa no encontrada' });
-    }
-    const companyPropertyType = normalizePropertyType(company.propertyType);
-
-    // Read workbook from buffer: the portfolio is the first sheet that is not DESISTIMIENTOS
-    const workbook = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true });
-    const isTerminatedSheet = (name) => String(name).trim().toUpperCase() === TERMINATED_SHEET;
-    const sheetName = workbook.SheetNames.find((name) => !isTerminatedSheet(name)) || workbook.SheetNames[0];
-    const terminatedSheetName = workbook.SheetNames.find((name) => isTerminatedSheet(name) && name !== sheetName);
-
-    // Convert to JSON for processing rows (numbers stay numbers: raw cells, never rounded)
-    const data = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: null });
-    const terminatedData = terminatedSheetName ? XLSX.utils.sheet_to_json(workbook.Sheets[terminatedSheetName], { defval: null }) : [];
-
-    const summary = {
-      totalRows: data.length,
-      clientsCreated: 0,
-      clientsUpdated: 0,
-      lotsCreated: 0,
-      contractsCreated: 0,
-      initialQuotasCreated: 0,
-      normalQuotasCreated: 0,
-      quotasMarkedPaid: 0,
-      paymentsRegistered: 0,
-      rowsProcessed: 0,
-      rowsSkipped: 0,
-      firmadoRows: 0,
-      advisorsCreated: 0,
-      advisorsLinked: 0,
-      contractsWithAdvisor: 0,
-      terminatedRows: terminatedData.length,
-      terminatedContractsCreated: 0,
-      terminatedContractsReplaced: 0,
-    };
-
-    const errors = [];
-    const warnings = [];
-
-    // 1. PRE-LOAD CATALOGS for O(1) lookup and batch optimization
-    const [existingLots, existingClients, existingContracts, documentedMembers] = await Promise.all([
-      Lot.find({ tenantId, companyId }),
-      Client.find({ tenantId, companyId }),
-      Contract.find({ tenantId, companyId }),
-      User.find({ tenantId, documentNumber: { $type: 'string' } }).select('_id documentNumber status accountId').populate('accountId', 'fullName').lean(),
-    ]);
-
-    // Index maps: key reference|nomenclature and unit key
-    const lotMap = buildLotIndex(existingLots, companyPropertyType);
-
-    const clientByCedula = new Map();
-    const clientByExcelId = new Map();
-    existingClients.forEach((c) => {
-      if (c.idNumber) clientByCedula.set(c.idNumber, c);
-      if (c.excelRowId) clientByExcelId.set(c.excelRowId.toString(), c);
+    const { status, body } = await importWorkbook(req, {
+      workbook: XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true }),
+      fileName: req.file.originalname,
+      dryRun: req.query.dryRun === 'true',
+      createClientsWithoutName: req.query.createClientsWithoutName !== 'false', // Default true
+      // The project's automatic messages wait for a review of the imported data (default true)
+      pauseNotices: req.query.pauseNotices !== 'false',
     });
-
-    const contractMap = new Map(); // key: clientId|lotId
-    // A terminated contract is history: a row for the same buyer and lot creates a new contract
-    existingContracts.filter((c) => c.status !== 'TERMINADO').forEach((c) => contractMap.set(`${c.client}|${c.lot}`, c));
-    // Historical terminations loaded before (DESISTIMIENTOS): a re-import replaces them
-    const historicalMap = new Map();
-    existingContracts.filter((c) => c.status === 'TERMINADO' && c.termination?.historical).forEach((c) => historicalMap.set(`${c.client}|${c.lot}`, c));
-
-    // Advisors by cédula: the inmobiliaria's team, plus the profiles this import will create
-    const memberByDocument = new Map(documentedMembers.map((m) => [m.documentNumber, m]));
-    const plannedAdvisors = new Map(); // cédula → { membershipId, accountId, fullName, documentNumber }
-    const linkedAdvisors = new Set();
-    const advisorOf = (row, where) => {
-      const raw = getVal(row, 'CEDULA ASESOR');
-      if (isBlank(raw)) return undefined;
-      const documentNumber = normalizeDocumentNumber(raw);
-      if (!documentNumber) {
-        warnings.push(`${where}: la cédula del asesor «${String(raw).trim()}» no es válida; queda solo el nombre del asesor`);
-        return undefined;
-      }
-      const member = memberByDocument.get(documentNumber);
-      if (member) {
-        if (member.status !== 'active') warnings.push(`${where}: el asesor con cédula ${documentNumber} está inactivo en el equipo`);
-        linkedAdvisors.add(String(member._id));
-        return member._id;
-      }
-      let planned = plannedAdvisors.get(documentNumber);
-      if (!planned) {
-        const name = getValMulti(row, 'ASESOR', 'COMERCIAL')?.toString().trim();
-        if (!name) warnings.push(`${where}: el asesor con cédula ${documentNumber} no tiene nombre; se crea como «Asesor ${documentNumber}»`);
-        planned = {
-          membershipId: new mongoose.Types.ObjectId(),
-          accountId: new mongoose.Types.ObjectId(),
-          fullName: name && name.length >= 2 ? name.slice(0, 150) : `Asesor ${documentNumber}`,
-          documentNumber,
-        };
-        plannedAdvisors.set(documentNumber, planned);
-      }
-      return planned.membershipId;
-    };
-
-    // Operations collectors for bulkWrite
-    const lotOps = [];
-    const clientOps = [];
-    const contractOps = [];
-    const quotasToInsert = [];
-    const contractIdsToClearQuotas = new Set();
-    // Quotas the file says were (partly) paid: each one becomes an approved payment with a receipt
-    const importedPayments = [];
-    const apiUrl = process.env.API_URL || `${req.protocol}://${req.get('host')}`;
-    const paymentMarker = (list, clientId) => (quota, { method, date }) => {
-      const paymentMethod = method !== undefined && method !== null && String(method).trim()
-        ? String(method).trim()
-        : 'Importado';
-      const _id = new mongoose.Types.ObjectId();
-      Object.assign(quota, {
-        _id,
-        receiptUrl: publicLinkUrl('receipt', _id, apiUrl),
-        paymentMethod,
-        paymentBank: paymentMethod,
-        paymentDate: date || new Date(),
-        paymentObservations: 'Pago importado desde Excel',
-      });
-      list.push({ quota, clientId });
-    };
-
-    const initialNumbers = initialQuotaNumbers(data[0]);
-
-    // Process each row of the Excel file
-    for (let i = 0; i < data.length; i++) {
-      const row = data[i];
-      const rowNum = i + 2;
-      const excelRowId = getValMulti(row, 'No.', '#') || rowNum;
-
-      try {
-        const realCedula = getValMulti(row, 'CEDULA')?.toString().trim() || undefined;
-        // New format uses 'NOMBRE', old format uses 'CLIENTE'
-        const clienteNombre = getValMulti(row, 'CLIENTE', 'NOMBRE')?.toString().trim();
-
-        const unit = parseIdentity(row, companyPropertyType, rowNum);
-        if (!unit) {
-          summary.rowsSkipped++;
-          summary.rowsProcessed++;
-          continue;
-        }
-        const { stage, manzana, tower, floor, lotNumber, unitKey, nomenclature, reference, lotKey } = unit;
-
-        const state = parseSaleState(row);
-        if (state.error) {
-          errors.push(`Fila ${rowNum}: ${state.error}`);
-          continue;
-        }
-        const { lotStatus, contractStatus } = state;
-        const contratoStatusUpper = (contractStatus || '').toUpperCase();
-        const isFirmado = contratoStatusUpper === 'FIRMADO';
-        const hasContractStatus = Boolean(contractStatus);
-
-        let lot = findLot(lotMap, unit);
-        // New format: 'AREA TOTAL', old format: 'METROS 2'
-        const areaValue = parseNumStringWithLocalization(getValMulti(row, 'METROS 2', 'AREA TOTAL'));
-        // List price: PRECIO LOTE when the file has it, else the value of the sale (VALOR TOTAL). Exact, never rounded
-        const listPrice = parseNumStringWithLocalization(getVal(row, 'PRECIO LOTE'));
-        const priceValue = listPrice > 0 ? listPrice : parseNumStringWithLocalization(getValMulti(row, 'VALOR TOTAL', 'VALOR DEL CONTRATO'));
-        const lotData = {
-          stage,
-          manzana,
-          nomenclature,
-          lotNumber,
-          reference,
-          propertyType: companyPropertyType,
-          unitKey,
-          ...(tower && { tower }),
-          ...(floor && { floor }),
-          ...(areaValue > 0 && { area: areaValue }),
-          ...(priceValue > 0 && { price: priceValue }),
-          status: lotStatus,
-          isDeleted: false,
-          deletedAt: undefined,
-          deletedBy: undefined,
-          deletedReason: undefined,
-          excelRowId,
-          tenantId,
-          companyId,
-        };
-
-        // Check if there are any initial or normal quotas in this row
-        const hasInitialQuotas = initialNumbers.some((j) => parseNumStringWithLocalization(getVal(row, `CUOTA INICIAL ${j}`)) > 0);
-        // CUOTA #n (new format) or CUOTA n (old format), any n
-        const hasNormalQuotas = highestPaidQuota(row) > 0;
-        const hasAnyPayments = hasInitialQuotas || hasNormalQuotas;
-
-        // Skip client/contract creation if:
-        // 1. There is no real ID and no payments recorded (User requirement)
-        // 2. There is no name and no real ID, and the option to create nameless clients is disabled
-        const skipBuyer = (!realCedula && !hasAnyPayments) || (!clienteNombre && !realCedula && !createClientsWithoutName);
-        const sellerId = !skipBuyer && hasContractStatus ? advisorOf(row, `Fila ${rowNum}`) : undefined;
-        if (sellerId && lotStatus !== 'disponible') lotData.sellerId = sellerId;
-
-        if (!lot) {
-          const newId = new mongoose.Types.ObjectId();
-          lot = { ...lotData, _id: newId };
-          lotMap.set(lotKey, lot);
-          lotMap.set(unitKey, lot);
-          lotOps.push({ insertOne: { document: lot } });
-          summary.lotsCreated++;
-        } else {
-          lotOps.push({ updateOne: { filter: { _id: lot._id }, update: { $set: lotData } } });
-        }
-
-        if (skipBuyer) {
-          if (lotStatus === 'vendido' && !realCedula && !hasAnyPayments) {
-            warnings.push(`Fila ${rowNum}: Vendido sin cédula ni pagos; el lote queda vendido, pero no se crean el comprador ni el contrato, ni se guardan el Proceso Juridico ni las observaciones de esta fila`);
-          }
-          summary.rowsProcessed++;
-          continue;
-        }
-
-        const cedula = realCedula || `SIN_CEDULA_${reference || nomenclature || rowNum}`;
-        // Determine an effective name if missing
-        const effectiveName = clienteNombre || (realCedula ? `CLIENTE_CEDULA_${realCedula}` : `CLIENTE_REF_${reference || nomenclature}`);
-
-        // 2. Client Management (Logic: cedula or excelRowId)
-        let client = cedula ? clientByCedula.get(cedula) : clientByExcelId.get(excelRowId.toString());
-        const clientData = {
-          name: effectiveName,
-          idNumber: cedula,
-          ...clientDataOf(row),
-          excelRowId,
-          tenantId,
-          companyId,
-        };
-
-        if (!client) {
-          const newId = new mongoose.Types.ObjectId();
-          client = { ...clientData, _id: newId };
-          if (cedula) clientByCedula.set(cedula, client);
-          clientByExcelId.set(excelRowId.toString(), client);
-          clientOps.push({ insertOne: { document: client } });
-          summary.clientsCreated++;
-        } else {
-          clientOps.push({ updateOne: { filter: { _id: client._id }, update: { $set: clientData } } });
-          summary.clientsUpdated++;
-        }
-
-        // 3. Contract Management (Logic: client|lot)
-        if (hasContractStatus) {
-          summary.firmadoRows++; // Incrementing this as 'processed contract rows'
-          const contractKey = `${client._id}|${lot._id}`;
-          let contract = contractMap.get(contractKey);
-
-          const paz = parsePazYSalvo(row);
-          if (paz.warning) warnings.push(`Fila ${rowNum}: ${paz.warning}`);
-          const contractInfo = {
-            client: client._id,
-            lot: lot._id,
-            status: contractStatus,
-            ...contractDataOf(row),
-            ...(sellerId && { sellerId }),
-            ...(paz.pazYSalvo && { pazYSalvo: paz.pazYSalvo }),
-            excelRowId,
-            tenantId,
-            companyId,
-          };
-          if (sellerId) summary.contractsWithAdvisor++;
-          if (isFirmado) {
-            const quotaWarning = fitQuotaCount(row, contractInfo, `Fila ${rowNum}`);
-            if (quotaWarning) warnings.push(quotaWarning);
-          } else if (hasAnyPayments) {
-            warnings.push(`Fila ${rowNum}: el contrato no está firmado (${contractStatus}); los pagos de las cuotas de esta fila no se importan`);
-          }
-
-          if (!contract) {
-            contract = { ...contractInfo, _id: new mongoose.Types.ObjectId() };
-            contractMap.set(contractKey, contract);
-            contractOps.push({ insertOne: { document: contract } });
-            summary.contractsCreated++;
-          } else {
-            contractOps.push({ updateOne: { filter: { _id: contract._id }, update: { $set: contractInfo } } });
-          }
-
-          // 4. Quotas Preparation (Logic: Only for FIRMADO)
-          if (isFirmado) {
-            contractIdsToClearQuotas.add(contract._id);
-            const { quotas, counts } = quotasOf(row, {
-              contractId: contract._id,
-              contractInfo,
-              initialNumbers,
-              base: { tenantId, companyId, excelRowId },
-              mark: paymentMarker(importedPayments, client._id),
-            });
-            quotasToInsert.push(...quotas);
-            summary.initialQuotasCreated += counts.initial;
-            summary.normalQuotasCreated += counts.normal;
-            summary.quotasMarkedPaid += counts.paid;
-          }
-        }
-
-        summary.rowsProcessed++;
-      } catch (err) {
-        console.error(`Error processing row ${rowNum}:`, err);
-        errors.push(`Fila ${rowNum}: ${err.message}`);
-      }
-    }
-
-    // DESISTIMIENTOS: historical terminated contracts on lots that already exist (in the project or in the main sheet)
-    const terminatedPlans = [];
-    const terminatedKeys = new Set();
-    const terminatedInitialNumbers = initialQuotaNumbers(terminatedData[0]);
-    for (let i = 0; i < terminatedData.length; i++) {
-      const row = terminatedData[i];
-      const rowNum = i + 2;
-      const where = `${TERMINATED_SHEET} fila ${rowNum}`;
-      try {
-        const unit = parseIdentity(row, companyPropertyType, rowNum);
-        if (!unit) {
-          warnings.push(`${where}: sin lote; se omite`);
-          continue;
-        }
-        const lot = findLot(lotMap, unit);
-        if (!lot) {
-          errors.push(`${where}: el lote ${unit.nomenclature} no existe en el proyecto ni en la hoja principal`);
-          continue;
-        }
-        const realCedula = getValMulti(row, 'CEDULA')?.toString().trim() || undefined;
-        const name = getValMulti(row, 'CLIENTE', 'NOMBRE')?.toString().trim();
-        if (!realCedula && !name) {
-          errors.push(`${where}: el comprador no tiene cédula ni nombre`);
-          continue;
-        }
-        const type = terminationTypeOf(getVal(row, 'TIPO TERMINACION'));
-        if (!type) {
-          errors.push(`${where}: TIPO TERMINACION «${String(getVal(row, 'TIPO TERMINACION')).trim()}» no es válido: usa desistimiento, incumplimiento, mutuo_acuerdo o fallecimiento`);
-          continue;
-        }
-        const contractInfo = contractDataOf(row);
-        const quotaWarning = fitQuotaCount(row, contractInfo, where);
-        if (quotaWarning) warnings.push(quotaWarning);
-        const termination = parseTermination({
-          type,
-          date: parseExcelDate(getValMulti(row, 'FECHA TERMINACION', 'FECHA DE TERMINACION')) || '',
-          reason: getVal(row, 'MOTIVO')?.toString().trim() || DEFAULT_TERMINATION_REASON,
-          refundAmount: parseNumStringWithLocalization(getVal(row, 'VALOR A DEVOLVER')),
-          retainedAmount: parseNumStringWithLocalization(getVal(row, 'VALOR RETENIDO')),
-        }, { contractDate: contractInfo.contractDate });
-
-        // The buyer: by cédula; one that only desisted is created, an existing one is never changed from here
-        const cedula = realCedula || `SIN_CEDULA_DESISTIMIENTO_${unit.reference}_${plain(name).replace(/\s+/g, '_')}`;
-        let client = clientByCedula.get(cedula);
-        if (!client) {
-          client = {
-            _id: new mongoose.Types.ObjectId(),
-            name: name || `CLIENTE_CEDULA_${realCedula}`,
-            idNumber: cedula,
-            ...clientDataOf(row),
-            tenantId,
-            companyId,
-          };
-          clientByCedula.set(cedula, client);
-          clientOps.push({ insertOne: { document: client } });
-          summary.clientsCreated++;
-        }
-
-        const key = `${client._id}|${lot._id}`;
-        if (terminatedKeys.has(key)) {
-          warnings.push(`${where}: el mismo comprador y lote ya está en otra fila de ${TERMINATED_SHEET}; se omite`);
-          continue;
-        }
-        terminatedKeys.add(key);
-
-        const sellerId = advisorOf(row, where);
-        if (sellerId) summary.contractsWithAdvisor++;
-        const payments = [];
-        const { quotas } = quotasOf(row, {
-          contractId: null,
-          contractInfo,
-          initialNumbers: terminatedInitialNumbers,
-          base: { excelRowId: rowNum },
-          mark: paymentMarker(payments, client._id),
-        });
-        const previous = historicalMap.get(key);
-        terminatedPlans.push({
-          where, lot, client, previous, payments, quotas, termination: { ...termination, date: termination.date },
-          contract: { ...contractInfo, status: 'FIRMADO', excelRowId: rowNum, ...(sellerId && { sellerId }) },
-        });
-        if (previous) summary.terminatedContractsReplaced++;
-        else summary.terminatedContractsCreated++;
-      } catch (err) {
-        errors.push(`${where}: ${err.message}`);
-      }
-    }
-
-    summary.advisorsCreated = plannedAdvisors.size;
-    summary.advisorsLinked = linkedAdvisors.size;
-    const advisors = [
-      ...[...plannedAdvisors.values()].map((a) => ({ fullName: a.fullName, documentNumber: a.documentNumber, action: 'created' })),
-      ...documentedMembers.filter((m) => linkedAdvisors.has(String(m._id))).map((m) => ({ id: String(m._id), fullName: m.accountId?.fullName || '', documentNumber: m.documentNumber, action: 'linked' })),
-    ];
-
-    // «Validar sin importar»: same answer, nothing written
-    if (dryRun) {
-      summary.paymentsRegistered = importedPayments.length + terminatedPlans.reduce((sum, p) => sum + p.payments.length, 0);
-      return res.status(200).json({
-        success: true,
-        dryRun: true,
-        message: 'Validación terminada: no se guardó nada',
-        importReview: false,
-        summary,
-        advisors,
-        errors,
-        warnings,
-      });
-    }
-
-    // Pause before writing anything: a failure halfway may leave data that still needs a look
-    let importReview = false;
-    if (pauseNotices) {
-      const pause = await pauseForImport(companyId, { actor: actorOf(req), file: req.file.originalname });
-      importReview = pause.paused;
-      if (pause.paused && !pause.already) {
-        await logAudit(req, {
-          action: 'IMPORT_REVIEW_PAUSE', module: 'IMPORT', targetId: companyId, details: { file: req.file.originalname },
-        });
-      }
-    }
-
-    // 5. EXECUTE BULK OPERATIONS
-    // Advisors without access first: contracts and lots point at them
-    if (plannedAdvisors.size > 0) {
-      // One random password for all of them, hashed once: nobody knows it and noAccess blocks the sign-in anyway
-      const passwordHash = await bcrypt.hash(randomPassword(), 12);
-      const planned = [...plannedAdvisors.values()];
-      await UserAccount.insertMany(planned.map((a) => ({
-        _id: a.accountId, email: noAccessEmail(), passwordHash, fullName: a.fullName, noAccess: true,
-      })));
-      await User.insertMany(planned.map((a) => ({
-        _id: a.membershipId, accountId: a.accountId, tenantId, role: IMPORTED_ADVISOR_ROLE, documentNumber: a.documentNumber,
-      })));
-      await UserCompany.insertMany(planned.map((a) => ({ userId: a.membershipId, companyId, tenantId, role: IMPORTED_ADVISOR_ROLE })));
-    }
-    if (lotOps.length > 0) await Lot.bulkWrite(lotOps);
-    if (clientOps.length > 0) await Client.bulkWrite(clientOps);
-    if (contractOps.length > 0) await Contract.bulkWrite(contractOps);
-
-    // Replace Quotas in bulk for touched contracts
-    if (contractIdsToClearQuotas.size > 0) {
-      const touchedContracts = Array.from(contractIdsToClearQuotas);
-      await assignImportReceipts(importedPayments, touchedContracts, { tenantId, companyId });
-      await Quota.deleteMany({ contract: { $in: touchedContracts } });
-      if (quotasToInsert.length > 0) {
-        // Use chunks for very large files to avoid memory/packet limits
-        const chunk = 1000;
-        for (let i = 0; i < quotasToInsert.length; i += chunk) {
-          await Quota.insertMany(quotasToInsert.slice(i, i + chunk), { ordered: false });
-        }
-      }
-      summary.paymentsRegistered = await replaceImportedPayments(importedPayments, touchedContracts, {
-        tenantId,
-        companyId,
-        userId: req.user.userId,
-      });
-    }
-
-    // Historical terminated contracts, one transaction each (a failing row never stops the rest)
-    for (const plan of terminatedPlans) {
-      try {
-        summary.paymentsRegistered += await importTerminatedPlan(plan, { tenantId, companyId, req });
-      } catch (err) {
-        errors.push(`${plan.where}: ${err.message}`);
-        if (plan.previous) summary.terminatedContractsReplaced--;
-        else summary.terminatedContractsCreated--;
-      }
-    }
-
-    res.status(200).json({
-      success: true,
-      message: 'Importación procesada con éxito',
-      importReview,
-      summary,
-      advisors,
-      errors,
-      warnings,
-    });
+    res.status(status).json(body);
   } catch (error) {
     console.error('Import controller error:', error);
     res.status(500).json({
@@ -822,6 +350,543 @@ export const importExcel = async (req, res) => {
     });
   }
 };
+
+/**
+ * Registers as sold a row the file had as Disponible with payments (ImportIssue available_with_payments):
+ * imports that single row again with ESTADO DEL LOTE «Vendido», with its contract, quotas and payments.
+ * `rowData` is the row as [header, value] pairs. Returns { status, body } like importWorkbook.
+ */
+export const importRowAsSold = (req, { rowData, rowNumber, fileName }) => {
+  const isState = ([header]) => normalizeHeader(header) === normalizeHeader('ESTADO DEL LOTE');
+  const entries = [...rowData.filter((entry) => !isState(entry)), ['ESTADO DEL LOTE', 'Vendido']];
+  const sheet = XLSX.utils.aoa_to_sheet([entries.map(([header]) => header), entries.map(([, value]) => value)], { cellDates: true });
+  return importWorkbook(req, {
+    workbook: { SheetNames: ['FILA'], Sheets: { FILA: sheet } }, fileName, pauseNotices: false, firstRow: rowNumber,
+  });
+};
+
+/**
+ * Imports a workbook into the active project (see importExcel). `firstRow` is the number of the first
+ * data row in the original file. Returns { status, body }: the answer of the request.
+ */
+async function importWorkbook(req, { workbook, fileName, dryRun = false, createClientsWithoutName = true, pauseNotices = true, firstRow = 2 }) {
+  const { tenantId, companyId } = req.user;
+  const company = await Company.findById(companyId).select('name propertyType');
+  if (!company) {
+    return { status: 404, body: { success: false, message: 'Empresa no encontrada' } };
+  }
+  const companyPropertyType = normalizePropertyType(company.propertyType);
+
+  // The portfolio is the first sheet that is not DESISTIMIENTOS
+  const isTerminatedSheet = (name) => String(name).trim().toUpperCase() === TERMINATED_SHEET;
+  const sheetName = workbook.SheetNames.find((name) => !isTerminatedSheet(name)) || workbook.SheetNames[0];
+  const terminatedSheetName = workbook.SheetNames.find((name) => isTerminatedSheet(name) && name !== sheetName);
+
+  // Convert to JSON for processing rows (numbers stay numbers: raw cells, never rounded)
+  const data = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: null });
+  const terminatedData = terminatedSheetName ? XLSX.utils.sheet_to_json(workbook.Sheets[terminatedSheetName], { defval: null }) : [];
+
+  const summary = {
+    totalRows: data.length,
+    clientsCreated: 0,
+    clientsUpdated: 0,
+    lotsCreated: 0,
+    contractsCreated: 0,
+    initialQuotasCreated: 0,
+    normalQuotasCreated: 0,
+    quotasMarkedPaid: 0,
+    paymentsRegistered: 0,
+    rowsProcessed: 0,
+    rowsSkipped: 0,
+    firmadoRows: 0,
+    advisorsCreated: 0,
+    advisorsLinked: 0,
+    contractsWithAdvisor: 0,
+    terminatedRows: terminatedData.length,
+    terminatedContractsCreated: 0,
+    terminatedContractsReplaced: 0,
+  };
+
+  const errors = [];
+  const warnings = [];
+  const importedAt = new Date();
+
+  // 1. PRE-LOAD CATALOGS for O(1) lookup and batch optimization
+  const [existingLots, existingClients, existingContracts, documentedMembers] = await Promise.all([
+    Lot.find({ tenantId, companyId }),
+    Client.find({ tenantId, companyId }),
+    Contract.find({ tenantId, companyId }),
+    User.find({ tenantId, documentNumber: { $type: 'string' } }).select('_id documentNumber status accountId').populate('accountId', 'fullName').lean(),
+  ]);
+
+  // Index maps: key reference|nomenclature and unit key
+  const lotMap = buildLotIndex(existingLots, companyPropertyType);
+
+  const clientByCedula = new Map();
+  const clientByExcelId = new Map();
+  existingClients.forEach((c) => {
+    if (c.idNumber) clientByCedula.set(c.idNumber, c);
+    if (c.excelRowId) clientByExcelId.set(c.excelRowId.toString(), c);
+  });
+
+  const contractMap = new Map(); // key: clientId|lotId
+  // A terminated contract is history: a row for the same buyer and lot creates a new contract
+  existingContracts.filter((c) => c.status !== 'TERMINADO').forEach((c) => contractMap.set(`${c.client}|${c.lot}`, c));
+  // Historical terminations loaded before (DESISTIMIENTOS): a re-import replaces them
+  const historicalMap = new Map();
+  existingContracts.filter((c) => c.status === 'TERMINADO' && c.termination?.historical).forEach((c) => historicalMap.set(`${c.client}|${c.lot}`, c));
+
+  // Advisors by cédula: the inmobiliaria's team, plus the profiles this import will create
+  const memberByDocument = new Map(documentedMembers.map((m) => [m.documentNumber, m]));
+  const plannedAdvisors = new Map(); // cédula → { membershipId, accountId, fullName, documentNumber }
+  const linkedAdvisors = new Set();
+  const advisorOf = (row, where) => {
+    const raw = getVal(row, 'CEDULA ASESOR');
+    if (isBlank(raw)) return undefined;
+    const documentNumber = normalizeDocumentNumber(raw);
+    if (!documentNumber) {
+      warnings.push(`${where}: la cédula del asesor «${String(raw).trim()}» no es válida; queda solo el nombre del asesor`);
+      return undefined;
+    }
+    const member = memberByDocument.get(documentNumber);
+    if (member) {
+      if (member.status !== 'active') warnings.push(`${where}: el asesor con cédula ${documentNumber} está inactivo en el equipo`);
+      linkedAdvisors.add(String(member._id));
+      return member._id;
+    }
+    let planned = plannedAdvisors.get(documentNumber);
+    if (!planned) {
+      const name = getValMulti(row, 'ASESOR', 'COMERCIAL')?.toString().trim();
+      if (!name) warnings.push(`${where}: el asesor con cédula ${documentNumber} no tiene nombre; se crea como «Asesor ${documentNumber}»`);
+      planned = {
+        membershipId: new mongoose.Types.ObjectId(),
+        accountId: new mongoose.Types.ObjectId(),
+        fullName: name && name.length >= 2 ? name.slice(0, 150) : `Asesor ${documentNumber}`,
+        documentNumber,
+      };
+      plannedAdvisors.set(documentNumber, planned);
+    }
+    return planned.membershipId;
+  };
+
+  // Operations collectors for bulkWrite
+  const lotOps = [];
+  const clientOps = [];
+  const contractOps = [];
+  const quotasToInsert = [];
+  const contractIdsToClearQuotas = new Set();
+  // Quotas the file says were (partly) paid: each one becomes an approved payment with a receipt
+  const importedPayments = [];
+  const apiUrl = process.env.API_URL || `${req.protocol}://${req.get('host')}`;
+  const paymentMarker = (list, clientId) => (quota, { method, date }) => {
+    const paymentMethod = method !== undefined && method !== null && String(method).trim()
+      ? String(method).trim()
+      : 'Importado';
+    const _id = new mongoose.Types.ObjectId();
+    Object.assign(quota, {
+      _id,
+      receiptUrl: publicLinkUrl('receipt', _id, apiUrl),
+      paymentMethod,
+      paymentBank: paymentMethod,
+      paymentDate: date || new Date(),
+      paymentObservations: 'Pago importado desde Excel',
+    });
+    list.push({ quota, clientId });
+  };
+
+  const initialNumbers = initialQuotaNumbers(data[0]);
+
+  // For the review of the import: the lot of each row, who the file says bought it, and the rows left out
+  const readRows = new Map();
+  const fileBuyers = [];
+  const specialIssues = [];
+  const leaveOut = (kind, rowNum, message, extra = {}) => {
+    const text = `Fila ${rowNum}: ${message}`;
+    const { lot, lotId } = readRows.get(rowNum);
+    warnings.push(text);
+    specialIssues.push({ text, key: `${kind}:${lot}:${extra.amount || ''}`, kind, message, row: rowNum, lot, lotId, ...extra });
+  };
+
+  // Process each row of the Excel file
+  for (let i = 0; i < data.length; i++) {
+    const row = data[i];
+    const rowNum = firstRow + i;
+    const excelRowId = getValMulti(row, 'No.', '#') || rowNum;
+
+    try {
+      const realCedula = getValMulti(row, 'CEDULA')?.toString().trim() || undefined;
+      // New format uses 'NOMBRE', old format uses 'CLIENTE'
+      const clienteNombre = getValMulti(row, 'CLIENTE', 'NOMBRE')?.toString().trim();
+
+      const unit = parseIdentity(row, companyPropertyType, rowNum);
+      if (!unit) {
+        summary.rowsSkipped++;
+        summary.rowsProcessed++;
+        continue;
+      }
+      const { stage, manzana, tower, floor, lotNumber, unitKey, nomenclature, reference, lotKey } = unit;
+
+      const state = parseSaleState(row);
+      if (state.error) {
+        errors.push(`Fila ${rowNum}: ${state.error}`);
+        continue;
+      }
+      const { lotStatus, contractStatus } = state;
+      const contratoStatusUpper = (contractStatus || '').toUpperCase();
+      const isFirmado = contratoStatusUpper === 'FIRMADO';
+      const hasContractStatus = Boolean(contractStatus);
+
+      let lot = findLot(lotMap, unit);
+      // New format: 'AREA TOTAL', old format: 'METROS 2'
+      const areaValue = parseNumStringWithLocalization(getValMulti(row, 'METROS 2', 'AREA TOTAL'));
+      // List price: PRECIO LOTE when the file has it, else the value of the sale (VALOR TOTAL). Exact, never rounded
+      const listPrice = parseNumStringWithLocalization(getVal(row, 'PRECIO LOTE'));
+      const priceValue = listPrice > 0 ? listPrice : parseNumStringWithLocalization(getValMulti(row, 'VALOR TOTAL', 'VALOR DEL CONTRATO'));
+      const lotData = {
+        stage,
+        manzana,
+        nomenclature,
+        lotNumber,
+        reference,
+        propertyType: companyPropertyType,
+        unitKey,
+        ...(tower && { tower }),
+        ...(floor && { floor }),
+        ...(areaValue > 0 && { area: areaValue }),
+        ...(priceValue > 0 && { price: priceValue }),
+        status: lotStatus,
+        isDeleted: false,
+        deletedAt: undefined,
+        deletedBy: undefined,
+        deletedReason: undefined,
+        excelRowId,
+        tenantId,
+        companyId,
+      };
+
+      // Check if there are any initial or normal quotas in this row
+      const hasInitialQuotas = initialNumbers.some((j) => parseNumStringWithLocalization(getVal(row, `CUOTA INICIAL ${j}`)) > 0);
+      // CUOTA #n (new format) or CUOTA n (old format), any n
+      const hasNormalQuotas = highestPaidQuota(row) > 0;
+      const hasAnyPayments = hasInitialQuotas || hasNormalQuotas;
+
+      // Skip client/contract creation if:
+      // 1. There is no real ID and no payments recorded (User requirement)
+      // 2. There is no name and no real ID, and the option to create nameless clients is disabled
+      const skipBuyer = (!realCedula && !hasAnyPayments) || (!clienteNombre && !realCedula && !createClientsWithoutName);
+      const sellerId = !skipBuyer && hasContractStatus ? advisorOf(row, `Fila ${rowNum}`) : undefined;
+      if (sellerId && lotStatus !== 'disponible') lotData.sellerId = sellerId;
+
+      if (!lot) {
+        const newId = new mongoose.Types.ObjectId();
+        lot = { ...lotData, _id: newId };
+        lotMap.set(lotKey, lot);
+        lotMap.set(unitKey, lot);
+        lotOps.push({ insertOne: { document: lot } });
+        summary.lotsCreated++;
+      } else {
+        lotOps.push({ updateOne: { filter: { _id: lot._id }, update: { $set: lotData } } });
+      }
+      readRows.set(rowNum, { lot: [manzana && `Mz ${manzana}`, `Lote ${lotNumber}`].filter(Boolean).join(' - '), lotId: lot._id });
+
+      // Payments need a contract, and an available lot has none: kept aside, to register the sale or explain it
+      if (lotStatus === 'disponible' && hasAnyPayments) {
+        const amount = paidInRow(row);
+        leaveOut(ISSUE_KINDS.AVAILABLE_WITH_PAYMENTS, rowNum,
+          `el lote está Disponible pero tiene $${Math.round(amount).toLocaleString('es-CO')} en pagos; no se importaron`,
+          { amount, rowData: Object.entries(row).filter(([, value]) => !isBlank(value)) });
+      }
+
+      if (skipBuyer) {
+        if (lotStatus === 'vendido' && !realCedula && !hasAnyPayments) {
+          leaveOut(ISSUE_KINDS.SOLD_WITHOUT_BUYER, rowNum,
+            'Vendido sin cédula ni pagos; el lote queda vendido, pero no se crean el comprador ni el contrato, ni se guardan el Proceso Juridico ni las observaciones de esta fila');
+        }
+        summary.rowsProcessed++;
+        continue;
+      }
+
+      const cedula = realCedula || `SIN_CEDULA_${reference || nomenclature || rowNum}`;
+      // Determine an effective name if missing
+      const effectiveName = clienteNombre || (realCedula ? `CLIENTE_CEDULA_${realCedula}` : `CLIENTE_REF_${reference || nomenclature}`);
+
+      // 2. Client Management (Logic: cedula or excelRowId)
+      let client = cedula ? clientByCedula.get(cedula) : clientByExcelId.get(excelRowId.toString());
+      const clientData = {
+        name: effectiveName,
+        idNumber: cedula,
+        ...clientDataOf(row),
+        excelRowId,
+        tenantId,
+        companyId,
+      };
+
+      if (!client) {
+        const newId = new mongoose.Types.ObjectId();
+        client = { ...clientData, _id: newId };
+        if (cedula) clientByCedula.set(cedula, client);
+        clientByExcelId.set(excelRowId.toString(), client);
+        clientOps.push({ insertOne: { document: client } });
+        summary.clientsCreated++;
+      } else {
+        clientOps.push({ updateOne: { filter: { _id: client._id }, update: { $set: clientData } } });
+        summary.clientsUpdated++;
+      }
+
+      // 3. Contract Management (Logic: client|lot)
+      if (hasContractStatus) {
+        summary.firmadoRows++; // Incrementing this as 'processed contract rows'
+        const contractKey = `${client._id}|${lot._id}`;
+        let contract = contractMap.get(contractKey);
+
+        const paz = parsePazYSalvo(row);
+        if (paz.warning) warnings.push(`Fila ${rowNum}: ${paz.warning}`);
+        const contractInfo = {
+          client: client._id,
+          lot: lot._id,
+          status: contractStatus,
+          ...contractDataOf(row),
+          ...(sellerId && { sellerId }),
+          ...(paz.pazYSalvo && { pazYSalvo: paz.pazYSalvo }),
+          excelRowId,
+          importedAt,
+          tenantId,
+          companyId,
+        };
+        if (sellerId) summary.contractsWithAdvisor++;
+        if (isFirmado) {
+          const quotaWarning = fitQuotaCount(row, contractInfo, `Fila ${rowNum}`);
+          if (quotaWarning) warnings.push(quotaWarning);
+        } else if (hasAnyPayments) {
+          warnings.push(`Fila ${rowNum}: el contrato no está firmado (${contractStatus}); los pagos de las cuotas de esta fila no se importan`);
+        }
+
+        if (!contract) {
+          contract = { ...contractInfo, _id: new mongoose.Types.ObjectId() };
+          contractMap.set(contractKey, contract);
+          contractOps.push({ insertOne: { document: contract } });
+          summary.contractsCreated++;
+        } else {
+          contractOps.push({ updateOne: { filter: { _id: contract._id }, update: { $set: contractInfo } } });
+        }
+        fileBuyers.push({ idNumber: realCedula, name: clienteNombre, row: rowNum, ...readRows.get(rowNum), contractId: contract._id });
+
+        // 4. Quotas Preparation (Logic: Only for FIRMADO)
+        if (isFirmado) {
+          contractIdsToClearQuotas.add(contract._id);
+          const { quotas, counts } = quotasOf(row, {
+            contractId: contract._id,
+            contractInfo,
+            initialNumbers,
+            base: { tenantId, companyId, excelRowId },
+            mark: paymentMarker(importedPayments, client._id),
+          });
+          quotasToInsert.push(...quotas);
+          summary.initialQuotasCreated += counts.initial;
+          summary.normalQuotasCreated += counts.normal;
+          summary.quotasMarkedPaid += counts.paid;
+        }
+      }
+
+      summary.rowsProcessed++;
+    } catch (err) {
+      console.error(`Error processing row ${rowNum}:`, err);
+      errors.push(`Fila ${rowNum}: ${err.message}`);
+    }
+  }
+
+  // DESISTIMIENTOS: historical terminated contracts on lots that already exist (in the project or in the main sheet)
+  const terminatedPlans = [];
+  const terminatedKeys = new Set();
+  const terminatedInitialNumbers = initialQuotaNumbers(terminatedData[0]);
+  for (let i = 0; i < terminatedData.length; i++) {
+    const row = terminatedData[i];
+    const rowNum = i + 2;
+    const where = `${TERMINATED_SHEET} fila ${rowNum}`;
+    try {
+      const unit = parseIdentity(row, companyPropertyType, rowNum);
+      if (!unit) {
+        warnings.push(`${where}: sin lote; se omite`);
+        continue;
+      }
+      const lot = findLot(lotMap, unit);
+      if (!lot) {
+        errors.push(`${where}: el lote ${unit.nomenclature} no existe en el proyecto ni en la hoja principal`);
+        continue;
+      }
+      const realCedula = getValMulti(row, 'CEDULA')?.toString().trim() || undefined;
+      const name = getValMulti(row, 'CLIENTE', 'NOMBRE')?.toString().trim();
+      if (!realCedula && !name) {
+        errors.push(`${where}: el comprador no tiene cédula ni nombre`);
+        continue;
+      }
+      const type = terminationTypeOf(getVal(row, 'TIPO TERMINACION'));
+      if (!type) {
+        errors.push(`${where}: TIPO TERMINACION «${String(getVal(row, 'TIPO TERMINACION')).trim()}» no es válido: usa desistimiento, incumplimiento, mutuo_acuerdo o fallecimiento`);
+        continue;
+      }
+      const contractInfo = contractDataOf(row);
+      const quotaWarning = fitQuotaCount(row, contractInfo, where);
+      if (quotaWarning) warnings.push(quotaWarning);
+      const termination = parseTermination({
+        type,
+        date: parseExcelDate(getValMulti(row, 'FECHA TERMINACION', 'FECHA DE TERMINACION')) || '',
+        reason: getVal(row, 'MOTIVO')?.toString().trim() || DEFAULT_TERMINATION_REASON,
+        refundAmount: parseNumStringWithLocalization(getVal(row, 'VALOR A DEVOLVER')),
+        retainedAmount: parseNumStringWithLocalization(getVal(row, 'VALOR RETENIDO')),
+      }, { contractDate: contractInfo.contractDate });
+
+      // The buyer: by cédula; one that only desisted is created, an existing one is never changed from here
+      const cedula = realCedula || `SIN_CEDULA_DESISTIMIENTO_${unit.reference}_${plain(name).replace(/\s+/g, '_')}`;
+      let client = clientByCedula.get(cedula);
+      if (!client) {
+        client = {
+          _id: new mongoose.Types.ObjectId(),
+          name: name || `CLIENTE_CEDULA_${realCedula}`,
+          idNumber: cedula,
+          ...clientDataOf(row),
+          tenantId,
+          companyId,
+        };
+        clientByCedula.set(cedula, client);
+        clientOps.push({ insertOne: { document: client } });
+        summary.clientsCreated++;
+      }
+
+      const key = `${client._id}|${lot._id}`;
+      if (terminatedKeys.has(key)) {
+        warnings.push(`${where}: el mismo comprador y lote ya está en otra fila de ${TERMINATED_SHEET}; se omite`);
+        continue;
+      }
+      terminatedKeys.add(key);
+
+      const sellerId = advisorOf(row, where);
+      if (sellerId) summary.contractsWithAdvisor++;
+      const payments = [];
+      const { quotas } = quotasOf(row, {
+        contractId: null,
+        contractInfo,
+        initialNumbers: terminatedInitialNumbers,
+        base: { excelRowId: rowNum },
+        mark: paymentMarker(payments, client._id),
+      });
+      const previous = historicalMap.get(key);
+      terminatedPlans.push({
+        where, lot, client, previous, payments, quotas, termination: { ...termination, date: termination.date },
+        contract: { ...contractInfo, status: 'FIRMADO', excelRowId: rowNum, ...(sellerId && { sellerId }) },
+      });
+      if (previous) summary.terminatedContractsReplaced++;
+      else summary.terminatedContractsCreated++;
+    } catch (err) {
+      errors.push(`${where}: ${err.message}`);
+    }
+  }
+
+  summary.advisorsCreated = plannedAdvisors.size;
+  summary.advisorsLinked = linkedAdvisors.size;
+  const advisors = [
+    ...[...plannedAdvisors.values()].map((a) => ({ fullName: a.fullName, documentNumber: a.documentNumber, action: 'created' })),
+    ...documentedMembers.filter((m) => linkedAdvisors.has(String(m._id))).map((m) => ({ id: String(m._id), fullName: m.accountId?.fullName || '', documentNumber: m.documentNumber, action: 'linked' })),
+  ];
+
+  // «Validar sin importar»: same answer, nothing written
+  if (dryRun) {
+    summary.paymentsRegistered = importedPayments.length + terminatedPlans.reduce((sum, p) => sum + p.payments.length, 0);
+    return {
+      status: 200,
+      body: {
+        success: true,
+        dryRun: true,
+        message: 'Validación terminada: no se guardó nada',
+        importReview: false,
+        summary,
+        advisors,
+        errors,
+        warnings,
+      },
+    };
+  }
+
+  // Pause before writing anything: a failure halfway may leave data that still needs a look
+  let importReview = false;
+  if (pauseNotices) {
+    const pause = await pauseForImport(companyId, { actor: actorOf(req), file: fileName });
+    importReview = pause.paused;
+    if (pause.paused && !pause.already) {
+      await logAudit(req, {
+        action: 'IMPORT_REVIEW_PAUSE', module: 'IMPORT', targetId: companyId, details: { file: fileName },
+      });
+    }
+  }
+
+  // 5. EXECUTE BULK OPERATIONS
+  // Advisors without access first: contracts and lots point at them
+  if (plannedAdvisors.size > 0) {
+    // One random password for all of them, hashed once: nobody knows it and noAccess blocks the sign-in anyway
+    const passwordHash = await bcrypt.hash(randomPassword(), 12);
+    const planned = [...plannedAdvisors.values()];
+    await UserAccount.insertMany(planned.map((a) => ({
+      _id: a.accountId, email: noAccessEmail(), passwordHash, fullName: a.fullName, noAccess: true,
+    })));
+    await User.insertMany(planned.map((a) => ({
+      _id: a.membershipId, accountId: a.accountId, tenantId, role: IMPORTED_ADVISOR_ROLE, documentNumber: a.documentNumber,
+    })));
+    await UserCompany.insertMany(planned.map((a) => ({ userId: a.membershipId, companyId, tenantId, role: IMPORTED_ADVISOR_ROLE })));
+  }
+  if (lotOps.length > 0) await Lot.bulkWrite(lotOps);
+  if (clientOps.length > 0) await Client.bulkWrite(clientOps);
+  if (contractOps.length > 0) await Contract.bulkWrite(contractOps);
+
+  // Replace Quotas in bulk for touched contracts
+  if (contractIdsToClearQuotas.size > 0) {
+    const touchedContracts = Array.from(contractIdsToClearQuotas);
+    await assignImportReceipts(importedPayments, touchedContracts, { tenantId, companyId });
+    await Quota.deleteMany({ contract: { $in: touchedContracts } });
+    if (quotasToInsert.length > 0) {
+      // Use chunks for very large files to avoid memory/packet limits
+      const chunk = 1000;
+      for (let i = 0; i < quotasToInsert.length; i += chunk) {
+        await Quota.insertMany(quotasToInsert.slice(i, i + chunk), { ordered: false });
+      }
+    }
+    summary.paymentsRegistered = await replaceImportedPayments(importedPayments, touchedContracts, {
+      tenantId,
+      companyId,
+      userId: req.user.userId,
+    });
+  }
+
+  // Historical terminated contracts, one transaction each (a failing row never stops the rest)
+  for (const plan of terminatedPlans) {
+    try {
+      summary.paymentsRegistered += await importTerminatedPlan(plan, { tenantId, companyId, req });
+    } catch (err) {
+      errors.push(`${plan.where}: ${err.message}`);
+      if (plan.previous) summary.terminatedContractsReplaced--;
+      else summary.terminatedContractsCreated--;
+    }
+  }
+
+  // What did not get in stays in «Revisión de datos». The import is already saved: a failure here only loses the list
+  try {
+    await recordImportIssues({ tenantId, companyId, file: fileName, errors, warnings, rows: readRows, buyers: fileBuyers, special: specialIssues });
+  } catch (issuesError) {
+    console.error('[IMPORT] The issues of the file were not saved:', issuesError.message);
+  }
+
+  return {
+    status: 200,
+    body: {
+      success: true,
+      message: 'Importación procesada con éxito',
+      importReview,
+      summary,
+      advisors,
+      errors,
+      warnings,
+    },
+  };
+}
 
 /**
  * Writes one historical terminated contract of the DESISTIMIENTOS sheet: replaces the one a previous

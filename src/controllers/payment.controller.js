@@ -85,6 +85,7 @@ export const getPayments = async (req, res, next) => {
         'PENDIENTE': 'PENDIENTE',
         'PAGADO': 'APROBADO',
         'RECHAZADO': 'RECHAZADO',
+        'ANULADO': 'ANULADO',
       };
       const requestedStatus = statusMap[status] || status.toUpperCase();
       query.status = requestedStatus;
@@ -112,11 +113,12 @@ export const getPayments = async (req, res, next) => {
     }
 
     // The Pendientes and Pagados cards count every payment of the search, whatever status is shown
-    const [total, pendingCount, approvedCount, rejectedCount] = await Promise.all([
+    const [total, pendingCount, approvedCount, rejectedCount, voidedCount] = await Promise.all([
       PaymentAttempt.countDocuments(query),
       PaymentAttempt.countDocuments({ ...scope, status: 'PENDIENTE' }),
       PaymentAttempt.countDocuments({ ...scope, status: 'APROBADO' }),
       PaymentAttempt.countDocuments({ ...scope, status: 'RECHAZADO' }),
+      PaymentAttempt.countDocuments({ ...scope, status: 'ANULADO' }),
     ]);
     const attempts = await PaymentAttempt.find(query)
       .populate({
@@ -148,11 +150,13 @@ export const getPayments = async (req, res, next) => {
         banco: qObj.banco || 'N/A',
         fechaPago: qObj.fechaPago || qObj.createdAt,
         comprobante: qObj.comprobante || null,
-        status: qObj.status === 'APROBADO' ? 'PAGADO' : (qObj.status === 'RECHAZADO' ? 'RECHAZADO' : 'PENDIENTE'),
+        status: { APROBADO: 'PAGADO', RECHAZADO: 'RECHAZADO', ANULADO: 'ANULADO' }[qObj.status] || 'PENDIENTE',
         observacion: qObj.status === 'RECHAZADO' ? (qObj.rejectedReason || '') : '',
         observations: qObj.observations || '',
         approvalNotes: qObj.approvalNotes || '',
         rejectedReason: qObj.rejectedReason || '',
+        voidReason: qObj.voidReason || '',
+        voidedAt: qObj.voidedAt || null,
         type: firstQuota?.type || 'normal',
         contract: {
           client: {
@@ -179,7 +183,7 @@ export const getPayments = async (req, res, next) => {
       success: true,
       data: {
         payments: formattedPayments,
-        statusCounts: { PENDIENTE: pendingCount, PAGADO: approvedCount, RECHAZADO: rejectedCount },
+        statusCounts: { PENDIENTE: pendingCount, PAGADO: approvedCount, RECHAZADO: rejectedCount, ANULADO: voidedCount },
         pagination: {
           total,
           page: pageNum,
@@ -224,6 +228,7 @@ const sendPaymentNotifications = async (req, quotaId, companyId) => {
         company,
         to: clientPhone,
         clientId: fullQuota.contract.client._id,
+        contractId: fullQuota.contract._id,
         notice: 'pago_recibido',
         values: {
           clientName: fullQuota.contract.client.name,
@@ -279,7 +284,7 @@ const sendPaymentNotifications = async (req, quotaId, companyId) => {
   return false;
 };
 
-const STATUS_LABELS = { APROBADO: 'aprobado', RECHAZADO: 'rechazado', PENDIENTE: 'pendiente' };
+const STATUS_LABELS = { APROBADO: 'aprobado', RECHAZADO: 'rechazado', ANULADO: 'anulado', PENDIENTE: 'pendiente' };
 
 /**
  * Mark a PaymentAttempt as "APROBADO" and apply its amount to the target quotas in cascade.
@@ -992,4 +997,68 @@ export const editPayment = async (req, res, next) => {
   }
 };
 
+/**
+ * PUT /api/payments/:id/void { reason }: takes an approved payment back (repeated, or it never came in).
+ * Its quotas owe that money again and the payment stays in the list as ANULADO with the reason.
+ */
+export const voidPayment = async (req, res, next) => {
+  try {
+    const { tenantId, companyId, userId } = req.user;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 500) : '';
+    if (reason.length < 5) return next(new AppError('Escribe por qué se anula el pago', 400));
 
+    const scope = { _id: req.params.id, tenantId, companyId };
+    if (!mongoose.isValidObjectId(req.params.id)) return next(new AppError('Pago no encontrado', 404));
+    const attempt = await PaymentAttempt.findOne(scope);
+    if (!attempt) return next(new AppError('Pago no encontrado', 404));
+    if (attempt.status !== 'APROBADO') {
+      return next(new AppError(`Solo se anulan pagos aprobados; este está ${STATUS_LABELS[attempt.status] || 'sin aprobar'}.`, 400));
+    }
+    assertContractOpen(await Contract.findOne({ _id: attempt.contractId, tenantId, companyId }).select('status').lean(),
+      'Este contrato está terminado: sus pagos se conservan como estaban y no se pueden anular.');
+
+    // Claimed first: two people voiding it at once never take the money off twice
+    const claimed = await PaymentAttempt.findOneAndUpdate(
+      { ...scope, status: 'APROBADO' },
+      { $set: { status: 'ANULADO', voidReason: reason, voidedBy: userId, voidedAt: new Date(), appliedToQuotas: false } },
+      { new: true },
+    );
+    if (!claimed) return next(new AppError('Otra persona ya cambió este pago', 409));
+
+    await revertAppliedPayment({ entries: attempt.quotas, tenantId, companyId });
+    // A quota that still has money from another payment shows that payment, not the voided one
+    for (const { quotaId } of attempt.quotas) {
+      const quota = await Quota.findOne({ _id: quotaId, tenantId, companyId, amountPaid: { $gt: 0 }, receiptNumber: attempt.receiptNumber });
+      const last = quota && await PaymentAttempt.findOne({ tenantId, companyId, 'quotas.quotaId': quotaId, status: 'APROBADO' }).sort({ fechaPago: -1 }).lean();
+      if (!last) continue;
+      quota.receiptNumber = last.receiptNumber;
+      quota.paymentDate = last.fechaPago;
+      quota.paymentBank = last.banco;
+      quota.paymentMethod = last.paymentMethod;
+      quota.paymentObservations = last.observations;
+      quota.paymentCapture = last.comprobante;
+      await quota.save();
+    }
+
+    const commissions = await revokeCommissionsAfterRevert({ attempt, tenantId, companyId, entries: attempt.quotas });
+    await evaluateContractLegalFollowUp({ contractId: attempt.contractId, tenantId, companyId });
+
+    await logAudit(req, {
+      action: 'VOID_PAYMENT',
+      module: 'PAYMENTS',
+      targetId: attempt._id,
+      details: {
+        amount: attempt.amount,
+        receiptNumber: attempt.receiptNumber,
+        reason,
+        affectedQuotasCount: attempt.quotas.length,
+        commissionsRevoked: commissions.revoked,
+        commissionsToReview: commissions.toReview,
+      },
+    });
+
+    res.json({ success: true, message: 'Pago anulado. Sus cuotas vuelven a deber ese valor.', data: { commissionWarning: commissionWarning(commissions) } });
+  } catch (error) {
+    next(error);
+  }
+};
