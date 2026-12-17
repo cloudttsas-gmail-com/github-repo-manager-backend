@@ -14,7 +14,7 @@ import { unseenLegalAlerts } from './legalFollowUp.service.js';
 import { unseenRefundAlerts } from './contractRefund.service.js';
 import { graceRules } from './businessCalendar.service.js';
 import { collectionLedger, incompletePlans } from './collections.service.js';
-import { reviewPending } from './importReviewChecks.service.js';
+import { reviewPending } from './importReviewRows.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RESERVATION_WARNING_DAYS = 3;
