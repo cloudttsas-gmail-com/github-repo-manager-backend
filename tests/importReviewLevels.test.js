@@ -353,7 +353,7 @@ describe('Review of imported data by levels', () => {
       expect(state.preview).toBeUndefined();
 
       expect((await api('post', project, '/pause').send({})).body.data.paused).toBe(true);
-      expect((await api('get', project, '?light=1')).body.data).toEqual({ paused: true });
+      expect((await api('get', project, '?light=1')).body.data).toEqual({ paused: true, active: false, canResume: true });
       expect((await fresh(project)).importReview.mode).toBe('all');
     });
 
@@ -609,6 +609,21 @@ describe('Review of imported data by levels', () => {
       expect((await list()).data.map((r) => r.lot)).not.toContain('Mz K - Lote 6');
       expect((await list('?marked=1')).data).toEqual([expect.objectContaining({ lot: 'Mz K - Lote 6', issues: [expect.objectContaining({ note: 'Se vende en enero' })] })]);
       expect((await api('get', project, '/rows', await member('vendedor', project))).status).toBe(403);
+    });
+
+    it('a fix shows right away, also with several screens asking at once', async () => {
+      const project = await activated();
+      const { client, contract } = await sale(project, { client: { phone: '' } });
+      const ask = () => Promise.all([api('get', project, '/rows'), api('get', project), api('get', project, '/rows?level=critical')]);
+      const [rows, state, critical] = await ask();
+      expect(rows.body.data.map((r) => r.contractId)).toEqual([String(contract._id)]);
+      expect(state.body.data.left.critical).toBe(1);
+      expect(critical.body.pagination.total).toBe(1);
+      await Client.updateOne({ _id: client._id }, { $set: { phone: '3001234567' } });
+      const [fixed, after] = await ask();
+      expect(fixed.body.data).toEqual([expect.objectContaining({ phone: '3001234567', level: 'complete', held: false })]);
+      expect(after.body.data.left.critical).toBe(0);
+      expect((await api('get', project, '?light=1')).body.data).toEqual({ paused: false, active: true, canResume: true });
     });
 
     it('a dry run keeps nothing', async () => {

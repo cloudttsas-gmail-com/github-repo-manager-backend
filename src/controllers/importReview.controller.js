@@ -17,7 +17,7 @@ import {
   evaluateImportReview, isUnderReview, PROBLEMS, reviewCounts, REVIEW_LEVELS,
 } from '../services/importReviewChecks.service.js';
 import { listedIssues, resolveIssue } from '../services/importIssues.service.js';
-import { FORM_KINDS, hasProblem, importReviewRows, rowCounts, rowProblems, ROW_LEVELS } from '../services/importReviewRows.service.js';
+import { evaluateForScreens, FORM_KINDS, hasProblem, importReviewRows, rowCounts, rowProblems, ROW_LEVELS } from '../services/importReviewRows.service.js';
 import { mergeBuyers, moveContractToBuyer } from '../services/buyerMerge.service.js';
 import { editImportedDates } from '../services/importedContractDates.service.js';
 import { evaluateContractLegalFollowUp } from '../services/legalFollowUp.service.js';
@@ -62,7 +62,7 @@ const paginationOf = ({ page, limit }, total) => ({ page, limit, total, pages: M
 
 /**
  * GET /api/import-review: the state of the review, with how much is `left` per level. `?light=1` (the strip of every page) only says whether
- * the project is paused. Otherwise, with a review: the contracts per level and, while paused, what would go
+ * the project is paused or active, without checking its contracts. Otherwise, with a review: the contracts per level and, while paused, what would go
  * out once activated.
  */
 export const getImportReview = async (req, res, next) => {
@@ -70,13 +70,13 @@ export const getImportReview = async (req, res, next) => {
     const company = await loadCompany(req);
     const review = company.importReview;
     const paused = Boolean(review?.pausedAt);
-    if (req.query.light === '1') return res.json({ success: true, data: { paused } });
+    if (req.query.light === '1') return res.json({ success: true, data: { paused, active: !paused && isUnderReview(review), canResume: can(req, PERMISSIONS.IMPORT_MANAGE) } });
 
     const issues = await ImportIssue.countDocuments({ ...listedIssues(company._id), status: 'open' });
     if (!isUnderReview(review)) return res.json({ success: true, data: { paused: false, issues, left: rowCounts(await importReviewRows(company)) } });
 
     const now = new Date();
-    const rows = await evaluateImportReview(company);
+    const rows = await evaluateForScreens(company);
     const data = {
       paused,
       active: !paused,
@@ -137,7 +137,7 @@ export const listReviewRows = async (req, res, next) => {
   try {
     const company = await loadCompany(req);
     const marked = req.query.marked === '1';
-    const evaluated = isUnderReview(company.importReview) ? await evaluateImportReview(company) : new Map();
+    const evaluated = await evaluateForScreens(company);
     const left = await importReviewRows(company, { evaluated });
     const rows = marked ? await importReviewRows(company, { evaluated, marked }) : left;
     const { level, problem } = req.query;
