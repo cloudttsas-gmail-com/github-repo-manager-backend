@@ -9,6 +9,7 @@ import PaymentAttempt from '../models/PaymentAttempt.js';
 import Quota, { QUOTA_CANCELLED, UNPAID_QUOTA_STATUSES } from '../models/Quota.js';
 import AppError from '../utils/AppError.js';
 import { overdueCutoff } from '../utils/businessDays.js';
+import { distance } from '../utils/personName.js';
 import { plain } from '../utils/portfolioSheet.js';
 import { graceRules } from './businessCalendar.service.js';
 import { mobilePhone } from './campaignAudience.service.js';
@@ -34,7 +35,7 @@ export const PROBLEMS = {
   sum_over: { level: 'critical', scope: 'contract', label: 'Las cuotas suman más que el contrato' },
   sum_short: { level: 'critical', scope: 'contract', label: 'Faltan cuotas para completar el contrato' },
   shared_id: { level: 'confirm', scope: 'contract', label: 'Una cédula con dos nombres' },
-  same_name: { level: 'confirm', scope: 'client', label: 'Mismo nombre con otra cédula' },
+  same_name: { level: 'confirm', scope: 'client', label: 'Mismo nombre y cédula casi igual' },
   same_id: { level: 'confirm', scope: 'client', label: 'Cédula repetida en otro comprador' },
   heavy_arrears: { level: 'confirm', scope: 'contract', label: 'Más de 12 cuotas vencidas' },
   future_date: { level: 'confirm', scope: 'contract', label: 'Contrato con fecha futura' },
@@ -52,6 +53,8 @@ const HEAVY_ARREARS = 12;
 const PAID_AHEAD_QUOTAS = 3;
 const BIG_QUOTA_TIMES = 3;
 const PRICE_RATIO = [0.5, 1.8];
+// Two people with the same name are normal and the cédula tells them apart; a cédula this close is a typo
+const ID_TYPO = 2;
 // The importer names a buyer without cédula after the lot
 const PLACEHOLDER_ID = /^SIN_CEDULA/i;
 const PLACEHOLDER_NAME = /^CLIENTE_(CEDULA|REF)_|^Cliente sin nombre$/i;
@@ -116,9 +119,12 @@ const clientProblems = (client, { byId, byName }) => {
   if (sameId.length) {
     add('same_id', `También la tiene ${sameId.map((c) => c.name).join(', ')}`, [digits, id, ...sameId.map((c) => String(c._id))].sort(), { related: related(sameId) });
   }
-  const sameName = others(byName.get(nameKey(client.name))).filter((c) => idDigits(c.idNumber) !== digits);
+  const sameName = others(byName.get(nameKey(client.name))).filter((c) => {
+    const other = idDigits(c.idNumber);
+    return digits && other && other !== digits && distance(digits, other) <= ID_TYPO;
+  });
   if (sameName.length) {
-    add('same_name', `El mismo nombre está con la cédula ${sameName.map((c) => (idDigits(c.idNumber) ? c.idNumber : 'sin número')).join(', ')}`,
+    add('same_name', `Puede ser una sola persona con la cédula mal escrita: también está con la ${sameName.map((c) => c.idNumber).join(', ')}`,
       [client, ...sameName].map((c) => `${c._id}:${idDigits(c.idNumber)}`).sort(), { related: related(sameName) });
   }
   if (!String(client.email || '').includes('@')) add('no_email', 'Sin correo', [id]);

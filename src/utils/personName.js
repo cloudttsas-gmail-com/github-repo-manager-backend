@@ -1,6 +1,7 @@
 import { plain } from './portfolioSheet.js';
 
-const distance = (a, b) => {
+/** How many characters have to change to turn one text into the other */
+export const distance = (a, b) => {
   let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i += 1) {
     const current = [i];
