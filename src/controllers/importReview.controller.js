@@ -238,6 +238,9 @@ export const listIssues = async (req, res, next) => {
     const contracts = await Contract.find({ companyId: company._id, lot: { $in: shown.map((issue) => issue.lotId).filter(Boolean) }, status: { $ne: 'TERMINADO' } })
       .select('lot client').populate('client', 'name').lean();
     const contractOf = new Map(contracts.map((contract) => [String(contract.lot), contract]));
+    // Without a contract, the buyer the file had: the form of the lot starts with it
+    const rowsLeftOut = await ImportIssue.find({ _id: { $in: shown.map((issue) => issue._id) }, rowData: { $exists: true } }).select('rowData').lean();
+    const fileBuyerOf = new Map(rowsLeftOut.map((issue) => [String(issue._id), rowFields(issue.rowData).name]));
     res.json({
       success: true,
       data: shown.map((issue) => {
@@ -246,6 +249,7 @@ export const listIssues = async (req, res, next) => {
           id: String(issue._id), kind: issue.kind, message: issue.message, file: issue.file, row: issue.row, lot: issue.lot, lotId: issue.lotId, amount: issue.amount,
           canComplete: FORM_KINDS.includes(issue.kind) && Boolean(issue.lot),
           contract: contract && { id: String(contract._id), clientId: String(contract.client?._id || ''), buyer: contract.client?.name || '' },
+          fileBuyer: (!contract && fileBuyerOf.get(String(issue._id))) || undefined,
           status: issue.status, note: issue.note, resolvedBy: issue.resolvedBy?.name, resolvedAt: issue.resolvedAt,
         };
       }),

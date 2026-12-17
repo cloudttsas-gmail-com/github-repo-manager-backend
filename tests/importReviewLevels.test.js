@@ -496,6 +496,8 @@ describe('Review of imported data by levels', () => {
       await upload(project, [row(6, { CEDULA: '', NOMBRE: '' }), row(7, { 'ESTADO DEL LOTE': 'Quizás', NOMBRE: 'Darío Peña' }), row(8)]);
       const [error, noBuyer] = (await api('get', project, '/issues')).body.data;
       expect([error.lot, noBuyer.lot]).toEqual(['Mz K - Lote 7', 'Mz K - Lote 6']);
+      // The list names the buyer the file had, as the form does
+      expect([error.fileBuyer, noBuyer.fileBuyer]).toEqual(['Darío Peña', undefined]);
       const fix = (issue, body, token) => api('post', project, `/issues/${issue.id}/fix`, token).send(body);
 
       expect((await fix(noBuyer, { ...SALE, idNumber: '' })).body.message).toBe('Escribe el nombre y la cédula del comprador');
