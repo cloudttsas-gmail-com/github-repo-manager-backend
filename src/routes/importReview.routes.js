@@ -5,7 +5,7 @@ import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import {
-  changeContractBuyer, changeContractDates, chooseMode, getImportReview, listIssues, listReviewItems, markAsRight,
+  changeContractBuyer, changeContractDates, chooseMode, getImportReview, listIssues, listReviewItems, listReviewRows, markAsRight,
   fixIssue, getIssue, mergeProjectBuyers, pauseReview, removeMark, resolveImportIssue, resumeReview,
 } from '../controllers/importReview.controller.js';
 
@@ -23,6 +23,7 @@ const canEditClients = checkPermission(PERMISSIONS.CLIENTES_EDIT);
 
 // Any member of the project sees the state; the lists carry buyers' data and are for whoever can fix them
 router.get('/', getImportReview);
+router.get('/rows', canEditClients, listReviewRows);
 router.get('/items', canEditClients, listReviewItems);
 router.get('/issues', canEditClients, listIssues);
 router.get('/issues/:id', canEditClients, getIssue);

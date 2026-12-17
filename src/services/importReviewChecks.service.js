@@ -344,22 +344,6 @@ export const assertHeldConfirmed = async (companyId, { contractIds, clientIds },
   );
 };
 
-/**
- * The review in «Pendientes»: contracts to review and rows not imported. A project that waits for
- * everything (mode «all») and has nothing left gets «ready to activate» instead.
- */
-export const reviewPending = async (companyId) => {
-  const company = await Company.findById(companyId).select('tenantId importReview').lean();
-  const review = company?.importReview;
-  const issues = await ImportIssue.countDocuments({ companyId, kind: { $ne: ISSUE_KINDS.SHARED_ID }, status: 'open' });
-  const items = [{ key: 'import_issues', count: issues }];
-  if (!isUnderReview(review)) return items;
-  const { held } = reviewCounts(await evaluateImportReview(company));
-  items.push({ key: 'import_review', count: held });
-  if (review.pausedAt && review.mode === 'all' && !held) items.push({ key: 'import_review_ready', count: 1 });
-  return items;
-};
-
 /** Contracts per level and per problem, over the whole evaluation (never over a page). */
 export const reviewCounts = (rows) => {
   const counts = { total: 0, ready: 0, held: 0, critical: 0, confirm: 0, complete: 0, problems: {} };

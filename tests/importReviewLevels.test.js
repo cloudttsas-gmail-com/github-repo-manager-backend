@@ -583,6 +583,34 @@ describe('Review of imported data by levels', () => {
       expect(await list()).toHaveLength(0);
     });
 
+    it('lists contracts and lots together, one row per lot, with the same figures everywhere', async () => {
+      const project = await newProject();
+      // 6 without buyer · 7 in error, with the buyer of the file · 8 without its number of quotas
+      await upload(project, [row(6, { CEDULA: '', NOMBRE: '' }), row(7, { 'ESTADO DEL LOTE': 'Quizás', NOMBRE: 'Darío Peña' }), row(8, { NOMBRE: 'Nora Gil', 'NUMERO DE CUOTAS ': '', 'CUOTA #1': 1000000 })]);
+      const list = async (query = '') => (await api('get', project, `/rows${query}`)).body;
+      const all = await list();
+      expect(all.data.map((r) => r.lot).sort()).toEqual(['Mz K - Lote 6', 'Mz K - Lote 7', 'Mz K - Lote 8']);
+      const [six, seven, eight] = [6, 7, 8].map((n) => all.data.find((r) => r.lot === `Mz K - Lote ${n}`));
+      expect(six).toMatchObject({ contractId: null, level: 'lots', problems: [], issues: [{ kind: 'sold_without_buyer', canComplete: true }] });
+      expect(six.fileBuyer).toBeUndefined();
+      expect(seven).toMatchObject({ contractId: null, level: 'lots', fileBuyer: 'Darío Peña', issues: [{ kind: 'error' }] });
+      // What the file said and what is wrong in the contract, in the same row
+      expect(eight).toMatchObject({ name: 'Nora Gil', contractId: expect.any(String), issues: [{ kind: 'warning', canComplete: false }] });
+      const review = (await api('get', project)).body.data;
+      expect(all.counts).toMatchObject(review.left);
+      expect(review.left.lots).toBe(2);
+      expect(review.left.critical + review.left.lots + review.left.confirm + review.left.complete).toBe(all.pagination.total);
+      for (const level of ['critical', 'lots', 'confirm', 'complete']) expect((await list(`?level=${level}`)).pagination.total).toBe(review.left[level]);
+      expect((await list('?problem=error')).data.map((r) => r.lot)).toEqual(['Mz K - Lote 7']);
+      expect((await list('?q=dario')).data.map((r) => r.lot)).toEqual(['Mz K - Lote 7']);
+      expect((await list('?limit=1&page=2')).pagination).toEqual({ page: 2, limit: 1, total: 3, pages: 3 });
+
+      await api('post', project, `/issues/${six.issues[0].id}/resolve`).send({ note: 'Se vende en enero' });
+      expect((await list()).data.map((r) => r.lot)).not.toContain('Mz K - Lote 6');
+      expect((await list('?marked=1')).data).toEqual([expect.objectContaining({ lot: 'Mz K - Lote 6', issues: [expect.objectContaining({ note: 'Se vende en enero' })] })]);
+      expect((await api('get', project, '/rows', await member('vendedor', project))).status).toBe(403);
+    });
+
     it('a dry run keeps nothing', async () => {
       const project = await newProject();
       await upload(project, [row(6, { CEDULA: '', NOMBRE: '' })], '&dryRun=true');

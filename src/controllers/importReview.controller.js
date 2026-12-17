@@ -17,6 +17,7 @@ import {
   evaluateImportReview, isUnderReview, PROBLEMS, reviewCounts, REVIEW_LEVELS,
 } from '../services/importReviewChecks.service.js';
 import { listedIssues, resolveIssue } from '../services/importIssues.service.js';
+import { FORM_KINDS, hasProblem, importReviewRows, rowCounts, rowProblems, ROW_LEVELS } from '../services/importReviewRows.service.js';
 import { mergeBuyers, moveContractToBuyer } from '../services/buyerMerge.service.js';
 import { editImportedDates } from '../services/importedContractDates.service.js';
 import { evaluateContractLegalFollowUp } from '../services/legalFollowUp.service.js';
@@ -60,7 +61,7 @@ const pageOf = (req) => {
 const paginationOf = ({ page, limit }, total) => ({ page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) });
 
 /**
- * GET /api/import-review: the state of the review. `?light=1` (the strip of every page) only says whether
+ * GET /api/import-review: the state of the review, with how much is `left` per level. `?light=1` (the strip of every page) only says whether
  * the project is paused. Otherwise, with a review: the contracts per level and, while paused, what would go
  * out once activated.
  */
@@ -72,7 +73,7 @@ export const getImportReview = async (req, res, next) => {
     if (req.query.light === '1') return res.json({ success: true, data: { paused } });
 
     const issues = await ImportIssue.countDocuments({ ...listedIssues(company._id), status: 'open' });
-    if (!isUnderReview(review)) return res.json({ success: true, data: { paused: false, issues } });
+    if (!isUnderReview(review)) return res.json({ success: true, data: { paused: false, issues, left: rowCounts(await importReviewRows(company)) } });
 
     const now = new Date();
     const rows = await evaluateImportReview(company);
@@ -88,6 +89,8 @@ export const getImportReview = async (req, res, next) => {
       canResume: can(req, PERMISSIONS.IMPORT_MANAGE),
       counts: reviewCounts(rows),
       issues,
+      // The same rows the review lists, so every screen says the same figures
+      left: rowCounts(await importReviewRows(company, { evaluated: rows })),
     };
     if (paused) data.preview = await importReviewPreview(company, now, { overdue: await importReviewOverdue(company, now), rows });
     res.json({ success: true, data });
@@ -121,6 +124,34 @@ export const listReviewItems = async (req, res, next) => {
         .map((row) => ({ ...row, problems: row.problems.map(({ fingerprint: _fingerprint, ...p }) => p) })),
       counts: reviewCounts(rows),
       problems: Object.entries(PROBLEMS).map(([key, { level: of, label }]) => ({ key, level: of, label })),
+      pagination: paginationOf(paging, found.length),
+    });
+  } catch (error) { next(error); }
+};
+
+/**
+ * GET /api/import-review/rows?level=&problem=&q=&marked=&page=&limit=: everything left to correct in one
+ * list, a row per lot. `marked=1` lists what someone said is right or solved.
+ */
+export const listReviewRows = async (req, res, next) => {
+  try {
+    const company = await loadCompany(req);
+    const marked = req.query.marked === '1';
+    const evaluated = isUnderReview(company.importReview) ? await evaluateImportReview(company) : new Map();
+    const left = await importReviewRows(company, { evaluated });
+    const rows = marked ? await importReviewRows(company, { evaluated, marked }) : left;
+    const { level, problem } = req.query;
+    const search = plain(req.query.q || '');
+    const inLevel = rows.filter((row) => marked || !ROW_LEVELS.includes(level) || row.level === level);
+    const found = inLevel
+      .filter((row) => !problem || hasProblem(row, problem))
+      .filter((row) => !search || [row.name, row.fileBuyer, row.lot, row.idNumber, ...row.issues.map((issue) => issue.message)].some((text) => plain(text || '').includes(search)));
+    const paging = pageOf(req);
+    res.json({
+      success: true,
+      data: found.slice(paging.skip, paging.skip + paging.limit),
+      counts: { ready: reviewCounts(evaluated).ready, ...rowCounts(left) },
+      problems: rowProblems(inLevel),
       pagination: paginationOf(paging, found.length),
     });
   } catch (error) { next(error); }
@@ -218,9 +249,6 @@ export const removeMark = async (req, res, next) => {
 };
 
 // ---------------------------------------------------------------- lots that did not get in complete
-
-// What is finished with the form of the lot; the other issues are corrected on their contract
-const FORM_KINDS = [ISSUE_KINDS.AVAILABLE_WITH_PAYMENTS, ISSUE_KINDS.RESERVED_WITH_PAYMENTS, ISSUE_KINDS.ERROR, ISSUE_KINDS.SOLD_WITHOUT_BUYER];
 
 /** GET /api/import-review/issues?status=&q=&page=&limit=: the tab «Lotes por completar». */
 export const listIssues = async (req, res, next) => {
