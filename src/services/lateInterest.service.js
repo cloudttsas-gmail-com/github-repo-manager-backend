@@ -68,16 +68,12 @@ const dailyFactor = (late, usury) => {
 };
 
 /**
- * Late interest of some quotas up to `today` (YYYY-MM-DD, Bogotá).
- * quotas: [{ _id, number, type, value, amountPaid, dueDate, payments: [{ date, amount }] }], where
- * payments are the dated amounts on that quota; amountPaid not covered by them is taken as paid
- * before the arrears. `late` is a resolved interestPolicy.late. Returns
- * { enabled, asOf, total, rows, capped, staleUsury, missingUsury }; each row has the days in arrears,
- * the days charged, the pending balance and the interest rounded to the peso.
+ * computeLateInterest and, in `raws`, the interest of each of its rows before rounding.
  */
-export const computeLateInterest = ({ quotas = [], late, today, usuryRates = [], rules = {} }) => {
+const accrueLateInterest = ({ quotas = [], late, today, usuryRates = [], rules = {} }) => {
   const out = { enabled: Boolean(late?.enabled), asOf: today, total: 0, rows: [], capped: false, staleUsury: false, missingUsury: false };
-  if (!out.enabled) return out;
+  const raws = [];
+  if (!out.enabled) return { result: out, raws };
   const usuryOn = usuryLookup(usuryRates);
   let raw = 0;
 
@@ -130,14 +126,25 @@ export const computeLateInterest = ({ quotas = [], late, today, usuryRates = [],
     close();
 
     raw += quotaRaw;
+    raws.push(quotaRaw);
     out.rows.push({
       quotaId: quota._id, number: quota.number, type: quota.type || 'normal', dueDate: quota.dueDate,
       value, pending, days, chargedDays, interest: Math.round(quotaRaw),
     });
   }
   out.total = Math.round(raw);
-  return out;
+  return { result: out, raws };
 };
+
+/**
+ * Late interest of some quotas up to `today` (YYYY-MM-DD, Bogotá).
+ * quotas: [{ _id, number, type, value, amountPaid, dueDate, payments: [{ date, amount }] }], where
+ * payments are the dated amounts on that quota; amountPaid not covered by them is taken as paid
+ * before the arrears. `late` is a resolved interestPolicy.late. Returns
+ * { enabled, asOf, total, rows, capped, staleUsury, missingUsury }; each row has the days in arrears,
+ * the days charged, the pending balance and the interest rounded to the peso.
+ */
+export const computeLateInterest = (args) => accrueLateInterest(args).result;
 
 const percent = (value) => `${String(Math.round(value * 100) / 100).replace('.', ',')} %`;
 
@@ -168,10 +175,16 @@ export const describeLatePolicy = (late, { saturdayOff = false } = {}) => {
  * Late interest of a contract on a day (today by default): with the policy copied in the contract at
  * the sale, or the project's when it has none (imported contracts). The quotas are taken as they stood
  * that day: what was paid on it or later is taken back, so a payment dated in the past pays the
- * interest owed on its date. `accrued` is the interest caused up to that day, `paid` what approved
- * payments dated up to it already covered, and `total` what is still owed (accrued − paid, never
- * below 0). `excludeAttemptId` leaves out a payment being edited or approved. Adds `note`
- * (describeLatePolicy) when it is on.
+ * interest owed on its date. `accrued` is the interest caused up to that day by the quotas that still
+ * owe capital (the rows), `paid` what approved payments dated up to it already covered of it, and
+ * `total` what is still owed (accrued − paid, never below 0). `excludeAttemptId` leaves out a payment
+ * being edited or approved. Adds `note` (describeLatePolicy) when it is on.
+ *
+ * A payment only keeps how much interest it covered (lateInterestPaid), not of which quotas, so the
+ * payments are replayed by date: each one pays the interest owed on its day, the oldest quota first.
+ * What was paid for a quota settled later leaves with it and never hides the interest of another one.
+ * Money beyond what was owed on its day (an earlier payment registered afterwards) is a credit for
+ * the interest owed next. Interest that a settled quota never paid is not charged.
  */
 export const contractLateInterest = async (contract, { now = new Date(), policy, excludeAttemptId } = {}) => {
   const idOf = (ref) => ref?._id || ref;
@@ -189,22 +202,57 @@ export const contractLateInterest = async (contract, { now = new Date(), policy,
       .select('quotas fechaPago status appliedToQuotas quotaValue createdAt lateInterestPaid').lean()
     : [];
   const paymentsOf = new Map(ids.map((id) => [String(id), []]));
-  let paid = 0;
+  const interestPaidOn = new Map(); // day → interest covered by the approved payments of that day
   for (const attempt of attempts) {
     const day = toDay(attempt.fechaPago || attempt.createdAt);
-    if (attempt.status === 'APROBADO' && day <= today) paid += Number(attempt.lateInterestPaid) || 0;
+    if (attempt.status === 'APROBADO' && day <= today) {
+      interestPaidOn.set(day, (interestPaidOn.get(day) || 0) + (Number(attempt.lateInterestPaid) || 0));
+    }
     if (!isAppliedToQuotas(attempt)) continue;
     for (const entry of attempt.quotas || []) {
       paymentsOf.get(String(entry.quotaId))?.push({ date: day, amount: Number(entry.amount) || 0 });
     }
   }
-  const asOfToday = quotas.map((quota) => {
-    const payments = paymentsOf.get(String(quota._id));
-    const fromToday = payments.filter((p) => p.date >= today).reduce((sum, p) => sum + p.amount, 0);
-    return { ...quota, amountPaid: Math.max(0, (Number(quota.amountPaid) || 0) - fromToday), payments: payments.filter((p) => p.date < today) };
-  });
   const usuryRates = await UsuryRate.find().select('validFrom validTo usuryEA').lean();
   const rules = graceRules(idOf(contract.companyId));
-  const result = computeLateInterest({ quotas: asOfToday, late, today, usuryRates, rules });
-  return { ...result, accrued: result.total, paid, total: Math.max(0, result.total - paid), note: describeLatePolicy(late, rules) };
+
+  const covered = new Map(); // quota id → interest already paid for it
+  const dueDays = new Map(quotas.filter((q) => q.dueDate).map((q) => [String(q._id), toDay(q.dueDate)]));
+  // Interest caused up to a day by the quotas overdue and unpaid on it, and what is owed of each one
+  const standOn = (day) => {
+    const quotasThatDay = [];
+    for (const quota of quotas) {
+      const id = String(quota._id);
+      if (!dueDays.has(id) || dueDays.get(id) >= day) continue;
+      const payments = paymentsOf.get(id);
+      const fromThatDay = payments.filter((p) => p.date >= day).reduce((sum, p) => sum + p.amount, 0);
+      const amountPaid = Math.max(0, (Number(quota.amountPaid) || 0) - fromThatDay);
+      if (amountPaid >= quota.value) continue;
+      quotasThatDay.push({ ...quota, amountPaid, payments: payments.filter((p) => p.date < day) });
+    }
+    const { result, raws } = accrueLateInterest({ quotas: quotasThatDay, late, today: day, usuryRates, rules });
+    const owedRows = result.rows
+      .map((row, i) => ({ id: String(row.quotaId), owed: Math.max(0, raws[i] - (covered.get(String(row.quotaId)) || 0)) }))
+      .sort((a, b) => dueDays.get(a.id).localeCompare(dueDays.get(b.id)));
+    return { result, owedRows, owed: Math.round(owedRows.reduce((sum, row) => sum + row.owed, 0)) };
+  };
+
+  let available = 0;
+  for (const day of [...interestPaidOn.keys()].filter((d) => d < today).sort()) {
+    available += interestPaidOn.get(day);
+    if (available <= 0) continue;
+    const { owedRows, owed } = standOn(day);
+    let left = Math.min(available, owed);
+    available -= left;
+    owedRows.forEach((row, i) => {
+      // The last one takes the cents of the rounding, so the pesos paid always add up
+      const part = i === owedRows.length - 1 ? left : Math.min(left, row.owed);
+      covered.set(row.id, (covered.get(row.id) || 0) + part);
+      left -= part;
+    });
+  }
+
+  const { result, owed } = standOn(today);
+  const total = Math.max(0, owed - available - (interestPaidOn.get(today) || 0));
+  return { ...result, accrued: result.total, paid: result.total - total, total, note: describeLatePolicy(late, rules) };
 };
