@@ -64,7 +64,7 @@ describe('Update columns from an imported file', () => {
   // The file of the update: lot 1 to the team advisor (same cédula) and signed with paz y salvo, lot 2 to the
   // seller found by name, lot 3 to an advisor Operix does not know, lot 4 available, lot 5 missing, lot 6 of another buyer
   const updateRows = () => [
-    sale(1, { ASESOR: 'Asesora Equipo', 'CEDULA ASESOR': doc(91), 'CONTRATO FIRMADO': 'Si', 'PAZ Y SALVO': 'PAZ Y SALVO', 'FECHA PAZ Y SALVO': '20-11-25', 'COMPORTAMIENTO CLIENTE': 'Malo' }),
+    sale(1, { ASESOR: 'Asesora Equipo', 'CEDULA ASESOR': doc(91), 'CONTRATO FIRMADO': 'Si', 'PAZ Y SALVO': 'PAZ Y SALVO', 'FECHA PAZ Y SALVO': '20-11-25', 'COMPORTAMIENTO CLIENTE': 'Evasivo - Conflictivo' }),
     sale(2, { ASESOR: 'vendedor sin cedula', OBSERVACIONES: 'Observación nueva' }),
     sale(3, { ASESOR: 'Asesor Desconocido', 'CEDULA ASESOR': doc(99), OBSERVACIONES: 'Obs 3' }),
     { ETAPA: 'Etapa U', MANZANA: 'A', LOTE: '4', 'ESTADO DEL LOTE': 'Disponible' },
@@ -220,7 +220,7 @@ describe('Update columns from an imported file', () => {
       // OBSERVACIONES was empty and «Vaciar si la celda está vacía» was ticked
       expect(c1.observations).toBeUndefined();
       expect(c1.totalValue).toBe(20000000);
-      expect((await Client.findById(c1.client)).behavior).toBe('Malo');
+      expect((await Client.findById(c1.client)).behavior).toBe('EVASIVO');
 
       const c2 = await contractOf(2);
       expect(c2.sellerId).toBeUndefined();
