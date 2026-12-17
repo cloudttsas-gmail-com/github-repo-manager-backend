@@ -3,14 +3,13 @@ import XLSX from 'xlsx';
 import bcrypt from 'bcryptjs';
 import Client from '../models/Client.js';
 import Lot from '../models/Lot.js';
-import Contract, { TERMINATION_TYPES } from '../models/Contract.js';
+import Contract from '../models/Contract.js';
 import Quota from '../models/Quota.js';
 import Company from '../models/Company.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import User from '../models/User.js';
 import UserAccount from '../models/UserAccount.js';
 import UserCompany from '../models/UserCompany.js';
-import { importTerminatedContract, parseTermination } from '../services/contractTermination.service.js';
 import { stageLabel } from '../services/legalFollowUp.service.js';
 import { pauseForImport } from '../services/importReview.service.js';
 import { recordImportIssues } from '../services/importIssues.service.js';
@@ -25,7 +24,7 @@ import { buildUnitKey, buildNomenclature, missingIdentityFields, normalizeProper
 import { parseNumStringWithLocalization } from '../utils/math.js';
 import { parseExcelDate, excelDateSerial, EXCEL_DATE_FORMAT } from '../utils/date.js';
 import {
-  getVal, getValMulti, hasColumn, isBlank, normalizeHeader, parseIdentity, parsePazYSalvo, plain, yesNo, buildLotIndex, findLot, TERMINATED_SHEET,
+  getVal, getValMulti, hasColumn, isBlank, normalizeHeader, paidInRow, parseIdentity, parsePazYSalvo, plain, yesNo, buildLotIndex, findLot, portfolioSheetName,
 } from '../utils/portfolioSheet.js';
 import {
   applyColumnUpdate, columnCatalog, parseColumnUpdateOptions, planColumnUpdate, planResponse,
@@ -118,10 +117,6 @@ const highestPaidQuota = (row) => Object.keys(row || {}).reduce((max, k) => {
   return Math.max(max, Number(m[1]));
 }, 0);
 
-/** Money of every paid quota of the row, initial and regular. */
-const paidInRow = (row) => Object.keys(row).reduce((sum, k) => (
-  /^cuota (inicial \d+|\s*#?\s*\d+)$/.test(normalizeHeader(k)) ? sum + (parseNumStringWithLocalization(row[k]) || 0) : sum), 0);
-
 /**
  * Makes NUMERO DE CUOTAS cover every paid quota of the row, so no payment is dropped: without a
  * count it becomes the highest paid quota. Returns the warning to show ('' when nothing changes).
@@ -132,9 +127,9 @@ const fitQuotaCount = (row, contractInfo, where) => {
   if (!highest || highest <= count) return '';
   if (!count) {
     contractInfo.installmentsCount = highest;
-    return `${where}: sin NUMERO DE CUOTAS; se tomaron ${highest} cuotas por los pagos del archivo`;
+    return `${where}: no decía el número de cuotas; quedó con ${highest}, hasta la última que tiene pago`;
   }
-  return `${where}: NUMERO DE CUOTAS es ${count} pero hay pagos hasta la cuota ${highest}; se importan todos los pagos`;
+  return `${where}: decía ${count} cuotas, pero hay pagos hasta la cuota ${highest}; se registraron todos los pagos`;
 };
 
 /** Values of ESTADO DEL LOTE. Vendido is a signed sale (as FIRMADO in CONTRATOS). */
@@ -300,22 +295,11 @@ const quotasOf = (row, { contractId, contractInfo, initialNumbers, base, mark })
   return { quotas, counts };
 };
 
-/** «desistimiento», «Mutuo acuerdo», «INCUMPLIMIENTO» → the termination type; empty → desistimiento. */
-const terminationTypeOf = (value) => {
-  const text = plain(value).replace(/\s+/g, '_');
-  if (!text) return 'desistimiento';
-  return TERMINATION_TYPES.includes(text) ? text : null;
-};
-
-const DEFAULT_TERMINATION_REASON = 'Contrato terminado, importado de la hoja DESISTIMIENTOS';
-
 /**
  * Parses an Excel file and imports clients, lots, contracts and quotas.
  *
- * The first sheet is the portfolio (plantilla de cobranza). A sheet named DESISTIMIENTOS, when the
- * workbook has one, holds contracts already terminated: each row becomes a historical TERMINADO
- * contract on its lot (importTerminatedContract), without changing the lot's current state, and its
- * paid quotas become payments with receipts like the main sheet. Re-importing replaces it.
+ * The first sheet is the portfolio (plantilla de cobranza) and the only one read. Contracts already
+ * terminated (a sheet DESISTIMIENTOS) are not part of Operix: that sheet is ignored.
  *
  * Advisors: ASESOR stays as the contract's text; with CEDULA ASESOR the contract (and the lot) is
  * linked to the team member of the inmobiliaria with that cédula, or to a new advisor profile without
@@ -353,14 +337,11 @@ export const importExcel = async (req, res) => {
 };
 
 /**
- * Registers as sold a row the file had as Disponible with payments (ImportIssue available_with_payments):
- * imports that single row again with ESTADO DEL LOTE «Vendido», with its contract, quotas and payments.
- * `rowData` is the row as [header, value] pairs. Returns { status, body } like importWorkbook.
+ * Imports again one row of a file, corrected in «Revisión de datos». `rowData` is the row as
+ * [header, value] pairs. Returns { status, body } like importWorkbook.
  */
-export const importRowAsSold = (req, { rowData, rowNumber, fileName }) => {
-  const isState = ([header]) => normalizeHeader(header) === normalizeHeader('ESTADO DEL LOTE');
-  const entries = [...rowData.filter((entry) => !isState(entry)), ['ESTADO DEL LOTE', 'Vendido']];
-  const sheet = XLSX.utils.aoa_to_sheet([entries.map(([header]) => header), entries.map(([, value]) => value)], { cellDates: true });
+export const importCorrectedRow = (req, { rowData, rowNumber, fileName }) => {
+  const sheet = XLSX.utils.aoa_to_sheet([rowData.map(([header]) => header), rowData.map(([, value]) => value)], { cellDates: true });
   return importWorkbook(req, {
     workbook: { SheetNames: ['FILA'], Sheets: { FILA: sheet } }, fileName, pauseNotices: false, firstRow: rowNumber,
   });
@@ -378,14 +359,10 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
   }
   const companyPropertyType = normalizePropertyType(company.propertyType);
 
-  // The portfolio is the first sheet that is not DESISTIMIENTOS
-  const isTerminatedSheet = (name) => String(name).trim().toUpperCase() === TERMINATED_SHEET;
-  const sheetName = workbook.SheetNames.find((name) => !isTerminatedSheet(name)) || workbook.SheetNames[0];
-  const terminatedSheetName = workbook.SheetNames.find((name) => isTerminatedSheet(name) && name !== sheetName);
+  const sheetName = portfolioSheetName(workbook);
 
   // Convert to JSON for processing rows (numbers stay numbers: raw cells, never rounded)
   const data = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: null });
-  const terminatedData = terminatedSheetName ? XLSX.utils.sheet_to_json(workbook.Sheets[terminatedSheetName], { defval: null }) : [];
 
   const summary = {
     totalRows: data.length,
@@ -403,9 +380,6 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
     advisorsCreated: 0,
     advisorsLinked: 0,
     contractsWithAdvisor: 0,
-    terminatedRows: terminatedData.length,
-    terminatedContractsCreated: 0,
-    terminatedContractsReplaced: 0,
   };
 
   const errors = [];
@@ -433,9 +407,6 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
   const contractMap = new Map(); // key: clientId|lotId
   // A terminated contract is history: a row for the same buyer and lot creates a new contract
   existingContracts.filter((c) => c.status !== 'TERMINADO').forEach((c) => contractMap.set(`${c.client}|${c.lot}`, c));
-  // Historical terminations loaded before (DESISTIMIENTOS): a re-import replaces them
-  const historicalMap = new Map();
-  existingContracts.filter((c) => c.status === 'TERMINADO' && c.termination?.historical).forEach((c) => historicalMap.set(`${c.client}|${c.lot}`, c));
 
   // Advisors by cédula: the inmobiliaria's team, plus the profiles this import will create
   const memberByDocument = new Map(documentedMembers.map((m) => [m.documentNumber, m]));
@@ -499,13 +470,15 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
 
   // For the review of the import: the lot of each row, who the file says bought it, and the rows left out
   const readRows = new Map();
+  // The row as [header, value] pairs, to finish it in «Revisión de datos» without going back to the file
+  const rowDataOf = (rowNum) => Object.entries(data[rowNum - firstRow] || {}).filter(([, value]) => !isBlank(value));
   const fileBuyers = [];
   const specialIssues = [];
   const leaveOut = (kind, rowNum, message, extra = {}) => {
     const text = `Fila ${rowNum}: ${message}`;
     const { lot, lotId } = readRows.get(rowNum);
     warnings.push(text);
-    specialIssues.push({ text, key: `${kind}:${lot}:${extra.amount || ''}`, kind, message, row: rowNum, lot, lotId, ...extra });
+    specialIssues.push({ text, key: `${kind}:${lot}:${extra.amount || ''}`, kind, message, row: rowNum, lot, lotId, rowData: rowDataOf(rowNum), ...extra });
   };
 
   // Process each row of the Excel file
@@ -527,6 +500,10 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
       }
       const { stage, manzana, tower, floor, lotNumber, unitKey, nomenclature, reference, lotKey } = unit;
 
+      let lot = findLot(lotMap, unit);
+      const lotName = [manzana && `Mz ${manzana}`, `Lote ${lotNumber}`].filter(Boolean).join(' - ');
+      readRows.set(rowNum, { lot: lotName, lotId: lot?._id });
+
       const state = parseSaleState(row);
       if (state.error) {
         errors.push(`Fila ${rowNum}: ${state.error}`);
@@ -537,7 +514,6 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
       const isFirmado = contratoStatusUpper === 'FIRMADO';
       const hasContractStatus = Boolean(contractStatus);
 
-      let lot = findLot(lotMap, unit);
       // New format: 'AREA TOTAL', old format: 'METROS 2'
       const areaValue = parseNumStringWithLocalization(getValMulti(row, 'METROS 2', 'AREA TOTAL'));
       // List price: PRECIO LOTE when the file has it, else the value of the sale (VALOR TOTAL). Exact, never rounded
@@ -588,20 +564,19 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
       } else {
         lotOps.push({ updateOne: { filter: { _id: lot._id }, update: { $set: lotData } } });
       }
-      readRows.set(rowNum, { lot: [manzana && `Mz ${manzana}`, `Lote ${lotNumber}`].filter(Boolean).join(' - '), lotId: lot._id });
+      readRows.set(rowNum, { lot: lotName, lotId: lot._id });
 
       // Payments need a contract, and an available lot has none: kept aside, to register the sale or explain it
       if (lotStatus === 'disponible' && hasAnyPayments) {
         const amount = paidInRow(row);
         leaveOut(ISSUE_KINDS.AVAILABLE_WITH_PAYMENTS, rowNum,
-          `el lote está Disponible pero tiene $${Math.round(amount).toLocaleString('es-CO')} en pagos; no se importaron`,
-          { amount, rowData: Object.entries(row).filter(([, value]) => !isBlank(value)) });
+          `el lote está Disponible, pero tiene $${Math.round(amount).toLocaleString('es-CO')} en pagos que no se registraron`, { amount });
       }
 
       if (skipBuyer) {
         if (lotStatus === 'vendido' && !realCedula && !hasAnyPayments) {
           leaveOut(ISSUE_KINDS.SOLD_WITHOUT_BUYER, rowNum,
-            'Vendido sin cédula ni pagos; el lote queda vendido, pero no se crean el comprador ni el contrato, ni se guardan el Proceso Juridico ni las observaciones de esta fila');
+            'el lote quedó Vendido, pero sin comprador ni contrato: no traía cédula ni pagos');
         }
         summary.rowsProcessed++;
         continue;
@@ -659,7 +634,9 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
           const quotaWarning = fitQuotaCount(row, contractInfo, `Fila ${rowNum}`);
           if (quotaWarning) warnings.push(quotaWarning);
         } else if (hasAnyPayments) {
-          warnings.push(`Fila ${rowNum}: el contrato no está firmado (${contractStatus}); los pagos de las cuotas de esta fila no se importan`);
+          const amount = paidInRow(row);
+          leaveOut(ISSUE_KINDS.RESERVED_WITH_PAYMENTS, rowNum,
+            `el lote está Apartado, sin contrato firmado: sus $${Math.round(amount).toLocaleString('es-CO')} en pagos no se registraron`, { amount });
         }
 
         if (!contract) {
@@ -696,93 +673,6 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
     }
   }
 
-  // DESISTIMIENTOS: historical terminated contracts on lots that already exist (in the project or in the main sheet)
-  const terminatedPlans = [];
-  const terminatedKeys = new Set();
-  const terminatedInitialNumbers = initialQuotaNumbers(terminatedData[0]);
-  for (let i = 0; i < terminatedData.length; i++) {
-    const row = terminatedData[i];
-    const rowNum = i + 2;
-    const where = `${TERMINATED_SHEET} fila ${rowNum}`;
-    try {
-      const unit = parseIdentity(row, companyPropertyType, rowNum);
-      if (!unit) {
-        warnings.push(`${where}: sin lote; se omite`);
-        continue;
-      }
-      const lot = findLot(lotMap, unit);
-      if (!lot) {
-        errors.push(`${where}: el lote ${unit.nomenclature} no existe en el proyecto ni en la hoja principal`);
-        continue;
-      }
-      const realCedula = getValMulti(row, 'CEDULA')?.toString().trim() || undefined;
-      const name = getValMulti(row, 'CLIENTE', 'NOMBRE')?.toString().trim();
-      if (!realCedula && !name) {
-        errors.push(`${where}: el comprador no tiene cédula ni nombre`);
-        continue;
-      }
-      const type = terminationTypeOf(getVal(row, 'TIPO TERMINACION'));
-      if (!type) {
-        errors.push(`${where}: TIPO TERMINACION «${String(getVal(row, 'TIPO TERMINACION')).trim()}» no es válido: usa desistimiento, incumplimiento, mutuo_acuerdo o fallecimiento`);
-        continue;
-      }
-      const contractInfo = contractDataOf(row);
-      const quotaWarning = fitQuotaCount(row, contractInfo, where);
-      if (quotaWarning) warnings.push(quotaWarning);
-      const termination = parseTermination({
-        type,
-        date: parseExcelDate(getValMulti(row, 'FECHA TERMINACION', 'FECHA DE TERMINACION')) || '',
-        reason: getVal(row, 'MOTIVO')?.toString().trim() || DEFAULT_TERMINATION_REASON,
-        refundAmount: parseNumStringWithLocalization(getVal(row, 'VALOR A DEVOLVER')),
-        retainedAmount: parseNumStringWithLocalization(getVal(row, 'VALOR RETENIDO')),
-      }, { contractDate: contractInfo.contractDate });
-
-      // The buyer: by cédula; one that only desisted is created, an existing one is never changed from here
-      const cedula = realCedula || `SIN_CEDULA_DESISTIMIENTO_${unit.reference}_${plain(name).replace(/\s+/g, '_')}`;
-      let client = clientByCedula.get(cedula);
-      if (!client) {
-        client = {
-          _id: new mongoose.Types.ObjectId(),
-          name: name || `CLIENTE_CEDULA_${realCedula}`,
-          idNumber: cedula,
-          ...clientDataOf(row),
-          tenantId,
-          companyId,
-        };
-        clientByCedula.set(cedula, client);
-        clientOps.push({ insertOne: { document: client } });
-        summary.clientsCreated++;
-      }
-
-      const key = `${client._id}|${lot._id}`;
-      if (terminatedKeys.has(key)) {
-        warnings.push(`${where}: el mismo comprador y lote ya está en otra fila de ${TERMINATED_SHEET}; se omite`);
-        continue;
-      }
-      terminatedKeys.add(key);
-
-      const sellerId = advisorOf(row, where);
-      if (sellerId) summary.contractsWithAdvisor++;
-      const payments = [];
-      const { quotas } = quotasOf(row, {
-        contractId: null,
-        contractInfo,
-        initialNumbers: terminatedInitialNumbers,
-        base: { excelRowId: rowNum },
-        mark: paymentMarker(payments, client._id),
-      });
-      const previous = historicalMap.get(key);
-      terminatedPlans.push({
-        where, lot, client, previous, payments, quotas, termination: { ...termination, date: termination.date },
-        contract: { ...contractInfo, status: 'FIRMADO', excelRowId: rowNum, ...(sellerId && { sellerId }) },
-      });
-      if (previous) summary.terminatedContractsReplaced++;
-      else summary.terminatedContractsCreated++;
-    } catch (err) {
-      errors.push(`${where}: ${err.message}`);
-    }
-  }
-
   summary.advisorsCreated = plannedAdvisors.size;
   summary.advisorsLinked = linkedAdvisors.size;
   const advisors = [
@@ -792,7 +682,7 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
 
   // «Validar sin importar»: same answer, nothing written
   if (dryRun) {
-    summary.paymentsRegistered = importedPayments.length + terminatedPlans.reduce((sum, p) => sum + p.payments.length, 0);
+    summary.paymentsRegistered = importedPayments.length;
     return {
       status: 200,
       body: {
@@ -804,6 +694,8 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
         advisors,
         errors,
         warnings,
+        // Row of the file → its lot: the answer is read by lot, as everything else in Operix
+        lots: Object.fromEntries([...readRows].map(([row, { lot }]) => [row, lot])),
       },
     };
   }
@@ -857,20 +749,9 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
     });
   }
 
-  // Historical terminated contracts, one transaction each (a failing row never stops the rest)
-  for (const plan of terminatedPlans) {
-    try {
-      summary.paymentsRegistered += await importTerminatedPlan(plan, { tenantId, companyId, req });
-    } catch (err) {
-      errors.push(`${plan.where}: ${err.message}`);
-      if (plan.previous) summary.terminatedContractsReplaced--;
-      else summary.terminatedContractsCreated--;
-    }
-  }
-
   // What did not get in stays in «Revisión de datos». The import is already saved: a failure here only loses the list
   try {
-    await recordImportIssues({ tenantId, companyId, file: fileName, errors, warnings, rows: readRows, buyers: fileBuyers, special: specialIssues });
+    await recordImportIssues({ tenantId, companyId, file: fileName, errors, warnings, rows: readRows, rowDataOf, buyers: fileBuyers, special: specialIssues });
   } catch (issuesError) {
     console.error('[IMPORT] The issues of the file were not saved:', errorForLog(issuesError));
   }
@@ -887,81 +768,6 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
       warnings,
     },
   };
-}
-
-/**
- * Writes one historical terminated contract of the DESISTIMIENTOS sheet: replaces the one a previous
- * import loaded for the same buyer and lot (its quotas keep their receipt numbers), creates the
- * contract with importTerminatedContract and one approved payment per paid quota.
- * @returns {Promise<number>} Payments created
- */
-async function importTerminatedPlan(plan, { tenantId, companyId, req }) {
-  const { previous, payments, quotas } = plan;
-  const slot = (q) => `${q.type}|${q.number}`;
-  if (payments.length > 0) {
-    const kept = previous
-      ? new Map((await Quota.find({ contract: previous._id, receiptNumber: { $gt: 0 } }).select('type number receiptNumber').lean()).map((q) => [slot(q), q.receiptNumber]))
-      : new Map();
-    const missing = payments.filter(({ quota }) => {
-      const number = kept.get(slot(quota));
-      if (number) quota.receiptNumber = number;
-      return !number;
-    });
-    if (missing.length > 0) {
-      const first = await getSequenceBlock(companyId, tenantId, 'RECEIPT', missing.length);
-      missing.forEach(({ quota }, i) => { quota.receiptNumber = first + i; });
-    }
-  }
-
-  const session = await mongoose.startSession();
-  try {
-    let created = 0;
-    await session.withTransaction(async () => {
-      if (previous) {
-        await Quota.deleteMany({ contract: previous._id }, { session });
-        await PaymentAttempt.deleteMany({ companyId, contractId: previous._id, source: 'import' }, { session });
-        await Contract.deleteOne({ _id: previous._id, status: 'TERMINADO' }, { session });
-      }
-      const contract = await importTerminatedContract({
-        tenantId,
-        companyId,
-        lotId: plan.lot._id,
-        clientId: plan.client._id,
-        contract: plan.contract,
-        termination: plan.termination,
-        quotas: quotas.map(({ contract: _ignored, tenantId: _t, companyId: _c, status: _s, ...q }) => q),
-        session,
-        req,
-        previousRefund: previous?.termination?.refund,
-      });
-      const now = new Date();
-      const attempts = payments.map(({ quota, clientId }) => ({
-        tenantId,
-        companyId,
-        contractId: contract._id,
-        clientId,
-        quotas: [{ quotaId: quota._id, amount: quota.amountPaid }],
-        amount: quota.amountPaid,
-        paymentType: quota.amountPaid < quota.value ? 'PARCIAL' : 'TOTAL',
-        quotaValue: quota.value,
-        banco: quota.paymentBank,
-        paymentMethod: quota.paymentMethod,
-        fechaPago: quota.paymentDate,
-        observations: quota.paymentObservations,
-        status: 'APROBADO',
-        appliedToQuotas: true,
-        receiptNumber: quota.receiptNumber,
-        approvedBy: req.user.userId,
-        approvedAt: now,
-        source: 'import',
-      }));
-      if (attempts.length > 0) await PaymentAttempt.insertMany(attempts, { session });
-      created = attempts.length;
-    });
-    return created;
-  } finally {
-    await session.endSession();
-  }
 }
 
 /**
@@ -1183,10 +989,7 @@ export const exportExcel = async (req, res) => {
 /** Initial quotas the template offers (the import reads as many CUOTA INICIAL columns as the file has). */
 const TEMPLATE_INITIAL_QUOTAS = 5;
 
-/**
- * Columns of the plantilla de cobranza and of its DESISTIMIENTOS sheet (the same columns, plus the
- * termination). ESTADO DEL LOTE replaces CONTRATOS (still read by the import).
- */
+/** Columns of the plantilla de cobranza. ESTADO DEL LOTE replaces CONTRATOS (still read by the import). */
 const portfolioTemplateHeaders = (identityColumns) => {
   const headers = [
     ...identityColumns, 'FECHA CONTRATO (SELECCIONAR)', 'AREA TOTAL', 'ESTADO DEL LOTE', 'CONTRATO FIRMADO', 'OTRO SI', 'NEGOCIACIÓN', 'PRECIO LOTE', 'VALOR TOTAL', 'VALOR M2',
@@ -1197,12 +1000,7 @@ const portfolioTemplateHeaders = (identityColumns) => {
   headers.push('CUOTA INICIAL CONSOLIDADA', 'METODO DE PAGO');
   for (let j = 1; j <= 30; j++) headers.push(`CUOTA #${j}`, 'METODO DE PAGO');
   const trailing = ['RECAUDADO', 'POR RECAUDAR', '% RECAUDO', 'Comportamiento Cliente', 'Proceso Juridico', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'OBSERVACIONES'];
-  const terminatedHeaders = [
-    ...headers.filter((h) => !['ESTADO DEL LOTE', 'CONTRATO FIRMADO'].includes(h)),
-    ...trailing.filter((h) => !['PAZ Y SALVO', 'FECHA PAZ Y SALVO'].includes(h)),
-    'FECHA TERMINACION', 'TIPO TERMINACION', 'MOTIVO', 'VALOR A DEVOLVER', 'VALOR RETENIDO',
-  ];
-  return { headers: [...headers, ...trailing], terminatedHeaders };
+  return [...headers, ...trailing];
 };
 
 /**
@@ -1227,7 +1025,7 @@ export const downloadTemplate = async (req, res) => {
       locales: ['', 'Centro Comercial Plaza', '102-1'],
     }[propertyType] || ['', 'Etapa 1', 'A', '5'];
 
-    const { headers, terminatedHeaders } = portfolioTemplateHeaders(identityColumns);
+    const headers = portfolioTemplateHeaders(identityColumns);
 
     // Sample data row: a signed sale (Vendido) with its advisor, two initial quotas and six quotas paid
     const sample = {
@@ -1249,21 +1047,9 @@ export const downloadTemplate = async (req, res) => {
     putQuota('CUOTA INICIAL 2', 3000000, 'Efectivo');
     for (let j = 1; j <= 6; j++) putQuota(`CUOTA #${j}`, 791666.67, 'Efectivo');
 
-    // DESISTIMIENTOS: a contract the buyer gave up, with what it had paid
-    const terminatedSample = {
-      ...sample, 'ESTADO DEL LOTE': '', 'CONTRATO FIRMADO': '', CEDULA: '87654321', NOMBRE: 'Ana Gómez', 'CORREO ELECTRONICO': '', 'TELEFONO N1': '',
-      'FECHA TERMINACION': '15-06-24', 'TIPO TERMINACION': 'desistimiento', MOTIVO: 'El comprador desistió de la compra', 'VALOR A DEVOLVER': 2000000,
-      'VALOR RETENIDO': 1000000, 'PAZ Y SALVO': '', 'RECAUDADO': 3000000, 'POR RECAUDAR': '', '% RECAUDO': '', OBSERVACIONES: '',
-    };
-    const terminatedRow = terminatedHeaders.map((h) => (terminatedSample[h] === undefined ? '' : terminatedSample[h]));
-    identitySample.forEach((value, i) => { terminatedRow[i] = value; });
-    terminatedRow[terminatedHeaders.indexOf('CUOTA INICIAL 1')] = 3000000;
-    terminatedRow[terminatedHeaders.indexOf('CUOTA INICIAL 1') + 1] = 'Transferencia';
-
     // Create workbook and sheets
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([headers, row]), 'Plantilla Importación');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([terminatedHeaders, terminatedRow]), 'DESISTIMIENTOS');
 
     // Generate buffer
     const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });

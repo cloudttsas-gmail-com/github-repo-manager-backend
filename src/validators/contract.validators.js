@@ -14,7 +14,7 @@ const amount = (label) => z.preprocess(
 
 /**
  * «Terminar contrato»: type, date and reason are required; the amounts are data only (no money moves).
- * The service parses the same fields (`terminationInputSchema`), also for the historical import.
+ * The service parses the same fields (`terminationInputSchema`).
  */
 export const terminationInputSchema = z.object({
   type: z.enum(TERMINATION_TYPES, { error: 'Elige el tipo de terminación: desistimiento, incumplimiento, mutuo acuerdo o fallecimiento del comprador' }),

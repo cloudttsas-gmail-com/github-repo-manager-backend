@@ -1,5 +1,6 @@
 import { buildNomenclature, buildUnitKey, stripFieldPrefix } from './propertyIdentifier.js';
 import { parseExcelDate } from './date.js';
+import { parseNumStringWithLocalization } from './math.js';
 
 /**
  * Reading the rows of the plantilla de cobranza (portfolio sheet). Shared by the full import
@@ -7,8 +8,8 @@ import { parseExcelDate } from './date.js';
  * lot the same way in both.
  */
 
-/** Name of the sheet with the terminated contracts (DESISTIMIENTOS, any case). */
-export const TERMINATED_SHEET = 'DESISTIMIENTOS';
+/** The portfolio is the first sheet; one with the contracts already terminated is never read. */
+export const portfolioSheetName = ({ SheetNames }) => SheetNames.find((name) => String(name).trim().toUpperCase() !== 'DESISTIMIENTOS') || SheetNames[0];
 
 export const normalizeHeader = (key) => String(key).toLowerCase().replace(/\s+/g, ' ').trim();
 export const plain = (value) => String(value ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -38,6 +39,10 @@ export const isBlank = (value) => value === undefined || value === null || Strin
 
 /** Whether the sheet has the column (every row carries all the columns: defval null). */
 export const hasColumn = (row, keyName) => getVal(row, keyName) !== undefined;
+
+/** Money of every paid quota of the row, initial and regular. */
+export const paidInRow = (row) => Object.keys(row).reduce((sum, k) => (
+  /^cuota (inicial \d+|\s*#?\s*\d+)$/.test(normalizeHeader(k)) ? sum + (parseNumStringWithLocalization(row[k]) || 0) : sum), 0);
 
 const YES = ['si', 's', 'x', 'yes', 'true', '1', 'firmado'];
 const NO = ['no', 'n', 'false', '0', 'sin firmar'];

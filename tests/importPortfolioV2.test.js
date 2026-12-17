@@ -17,7 +17,7 @@ import { parseNumStringWithLocalization } from '../src/utils/math.js';
 
 // Full import v2 (planes/2026-12-11-importacion-marbella-terminaciones-asesores.md, part 2): ESTADO DEL
 // LOTE, CONTRATO FIRMADO, initial quotas without a limit, paz y salvo, exact values, advisors by cédula,
-// the DESISTIMIENTOS sheet and «Validar sin importar». Every buyer and advisor here is made up.
+// and «Validar sin importar». Every buyer and advisor here is made up.
 const stamp = Date.now();
 const password = 'Password123!';
 const doc = (n) => `7${String(stamp).slice(-7)}${n}`;
@@ -270,83 +270,14 @@ describe('Full import v2', () => {
     });
   });
 
-  describe('DESISTIMIENTOS sheet', () => {
-    const TERM_HEAD = [...HEAD, 'FECHA TERMINACION', 'TIPO TERMINACION', 'MOTIVO'];
-    const terminatedRows = () => [
-      TERM_HEAD,
-      // Lot 1 is sold to someone else today: the old buyer desisted
-      makeRow({
-        ...base(1, { CEDULA: doc(50), NOMBRE: 'Desistente Ficticio', 'VALOR TOTAL': 28000000, 'FECHA TERMINACION': '15-06-25', 'TIPO TERMINACION': 'Mutuo acuerdo', MOTIVO: 'Acuerdo con la inmobiliaria' }),
-        'CEDULA ASESOR': doc(90), ASESOR: 'Asesora Existente',
-        initial: [[3000000, 'Transferencia']], normal: [[1234567.89, 'Efectivo'], [500000, 'Efectivo']],
-      }, TERM_HEAD),
-      // Lot 5 is available: a desistimiento without type (default) and without motive
-      makeRow(base(5, { CEDULA: doc(51), NOMBRE: 'Otro Desistente', 'VALOR TOTAL': 15000000, 'FECHA TERMINACION': '01-02-25', initial: [[1500000, 'Efectivo']] }), TERM_HEAD),
-      // A type Operix does not know
-      makeRow(base(1, { CEDULA: doc(52), NOMBRE: 'Tercero', 'FECHA TERMINACION': '01-02-25', 'TIPO TERMINACION': 'abandono' }), TERM_HEAD),
-      // A lot that does not exist
-      makeRow(base(99, { CEDULA: doc(53), NOMBRE: 'Cuarto', 'FECHA TERMINACION': '01-02-25' }), TERM_HEAD),
-    ];
-    const mainRow = () => makeRow(base(1, { 'ESTADO DEL LOTE': 'Vendido', 'VALOR TOTAL': 29999999.4, initial: [[1000000.5, 'Efectivo']] }));
-    let first;
-
-    beforeAll(async () => {
-      first = await upload(book([mainRow()], terminatedRows()));
-    });
-
-    it('imports each row as a historical terminated contract without changing the lot', async () => {
-      expect(first.statusCode).toBe(200);
-      expect(first.body.summary).toMatchObject({ terminatedRows: 4, terminatedContractsCreated: 2, terminatedContractsReplaced: 0 });
-      expect(first.body.errors).toEqual([
-        expect.stringMatching(/^DESISTIMIENTOS fila 4: TIPO TERMINACION «abandono» no es válido/),
-        expect.stringMatching(/^DESISTIMIENTOS fila 5: el lote .* no existe/),
-      ]);
-
-      const lot1 = await lotOf(1);
-      expect(lot1.status).toBe('vendido');
-      const terminated = await Contract.findOne({ lot: lot1._id, status: 'TERMINADO' }).populate('client');
-      expect(terminated.client.name).toBe('Desistente Ficticio');
-      expect(terminated.termination).toMatchObject({ type: 'mutuo_acuerdo', reason: 'Acuerdo con la inmobiliaria', historical: true, paidAmount: 3000000 + 1234567.89 + 500000 });
-      expect(terminated.termination.date.toISOString().slice(0, 10)).toBe('2025-06-15');
-      expect(String(terminated.sellerId)).toBe(String((await User.findOne({ tenantId: org.tenantId, documentNumber: doc(90) }))._id));
-      // The sale in force is untouched
-      expect((await contractOf(1)).status).toBe('FIRMADO');
-
-      const lot5 = await lotOf(5);
-      expect(lot5.status).toBe('disponible');
-      const t5 = await Contract.findOne({ lot: lot5._id, status: 'TERMINADO' });
-      expect(t5.termination).toMatchObject({ type: 'desistimiento', reason: expect.stringMatching(/DESISTIMIENTOS/) });
-    });
-
-    it('its paid quotas become approved payments with receipts', async () => {
-      const lot1 = await lotOf(1);
-      const terminated = await Contract.findOne({ lot: lot1._id, status: 'TERMINADO' });
-      const quotas = await Quota.find({ contract: terminated._id }).sort({ type: 1, number: 1 });
-      expect(quotas.filter((x) => x.status === 'pagado')).toHaveLength(2);
-      const payments = await PaymentAttempt.find({ contractId: terminated._id }).sort({ amount: 1 });
-      expect(payments.map((p) => p.amount)).toEqual([500000, 1234567.89, 3000000]);
-      expect(payments.every((p) => p.status === 'APROBADO' && p.source === 'import' && p.receiptNumber > 0)).toBe(true);
-      // Each payment points at a quota of the terminated contract that carries the same receipt
-      for (const p of payments) {
-        const quota = await Quota.findById(p.quotas[0].quotaId);
-        expect(String(quota.contract)).toBe(String(terminated._id));
-        expect(quota.receiptNumber).toBe(p.receiptNumber);
-      }
-    });
-
-    it('importing the same file again creates no duplicates and keeps the receipt numbers', async () => {
-      const lot1 = await lotOf(1);
-      const before = await Contract.findOne({ lot: lot1._id, status: 'TERMINADO' });
-      const receiptsBefore = (await PaymentAttempt.find({ contractId: before._id })).map((p) => p.receiptNumber).sort();
-      const again = await upload(book([mainRow()], terminatedRows()));
-      expect(again.body.summary).toMatchObject({ terminatedContractsCreated: 0, terminatedContractsReplaced: 2 });
-      const terminated = await Contract.find({ companyId: org.companyId, status: 'TERMINADO' });
-      expect(terminated).toHaveLength(2);
-      const after = await PaymentAttempt.find({ contractId: terminated.find((c) => String(c.lot) === String(lot1._id))._id });
-      expect(after.map((p) => p.receiptNumber).sort()).toEqual(receiptsBefore);
-      expect(await PaymentAttempt.countDocuments({ contractId: before._id })).toBe(0);
-      expect(await Client.countDocuments({ companyId: org.companyId, idNumber: doc(50) })).toBe(1);
-    });
+  it('a DESISTIMIENTOS sheet is not read: nothing of it reaches Operix', async () => {
+    const before = await Promise.all([Client, Contract].map((M) => M.countDocuments({ companyId: org.companyId })));
+    const terminated = [[...HEAD, 'FECHA TERMINACION'], makeRow(base(1, { CEDULA: doc(50), NOMBRE: 'Desistente Ficticio', 'FECHA TERMINACION': '15-06-25' }), [...HEAD, 'FECHA TERMINACION'])];
+    const res = await upload(book([makeRow(base(1, { 'ESTADO DEL LOTE': 'Vendido', 'VALOR TOTAL': 29999999.4, initial: [[1000000.5, 'Efectivo']] }))], terminated));
+    expect(res.statusCode).toBe(200);
+    expect(res.body.errors).toEqual([]);
+    expect(JSON.stringify(res.body)).not.toMatch(/desistim|terminated/i);
+    expect(await Promise.all([Client, Contract].map((M) => M.countDocuments({ companyId: org.companyId })))).toEqual(before);
   });
 
   describe('quota count and dates from the matrix', () => {
@@ -374,23 +305,23 @@ describe('Full import v2', () => {
       expect(contract.installmentsCount).toBe(4);
       const quotas = await Quota.find({ contract: contract._id, type: 'normal' }).sort({ number: 1 });
       expect(quotas.map((x) => x.amountPaid)).toEqual([100, 100, 100, 50.5]);
-      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/^Fila \d+: sin NUMERO DE CUOTAS; se tomaron 4 cuotas por los pagos del archivo/)]));
+      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/^Fila \d+: no decía el número de cuotas; quedó con 4, hasta la última que tiene pago/)]));
     });
 
     it('with a smaller NUMERO DE CUOTAS still imports every paid quota and warns', async () => {
       const contract = await contractOf(62);
       const quotas = await Quota.find({ contract: contract._id, type: 'normal' }).sort({ number: 1 });
       expect(quotas.map((x) => x.amountPaid)).toEqual([100, 100, 100, 100, 70]);
-      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/NUMERO DE CUOTAS es 2 pero hay pagos hasta la cuota 5/)]));
+      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/decía 2 cuotas, pero hay pagos hasta la cuota 5/)]));
     });
 
     it('a Vendido row without cédula nor payments is skipped with a warning', async () => {
       expect(await contractOf(63)).toBeNull();
-      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/Vendido sin cédula ni pagos.*Proceso Juridico/)]));
+      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/quedó Vendido, pero sin comprador ni contrato/)]));
     });
 
     it('payments on a sale that is not signed are not imported, and it says so', async () => {
-      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/no está firmado \(APARTADO\); los pagos .* no se importan/)]));
+      expect(res.body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/está Apartado, sin contrato firmado: sus \$300 en pagos no se registraron/)]));
     });
 
     it('a date cell, a DD/MM/YYYY text and a serial store the same day', async () => {
@@ -410,11 +341,11 @@ describe('Full import v2', () => {
         makeRow(base(20, { 'ESTADO DEL LOTE': 'Vendido', 'VALOR TOTAL': 9000000, ASESOR: 'Asesor Prueba', 'CEDULA ASESOR': doc(92), initial: [[900000, 'Efectivo']] })),
         makeRow(base(21, { 'ESTADO DEL LOTE': 'Otro' })),
       ];
-      const terminated = [[...HEAD, 'FECHA TERMINACION'], makeRow(base(20, { CEDULA: doc(60), NOMBRE: 'Desiste Prueba', 'FECHA TERMINACION': '01-02-25', initial: [[100000, 'Efectivo']] }), [...HEAD, 'FECHA TERMINACION'])];
-      const res = await upload(book(rows, terminated), '&dryRun=true');
+      const res = await upload(book(rows), '&dryRun=true');
       expect(res.statusCode).toBe(200);
       expect(res.body.dryRun).toBe(true);
-      expect(res.body.summary).toMatchObject({ lotsCreated: 1, advisorsCreated: 1, contractsCreated: 1, terminatedContractsCreated: 1, paymentsRegistered: 2 });
+      expect(Object.values(res.body.lots)[0]).toMatch(/Lote/);
+      expect(res.body.summary).toMatchObject({ lotsCreated: 1, advisorsCreated: 1, contractsCreated: 1, paymentsRegistered: 1 });
       expect(res.body.errors).toEqual([expect.stringMatching(/^Fila 4: ESTADO DEL LOTE «Otro»/)]);
       expect(await counts()).toEqual(before);
       expect((await lotOf(1)).status).toBe(lot1Before.status);
@@ -422,18 +353,16 @@ describe('Full import v2', () => {
     });
   });
 
-  it('the template has the new columns and a DESISTIMIENTOS sheet', async () => {
+  it('the template has the new columns in its only sheet', async () => {
     const template = await request(app).get('/api/import/template?propertyType=lotes').buffer(true)
       .parse((r, cb) => { const chunks = []; r.on('data', (c) => chunks.push(c)); r.on('end', () => cb(null, Buffer.concat(chunks))); });
     const wb = XLSX.read(template.body, { type: 'buffer' });
-    expect(wb.SheetNames).toEqual(['Plantilla Importación', 'DESISTIMIENTOS']);
+    expect(wb.SheetNames).toEqual(['Plantilla Importación']);
     const [headers] = XLSX.utils.sheet_to_json(wb.Sheets['Plantilla Importación'], { header: 1 });
     for (const column of ['ESTADO DEL LOTE', 'CONTRATO FIRMADO', 'PRECIO LOTE', 'CEDULA ASESOR', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'CUOTA INICIAL 5']) {
       expect(headers).toContain(column);
     }
     expect(headers).not.toContain('CONTRATOS');
     expect(headers[headers.indexOf('CUOTA INICIAL 4') + 1]).toBe('METODO DE PAGO');
-    const [termHeaders] = XLSX.utils.sheet_to_json(wb.Sheets.DESISTIMIENTOS, { header: 1 });
-    expect(termHeaders).toEqual(expect.arrayContaining(['FECHA TERMINACION', 'TIPO TERMINACION', 'MOTIVO', 'CEDULA', 'CUOTA INICIAL 1']));
   });
 });

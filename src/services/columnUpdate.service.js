@@ -11,7 +11,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { normalizePropertyType } from '../utils/propertyIdentifier.js';
 import { normalizeDocumentNumber } from '../utils/teamProfile.js';
 import {
-  TERMINATED_SHEET, buildLotIndex, findLot, getVal, getValMulti, isBlank, parseIdentity, parsePazYSalvo, plain, yesNo,
+  buildLotIndex, findLot, getVal, getValMulti, isBlank, parseIdentity, parsePazYSalvo, plain, portfolioSheetName, yesNo,
 } from '../utils/portfolioSheet.js';
 import { bogotaDay } from './statementSummary.service.js';
 import { SELLER_COMMISSION_FAILED, syncCommissionSeller } from './commission.service.js';
@@ -180,7 +180,7 @@ export const parseColumnUpdateOptions = (body = {}) => {
   return { columns, clearEmpty, advisorMapping: parseMapping(body.advisorMapping) };
 };
 
-/** The rows of the portfolio sheet (the first one that is not DESISTIMIENTOS). */
+/** The rows of the portfolio sheet. */
 const readPortfolioRows = (buffer) => {
   let workbook;
   try {
@@ -188,7 +188,7 @@ const readPortfolioRows = (buffer) => {
   } catch {
     throw new AppError('No se pudo leer el archivo: sube el Excel de la cartera', 400);
   }
-  const sheetName = workbook.SheetNames.find((name) => String(name).trim().toUpperCase() !== TERMINATED_SHEET) || workbook.SheetNames[0];
+  const sheetName = portfolioSheetName(workbook);
   return XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: null });
 };
 

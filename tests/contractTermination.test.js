@@ -11,7 +11,6 @@ jest.unstable_mockModule('../src/utils/storage.js', () => ({
   default: {},
 }));
 const { default: app } = await import('../src/app.js');
-const { importTerminatedContract } = await import('../src/services/contractTermination.service.js');
 const { loadStatement, getCompanyOverdueStats } = await import('../src/services/statementSummary.service.js');
 const { loadClientSummaries } = await import('../src/services/campaignAudience.service.js');
 const { planQuotaReminders } = await import('../src/services/automaticNotices.service.js');
@@ -379,45 +378,6 @@ describe('Contract termination (desistimiento)', () => {
       expect(res.body.message).toMatch(/pagos reportados/i);
       expect((await Contract.findById(contract._id)).status).toBe('ACTIVO');
       expect(await Quota.countDocuments({ contract: contract._id, status: 'anulada' })).toBe(0);
-    });
-  });
-
-  describe('historical import (DESISTIMIENTOS sheet)', () => {
-    it('creates a contract already terminated without touching the lot', async () => {
-      counter += 1;
-      const lot = await Lot.create({ ...scope(), lotNumber: `H${stamp}`, manzana: 'M2', area: 90, price: 9000000, status: 'vendido' });
-      const contract = await importTerminatedContract({
-        ...scope(),
-        lotId: lot._id,
-        clientId: client._id,
-        contract: { totalValue: 9000000, contractDate: '2024-03-01', negotiation: 'Contado', observations: 'TIPO DE VENTA: directa' },
-        termination: { type: 'desistimiento', date: '2025-01-15', reason: 'Desistimiento registrado en la matriz', refundAmount: 500000, retainedAmount: 0 },
-        quotas: [
-          { type: 'inicial', number: 1, value: 2000000, amountPaid: 2000000, dueDate: '2024-03-15' },
-          { type: 'normal', number: 1, value: 1000000, amountPaid: 0, dueDate: '2024-04-15' },
-        ],
-      });
-      expect(contract.status).toBe('TERMINADO');
-      expect(contract.termination).toMatchObject({
-        type: 'desistimiento', reason: 'Desistimiento registrado en la matriz', refundAmount: 500000, retainedAmount: 0,
-        paidAmount: 2000000, historical: true, previousLotStatus: 'vendido', cancelledQuotas: 1,
-      });
-      expect(contract.planHistory.at(-1).kind).toBe('termination');
-      expect((await Lot.findById(lot._id)).status).toBe('vendido');
-      const quotas = await Quota.find({ contract: contract._id }).sort({ type: 1, number: 1 });
-      expect(quotas.map((q) => q.status)).toEqual(['pagado', 'anulada']);
-    });
-
-    it('validates its data and the lot scope', async () => {
-      const lot = await Lot.create({ ...scope(), lotNumber: `H2${stamp}`, manzana: 'M2', area: 90, price: 9000000, status: 'disponible' });
-      await expect(importTerminatedContract({
-        ...scope(), lotId: lot._id, clientId: client._id, contract: { totalValue: 1 }, termination: { type: 'desistimiento', date: '2025-01-15' },
-      })).rejects.toThrow(/motivo/i);
-      await expect(importTerminatedContract({
-        tenantId: b.tenantId, companyId: b.companyId, lotId: lot._id, clientId: client._id, contract: { totalValue: 1 },
-        termination: { type: 'desistimiento', date: '2025-01-15', reason: 'x' },
-      })).rejects.toThrow(/lote no encontrado/i);
-      expect(await Contract.countDocuments({ lot: lot._id })).toBe(0);
     });
   });
 });

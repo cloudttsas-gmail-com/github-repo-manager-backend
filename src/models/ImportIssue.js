@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 export const ISSUE_KINDS = {
   SHARED_ID: 'shared_id',
   AVAILABLE_WITH_PAYMENTS: 'available_with_payments',
+  RESERVED_WITH_PAYMENTS: 'reserved_with_payments',
   SOLD_WITHOUT_BUYER: 'sold_without_buyer',
   ERROR: 'error',
   WARNING: 'warning',
@@ -20,6 +21,7 @@ const importIssueSchema = new mongoose.Schema({
   kind: { type: String, enum: Object.values(ISSUE_KINDS), required: true },
   message: { type: String, required: true },
   file: String,
+  // Only in older imports, which also read a sheet of terminated contracts: never shown
   sheet: String,
   row: Number,
   lot: String,
@@ -31,7 +33,7 @@ const importIssueSchema = new mongoose.Schema({
     type: [{ _id: false, contractId: mongoose.Schema.Types.ObjectId, row: Number, name: String }],
     default: undefined,
   },
-  // available_with_payments: the row as the file has it, to register it as sold. Removed once solved
+  // Rows left out: [header, value] pairs as the file has them, to finish the lot here. Removed once solved
   rowData: { type: mongoose.Schema.Types.Mixed, default: undefined },
   status: { type: String, enum: ['open', 'resolved'], default: 'open' },
   note: { type: String, maxlength: 500 },

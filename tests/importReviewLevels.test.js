@@ -437,16 +437,23 @@ describe('Review of imported data by levels', () => {
       expect(await ImportIssue.countDocuments({ companyId: project._id })).toBe(0);
     });
 
-    it('warns about an available lot with payments and registers it as sold', async () => {
+    const SALE = { state: 'vendido', name: 'Carla Ríos', idNumber: '1.020.333', phone: '3005556677', email: 'carla@importlevels.test', contractDate: '2025-01-10', totalValue: 6000000, installmentsCount: 6, installmentValue: 1000000, startDate: '2025-03-05', paymentDay: 5 };
+
+    it('finishes an available lot with payments as a sale, once, with its payments', async () => {
       const project = await newProject();
       const paid = { 'ESTADO DEL LOTE': 'Disponible', 'CUOTA INICIAL 1': 500000, 'VALOR TOTAL': 6500000, 'METODO DE PAGO': 'Davivienda', 'CUOTA #1': 1000000, 'CUOTA #2': 400000 };
       const res = await upload(project, [row(4), row(5, paid)]);
-      expect(res.body.warnings).toEqual(['Fila 3: el lote está Disponible pero tiene $1.900.000 en pagos; no se importaron']);
+      expect(res.body.warnings).toEqual(['Fila 3: el lote está Disponible, pero tiene $1.900.000 en pagos que no se registraron']);
       const listed = (await api('get', project, '/issues')).body.data;
       expect(listed).toHaveLength(1);
-      expect(listed[0]).toMatchObject({ kind: 'available_with_payments', row: 3, lot: 'Mz K - Lote 5', amount: 1900000, status: 'open' });
+      expect(listed[0]).toMatchObject({ kind: 'available_with_payments', row: 3, lot: 'Mz K - Lote 5', amount: 1900000, status: 'open', canComplete: true });
 
-      const [once, twice] = await Promise.all([1, 2].map(() => api('post', project, `/issues/${listed[0].id}/register-sale`).send({})));
+      const form = (await api('get', project, `/issues/${listed[0].id}`)).body.data;
+      expect(form).toMatchObject({ paid: 1900000, fields: { state: 'disponible', contractDate: '2025-01-10', startDate: '2025-03-05', totalValue: 6500000, installmentsCount: 6, installmentValue: 1000000, paymentDay: 5 } });
+      const fix = (body) => api('post', project, `/issues/${listed[0].id}/fix`).send(body);
+      expect((await fix({ state: 'disponible' })).status).toBe(400);
+      const sold = { ...form.fields, state: 'vendido' };
+      const [once, twice] = await Promise.all([fix(sold), fix(sold)]);
       expect([once.status, twice.status].sort()).toEqual([200, 409]);
       const lot = await Lot.findOne({ companyId: project._id, lotNumber: '5' }).lean();
       expect(lot.status).toBe('vendido');
@@ -457,9 +464,79 @@ describe('Review of imported data by levels', () => {
       expect(payments.map((p) => p.amount).sort()).toEqual([1000000, 400000, 500000]);
       expect(payments.find((p) => p.amount === 500000).paymentMethod).toBe('Davivienda');
       const issue = await ImportIssue.findById(listed[0].id).lean();
-      expect(issue).toMatchObject({ status: 'resolved', note: 'Registrado como vendido con sus pagos' });
+      expect(issue).toMatchObject({ status: 'resolved', note: expect.stringMatching(/^Quedó vendido a .*, con 3 pagos$/) });
       expect(issue.rowData).toBeUndefined();
       expect((await fresh(project)).importReview.pausedAt).toBeInstanceOf(Date);
+    });
+
+    it('writes the buyer of a lot that came sold without one, and finishes a row in error', async () => {
+      const project = await newProject();
+      await upload(project, [row(6, { CEDULA: '', NOMBRE: '' }), row(7, { 'ESTADO DEL LOTE': 'Quizás', NOMBRE: 'Darío Peña' }), row(8)]);
+      const [error, noBuyer] = (await api('get', project, '/issues')).body.data;
+      expect([error.lot, noBuyer.lot]).toEqual(['Mz K - Lote 7', 'Mz K - Lote 6']);
+      const fix = (issue, body, token) => api('post', project, `/issues/${issue.id}/fix`, token).send(body);
+
+      expect((await fix(noBuyer, { ...SALE, idNumber: '' })).body.message).toBe('Escribe el nombre y la cédula del comprador');
+      expect((await fix(noBuyer, { ...SALE, startDate: '' })).body.message).toBe('Escribe el inicio de las cuotas');
+      // A cédula of another person of the project
+      const other = await Client.findOne({ companyId: project._id }).lean();
+      expect((await fix(noBuyer, { ...SALE, idNumber: other.idNumber })).status).toBe(409);
+      expect((await fix(noBuyer, SALE, await member('vendedor', project))).status).toBe(403);
+      const done = await fix(noBuyer, SALE, await member('auxiliar_cartera', project));
+      expect(done.body.message).toBe('Mz K - Lote 6 quedó vendido a Carla Ríos');
+      const lot = await Lot.findOne({ companyId: project._id, lotNumber: '6' }).lean();
+      const contract = await Contract.findOne({ lot: lot._id }).populate('client').lean();
+      expect(contract).toMatchObject({ status: 'FIRMADO', totalValue: 6000000, installmentsCount: 6, client: { name: 'Carla Ríos', idNumber: '1020333', phone: '3005556677' } });
+      expect(await Quota.countDocuments({ contract: contract._id })).toBe(6);
+      // It goes through the same checks as the others
+      expect(await problems(project, { contract })).toEqual([]);
+
+      const form = (await api('get', project, `/issues/${error.id}`)).body.data.fields;
+      expect(form.name).toBe('Darío Peña');
+      expect((await fix(error, { ...form, state: 'vendido' })).status).toBe(200);
+      expect(await Lot.countDocuments({ companyId: project._id })).toBe(3);
+      expect((await api('get', project, '/issues')).body.data).toHaveLength(0);
+    });
+
+    it('keeps the data of a buyer that already exists, and never writes over a running sale', async () => {
+      const project = await newProject();
+      await upload(project, [row(6, { CEDULA: '', NOMBRE: '' }), row(7, { CEDULA: '', NOMBRE: '' }), row(8, { NOMBRE: 'Elena Prado' })]);
+      const [first, second] = (await api('get', project, '/issues')).body.data;
+      const elena = await Client.findOne({ companyId: project._id }).lean();
+      const fix = (issue, body) => api('post', project, `/issues/${issue.id}/fix`).send(body);
+      expect((await fix(first, { ...SALE, name: 'Elena Prado', idNumber: elena.idNumber, phone: '', email: '' })).status).toBe(200);
+      expect(await Client.find({ companyId: project._id }).lean()).toEqual([expect.objectContaining({ _id: elena._id, phone: elena.phone, email: elena.email })]);
+      expect(await Contract.countDocuments({ companyId: project._id, client: elena._id })).toBe(2);
+
+      // Sold meanwhile from its page
+      const lot = await Lot.findOne({ companyId: project._id, lotNumber: '7' }).lean();
+      await Contract.create({ tenantId: org.tenantId, companyId: project._id, client: elena._id, lot: lot._id, totalValue: 1, status: 'ACTIVO' });
+      const refused = await fix(second, { ...SALE, name: 'Elena Prado', idNumber: elena.idNumber });
+      expect(refused.status).toBe(409);
+      expect(refused.body.message).toMatch(/ya tiene un contrato a nombre de Elena Prado/);
+      expect((await api('get', project, '/issues')).body.data[0]).toMatchObject({ id: second.id, contract: { buyer: 'Elena Prado' } });
+    });
+
+    it('an issue without its row starts from the lot, and the lot can be made available', async () => {
+      const project = await newProject();
+      await upload(project, [row(6, { CEDULA: '', NOMBRE: '' })]);
+      await ImportIssue.updateMany({ companyId: project._id }, { $unset: { rowData: 1 } });
+      const [issue] = (await api('get', project, '/issues')).body.data;
+      expect((await api('get', project, `/issues/${issue.id}`)).body.data.fields).toMatchObject({ totalValue: 6000000, name: null });
+      expect((await api('post', project, `/issues/${issue.id}/fix`).send({ state: 'disponible' })).body.message).toBe('Mz K - Lote 6 quedó disponible');
+      expect(await Lot.find({ companyId: project._id }).lean()).toEqual([expect.objectContaining({ lotNumber: '6', status: 'disponible', price: 6000000 })]);
+    });
+
+    it('a reserved lot with payments becomes a sale on the same contract', async () => {
+      const project = await newProject();
+      await upload(project, [row(9, { 'ESTADO DEL LOTE': 'Apartado', 'CUOTA #1': 1000000 })]);
+      const [issue] = (await api('get', project, '/issues')).body.data;
+      expect(issue.kind).toBe('reserved_with_payments');
+      const { fields } = (await api('get', project, `/issues/${issue.id}`)).body.data;
+      expect((await api('post', project, `/issues/${issue.id}/fix`).send({ ...fields, state: 'vendido' })).status).toBe(200);
+      const contracts = await Contract.find({ companyId: project._id }).lean();
+      expect(contracts).toEqual([expect.objectContaining({ status: 'FIRMADO' })]);
+      expect(await PaymentAttempt.countDocuments({ contractId: contracts[0]._id })).toBe(1);
     });
 
     it('keeps errors and rows left out until solved with a note, also when the file is imported again', async () => {

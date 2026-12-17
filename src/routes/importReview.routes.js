@@ -6,7 +6,7 @@ import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import {
   changeContractBuyer, changeContractDates, chooseMode, getImportReview, listIssues, listReviewItems, markAsRight,
-  mergeProjectBuyers, pauseReview, registerIssueSale, removeMark, resolveImportIssue, resumeReview,
+  fixIssue, getIssue, mergeProjectBuyers, pauseReview, removeMark, resolveImportIssue, resumeReview,
 } from '../controllers/importReview.controller.js';
 
 // Review of the active project after an import: its wrong data, the fixes and the pause of its messages
@@ -25,6 +25,7 @@ const canEditClients = checkPermission(PERMISSIONS.CLIENTES_EDIT);
 router.get('/', getImportReview);
 router.get('/items', canEditClients, listReviewItems);
 router.get('/issues', canEditClients, listIssues);
+router.get('/issues/:id', canEditClients, getIssue);
 
 router.put('/mode', canImport, chooseMode);
 router.post('/resume', canImport, resumeReview);
@@ -32,7 +33,7 @@ router.post('/pause', canImport, pauseReview);
 router.post('/marks', canImport, markAsRight);
 router.delete('/marks/:id', canImport, removeMark);
 router.post('/issues/:id/resolve', canImport, resolveImportIssue);
-router.post('/issues/:id/register-sale', canImport, registerIssueSale);
+router.post('/issues/:id/fix', canImport, fixIssue);
 
 router.put('/contracts/:id/buyer', canEditClients, changeContractBuyer);
 router.put('/contracts/:id/dates', canEditClients, changeContractDates);

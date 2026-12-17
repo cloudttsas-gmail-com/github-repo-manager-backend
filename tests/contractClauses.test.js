@@ -10,7 +10,6 @@ jest.unstable_mockModule('../src/utils/storage.js', () => ({
   default: {},
 }));
 const { default: app } = await import('../src/app.js');
-const { importTerminatedContract } = await import('../src/services/contractTermination.service.js');
 const { evaluateRefundAlerts, addMonths, refundStatus } = await import('../src/services/contractRefund.service.js');
 const { resolveContractClauses, terminationProposal } = await import('../src/services/contractClauses.service.js');
 const { loadStatement } = await import('../src/services/statementSummary.service.js');
@@ -227,22 +226,6 @@ describe('Contract clauses per project', () => {
       const saved = await reload(contract._id);
       expect(saved.termination).toMatchObject({ type: 'fallecimiento', retainedAmount: 0, refundAmount: 3500000, heirsNote: 'Sucesión: hija mayor, notaría 3' });
       expect((await terminate((await soldContract()).contract._id, { type: 'otro' })).statusCode).toBe(400);
-    });
-
-    it('DESISTIMIENTOS import: the file amounts stay exact; the proposal is only stored next to them', async () => {
-      await setClauses(MARBELLA);
-      const lot = await freeLot();
-      const created = await importTerminatedContract({
-        ...scope(), lotId: lot._id, clientId: client._id,
-        contract: { totalValue: 10000000, contractDate: isoDay(daysFromNow(-400)) },
-        termination: { type: 'desistimiento', date: isoDay(daysFromNow(-100)), reason: 'Histórico', refundAmount: 123456.7, retainedAmount: 0 },
-        quotas: [{ type: 'inicial', number: 1, value: 3000000, amountPaid: 3000000, dueDate: isoDay(daysFromNow(-380)) }],
-      });
-      const saved = await reload(created._id);
-      expect(saved.termination).toMatchObject({ refundAmount: 123456.7, retainedAmount: 0, proposedRetainedAmount: 2000000, proposedRefundAmount: 1000000 });
-      // Its refund is tracked from the termination date
-      expect(saved.termination.refund).toMatchObject({ amount: 123456.7, startFrom: 'termination', termMonths: 24, paidAmount: 0 });
-      expect(isoDay(saved.termination.refund.deadline)).toBe(isoDay(addMonths(saved.termination.date, 24)));
     });
   });
 
