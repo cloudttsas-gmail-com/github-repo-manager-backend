@@ -37,7 +37,7 @@ const day = (ymd) => new Date(`${ymd}T12:00:00-05:00`);
 const keysOf = (row) => row.problems.filter((p) => !p.mark && p.level !== 'complete').map((p) => p.key);
 
 const HEAD = ['ETAPA', 'MANZANA', 'LOTE', 'FECHA CONTRATO (SELECCIONAR)', 'AREA TOTAL', 'ESTADO DEL LOTE', 'PRECIO LOTE', 'VALOR TOTAL', 'ASESOR', 'CEDULA', 'NOMBRE',
-  'TELEFONO N1', 'CORREO ELECTRONICO', 'NUMERO DE CUOTAS ', 'FECHA INICIO CUOTAS', 'VALOR CUOTA', 'DIA DE PAGO', 'CUOTA INICIAL 1', 'METODO DE PAGO', 'CUOTA #1', 'CUOTA #2', 'CUOTA #3', 'CUOTA #4'];
+  'TELEFONO N1', 'CORREO ELECTRONICO', 'NUMERO DE CUOTAS ', 'FECHA INICIO CUOTAS', 'VALOR CUOTA', 'DIA DE PAGO', 'CUOTA INICIAL 1', 'METODO DE PAGO', 'CUOTA #1', 'CUOTA #2', 'CUOTA #3', 'CUOTA #4', 'COMPORTAMIENTO CLIENTE'];
 // Row n: 6 quotas of 1.000.000, all made up
 const row = (n, over = {}) => {
   const values = {
@@ -450,6 +450,40 @@ describe('Review of imported data by levels', () => {
       expect(await problems(project, { contract: of('2') })).toEqual([]);
       const saved = await Contract.findById(of('1')._id).populate('client').lean();
       expect(saved.client).toMatchObject({ name: 'Álvaro Cárdenas', idNumber: '79111222' });
+    });
+
+    it('reads the behavior as the client filters use it, and keeps any other text', async () => {
+      const project = await newProject();
+      const texts = ['Dispuesto a pagar', 'INDECISO o sin flujo', ' Evasivo - Conflictivo ', 'EVASIVO', 'Buen cliente', null];
+      await upload(project, texts.map((text, i) => row(i + 1, { 'COMPORTAMIENTO CLIENTE': text })));
+      const contracts = await Contract.find({ companyId: project._id }).populate('client lot').lean();
+      const saved = contracts.sort((a, b) => a.lot.lotNumber - b.lot.lotNumber).map((c) => c.client.behavior ?? null);
+      expect(saved).toEqual(['DISPUESTO', 'INDECISO', 'EVASIVO', 'EVASIVO', 'Buen cliente', null]);
+      const { body } = await request(app).get(`/api/clients/stats?companyId=${project._id}`).set('Authorization', `Bearer ${org.token}`);
+      expect(body.data.behavior).toEqual({ DISPUESTO: 1, EVASIVO: 2, INDECISO: 1 });
+    });
+
+    it('the same request sent twice imports once and answers the same', async () => {
+      const project = await newProject();
+      const rows = [row(1), row(2)];
+      const [first, repeated] = await Promise.all([upload(project, rows, '&requestId=once'), upload(project, rows, '&requestId=once')]);
+      expect([first.status, repeated.status]).toEqual([200, 200]);
+      expect(first.body.summary).toMatchObject({ lotsCreated: 2, contractsCreated: 2 });
+      expect(repeated.body).toEqual(first.body);
+      expect((await upload(project, rows, '&requestId=once')).body).toEqual(first.body);
+      expect(await Contract.countDocuments({ companyId: project._id })).toBe(2);
+      expect(await AuditLog.countDocuments({ action: 'IMPORT_PORTFOLIO', targetId: project._id })).toBe(1);
+      // Asking for it again on purpose is another import
+      expect((await upload(project, rows, '&requestId=again')).body.summary).toMatchObject({ lotsCreated: 0, contractsCreated: 0 });
+    });
+
+    it('two imports never run at once in a project', async () => {
+      const project = await newProject();
+      const answers = await Promise.all([upload(project, [row(1)], '&requestId=a'), upload(project, [row(1)], '&requestId=b')]);
+      expect(answers.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(answers.find((r) => r.status === 409).body.message).toMatch(/Ya se está importando/);
+      expect(await Contract.countDocuments({ companyId: project._id })).toBe(1);
+      expect((await upload(project, [row(2)])).status).toBe(200);
     });
 
     it('a typo in the name is not another person', async () => {

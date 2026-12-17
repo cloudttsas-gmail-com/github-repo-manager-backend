@@ -14,7 +14,9 @@ import { stageLabel } from '../services/legalFollowUp.service.js';
 import { pauseForImport } from '../services/importReview.service.js';
 import { recordImportIssues } from '../services/importIssues.service.js';
 import { ISSUE_KINDS } from '../models/ImportIssue.js';
+import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
+import { answerOnce, runAlone } from '../utils/idempotency.js';
 import { actorOf } from '../utils/actor.js';
 import { IMPORTED_ADVISOR_ROLE, noAccessEmail, normalizeDocumentNumber, randomPassword } from '../utils/teamProfile.js';
 import { importedDueDate } from '../utils/importedDueDate.js';
@@ -24,7 +26,7 @@ import { buildUnitKey, buildNomenclature, missingIdentityFields, normalizeProper
 import { parseNumStringWithLocalization } from '../utils/math.js';
 import { parseExcelDate, excelDateSerial, EXCEL_DATE_FORMAT } from '../utils/date.js';
 import {
-  getVal, getValMulti, hasColumn, isBlank, normalizeHeader, paidInRow, parseIdentity, parsePazYSalvo, plain, yesNo, buildLotIndex, findLot, portfolioSheetName,
+  getVal, getValMulti, hasColumn, isBlank, normalizeHeader, paidInRow, parseBehavior, parseIdentity, parsePazYSalvo, plain, yesNo, buildLotIndex, findLot, portfolioSheetName,
 } from '../utils/portfolioSheet.js';
 import {
   applyColumnUpdate, columnCatalog, parseColumnUpdateOptions, planColumnUpdate, planResponse,
@@ -200,7 +202,7 @@ const clientDataOf = (row) => {
     address: getValMulti(row, 'DIRECCION', 'Dirección')?.toString(),
     expeditionPlace: getValMulti(row, 'Lugar de expedición', 'LUGAR DE EXPEDICIÓN')?.toString(),
     email: getValMulti(row, 'CORREO ELECTRONICO', 'Correo electrónico')?.toString(),
-    behavior: getValMulti(row, 'COMPORTAMIENTO CLIENTE', 'Comportamiento Cliente'),
+    behavior: parseBehavior(getValMulti(row, 'COMPORTAMIENTO CLIENTE', 'Comportamiento Cliente')),
   };
 };
 
@@ -336,16 +338,35 @@ export const importExcel = async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'No se subió ningún archivo' });
     }
-    const { status, body } = await importWorkbook(req, {
+    const dryRun = req.query.dryRun === 'true';
+    const fileName = req.file.originalname;
+    const run = () => importWorkbook(req, {
       workbook: XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true }),
-      fileName: req.file.originalname,
-      dryRun: req.query.dryRun === 'true',
+      fileName,
+      dryRun,
       createClientsWithoutName: req.query.createClientsWithoutName !== 'false', // Default true
       // The project's automatic messages wait for a review of the imported data (default true)
       pauseNotices: req.query.pauseNotices !== 'false',
     });
+    const importFile = async () => {
+      const answer = await run();
+      const { clientsCreated, lotsCreated, contractsCreated, rowsProcessed } = answer.body.summary || {};
+      if (answer.body.success) {
+        await logAudit(req, {
+          action: 'IMPORT_PORTFOLIO', module: 'IMPORT', targetId: req.user.companyId, details: { file: fileName, rowsProcessed, clientsCreated, lotsCreated, contractsCreated },
+        });
+      }
+      return answer;
+    };
+    // Importing twice rewrites the contracts and quotas of the first: a repeated request gets the first
+    // answer, and two imports never run at once in a project
+    const { companyId } = req.user;
+    const { status, body } = dryRun ? await run() : await answerOnce(`import:${companyId}`, req.query.requestId, () => (
+      runAlone(`import-running:${companyId}`, importFile, { message: 'Ya se está importando un archivo en este proyecto. Espera a que termine.' })
+    ));
     res.status(status).json(body);
   } catch (error) {
+    if (error instanceof AppError) return res.status(error.statusCode).json({ success: false, message: error.message });
     console.error('Import controller error:', stackForLog(error));
     res.status(500).json({
       success: false,

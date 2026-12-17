@@ -55,6 +55,17 @@ export const yesNo = (value) => {
   return undefined;
 };
 
+const BEHAVIOR_WORDS = [[/^dispuest[oa]s?\b/, 'DISPUESTO'], [/^indecis[oa]s?\b/, 'INDECISO'], [/^evasiv[oa]s?\b/, 'EVASIVO']];
+/**
+ * COMPORTAMIENTO CLIENTE as Operix filters and counts it: «Dispuesto a pagar» is DISPUESTO, «Indeciso o
+ * sin flujo» INDECISO and «Evasivo - Conflictivo» EVASIVO. Any other text stays as written.
+ */
+export const parseBehavior = (value) => {
+  if (isBlank(value)) return undefined;
+  const text = plain(value);
+  return BEHAVIOR_WORDS.find(([word]) => word.test(text))?.[1] || String(value).trim();
+};
+
 /** «PAZ Y SALVO» (the text itself or Si/No) and FECHA PAZ Y SALVO; undefined when the row says nothing. */
 export const parsePazYSalvo = (row) => {
   const raw = getVal(row, 'PAZ Y SALVO');

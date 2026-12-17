@@ -11,7 +11,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { normalizePropertyType } from '../utils/propertyIdentifier.js';
 import { normalizeDocumentNumber } from '../utils/teamProfile.js';
 import {
-  buildLotIndex, findLot, getVal, getValMulti, isBlank, parseIdentity, parsePazYSalvo, plain, portfolioSheetName, yesNo,
+  buildLotIndex, findLot, getVal, getValMulti, isBlank, parseBehavior, parseIdentity, parsePazYSalvo, plain, portfolioSheetName, yesNo,
 } from '../utils/portfolioSheet.js';
 import { bogotaDay } from './statementSummary.service.js';
 import { SELLER_COMMISSION_FAILED, syncCommissionSeller } from './commission.service.js';
@@ -34,15 +34,15 @@ const text = (value) => (isBlank(value) ? undefined : String(value).trim());
 const day = (date) => (date ? bogotaDay(date) : null);
 const LEGAL_LABELS = { firmado: 'Firmado', sin_firmar: 'Sin firmar', con_otrosi: 'Firmado con otrosí' };
 
-/** A column that copies the text of a cell into a field of the contract or of the buyer. */
-const textColumn = ({ key, label, headers, target, field }) => ({
+/** A column that copies the text of a cell (as `parse` reads it) into a field of the contract or of the buyer. */
+const textColumn = ({ key, label, headers, target, field, parse = text }) => ({
   key,
   label,
   headers,
   target,
   clearable: true,
   read: (row) => {
-    const value = text(getValMulti(row, ...headers));
+    const value = parse(getValMulti(row, ...headers));
     return value === undefined ? undefined : { value };
   },
   current: (ctx) => ctx[target]?.[field] || null,
@@ -134,7 +134,9 @@ export const UPDATABLE_COLUMNS = [
     key: 'juridicalRequirement', label: 'Proceso jurídico', headers: ['Proceso Juridico', 'REQUERIMIENTO JURIDICO'], target: 'contract', field: 'juridicalRequirement',
   }),
   textColumn({ key: 'observations', label: 'Observaciones', headers: ['OBSERVACIONES'], target: 'contract', field: 'observations' }),
-  textColumn({ key: 'behavior', label: 'Comportamiento del cliente', headers: ['COMPORTAMIENTO CLIENTE'], target: 'client', field: 'behavior' }),
+  textColumn({
+    key: 'behavior', label: 'Comportamiento del cliente', headers: ['COMPORTAMIENTO CLIENTE'], target: 'client', field: 'behavior', parse: parseBehavior,
+  }),
 ];
 
 const COLUMN_BY_KEY = new Map(UPDATABLE_COLUMNS.map((c) => [c.key, c]));
