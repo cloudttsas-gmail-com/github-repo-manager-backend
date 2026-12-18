@@ -21,6 +21,10 @@ export const IMPORT_COLUMNS = [
 ];
 export const MAX_IMPORT_ROWS = 2000;
 export const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+// What is read of a sheet at most, whatever range it claims: data rows (room for some blank rows
+// between the apartments) and columns
+export const MAX_SHEET_ROWS = MAX_IMPORT_ROWS + 500;
+const MAX_SHEET_COLUMNS = 60;
 
 // Headers written without accents are read too
 const ALIASES = { 'Número': ['Numero'], 'Área': ['Area'] };
@@ -59,6 +63,13 @@ const check = (fn) => {
     if (error instanceof AppError) throw new CellError(error.message);
     throw error;
   }
+};
+
+/** A text cell up to `max` characters; a longer one is an error (never cut). */
+const cellText = (value, label, max) => {
+  const text = check(() => textOf(value, label, Infinity));
+  if (text.length > max) throw new CellError(`${label} es muy largo (máximo ${max} caracteres)`);
+  return text;
 };
 
 const DECIMAL = /^\d+(?:[.,]\d+)?$/;
@@ -123,10 +134,10 @@ const parseKind = ({ value }) => {
 /** The owner of a row: null when the row names nobody. Each part is checked on its own column. */
 const parseOwner = (read) => {
   const raw = {
-    name: read('Propietario', ({ value }) => (isBlank(value) ? '' : check(() => textOf(value, 'El nombre', 120)))),
-    idNumber: read('Documento', ({ value }) => (isBlank(value) ? '' : check(() => readPerson({ idNumber: value }, { nameRequired: false }).idNumber))),
-    phone: read('Celular', ({ value }) => (isBlank(value) ? '' : check(() => readPerson({ phone: value }, { nameRequired: false }).phone))),
-    email: read('Correo', ({ value }) => (isBlank(value) ? '' : check(() => readPerson({ email: value }, { nameRequired: false }).email))),
+    name: read('Propietario', ({ value }) => (isBlank(value) ? '' : cellText(value, 'El nombre', 120))),
+    idNumber: read('Documento', ({ value }) => (isBlank(value) ? '' : check(() => readPerson({ idNumber: cellText(value, 'El documento', 40) }, { nameRequired: false }).idNumber))),
+    phone: read('Celular', ({ value }) => (isBlank(value) ? '' : check(() => readPerson({ phone: cellText(value, 'El celular', 40) }, { nameRequired: false }).phone))),
+    email: read('Correo', ({ value }) => (isBlank(value) ? '' : check(() => readPerson({ email: cellText(value, 'El correo', 150) }, { nameRequired: false }).email))),
   };
   if (!raw.name && !raw.idNumber && !raw.phone && !raw.email) return null;
   if (!raw.name) read('Propietario', () => { throw new CellError('Escribe el nombre del propietario'); });
@@ -134,7 +145,10 @@ const parseOwner = (read) => {
 };
 
 const unitKey = ({ kind, block, number }) => `${kind}|${block.toLowerCase()}|${number.toLowerCase()}`;
-const personKey = (owner) => (owner.idNumber ? `doc:${owner.idNumber}` : `name:${plain(owner.name)}`);
+const homonymWarning = (row, name) => ({
+  row, column: 'Propietario',
+  message: `Hay otra persona llamada ${name} sin documento; quedan como personas distintas. Agrega el documento si es la misma`,
+});
 const unitLabel = ({ kind, block, number }) => {
   const what = kind === 'apartment' ? number : `${KIND_LABELS[kind]} ${number}`;
   return block ? `${what} de la torre ${block}` : what;
@@ -155,7 +169,12 @@ export const parseUnitSheet = (rows) => {
   const errors = [];
   const warnings = [];
   const filled = rows.map((row, i) => ({ row, line: (row.__rowNum__ ?? i + 1) + 1 })).filter(({ row }) => !isBlankRow(row));
-  if (filled.length && !filled.some(({ row }) => hasColumn(row, 'Número'))) {
+  const empty = { units, errors, warnings, totals: { units: 0, people: 0, coefficientSum: 0, openingBalance: 0 } };
+  if (!filled.length) {
+    errors.push({ row: null, column: null, message: 'El archivo no tiene apartamentos' });
+    return empty;
+  }
+  if (!filled.some(({ row }) => hasColumn(row, 'Número'))) {
     errors.push({ row: 1, column: 'Número', message: 'El archivo no tiene la columna «Número». Usa el formato de importación' });
     return { units, errors, warnings, totals: { units: 0, people: 0, coefficientSum: 0, openingBalance: 0 } };
   }
@@ -174,15 +193,15 @@ export const parseUnitSheet = (rows) => {
     };
     const unit = {
       row: line,
-      block: read('Torre', ({ value }) => check(() => textOf(value, 'La torre o bloque', 40))) ?? '',
+      block: read('Torre', ({ value }) => cellText(value, 'La torre o bloque', 40)) ?? '',
       number: read('Número', ({ value }) => {
-        const number = check(() => textOf(value, 'El número de la unidad', 40));
+        const number = cellText(value, 'El número de la unidad', 40);
         if (!number) throw new CellError('Escribe el número de la unidad');
         return number;
       }),
       kind: read('Clase', parseKind),
-      unitType: read('Tipo', ({ value }) => (isBlank(value) ? undefined : check(() => textOf(value, 'El tipo', 60)))),
-      stage: read('Etapa', ({ value }) => (isBlank(value) ? undefined : check(() => textOf(value, 'La etapa', 60)))),
+      unitType: read('Tipo', ({ value }) => (isBlank(value) ? undefined : cellText(value, 'El tipo', 60))),
+      stage: read('Etapa', ({ value }) => (isBlank(value) ? undefined : cellText(value, 'La etapa', 60))),
       coefficient: read('Coeficiente', parseCoefficient),
       privateArea: read('Área', parseArea),
       monthlyAmount: read('Valor mensual', parseMoney),
@@ -211,6 +230,15 @@ export const parseUnitSheet = (rows) => {
     units.push(unit);
   }
 
+  // Owners without a document are never merged by name across units: each one is its own person
+  const withoutDocument = new Map();
+  for (const u of units) {
+    if (u.owner && !u.owner.idNumber) withoutDocument.set(plain(u.owner.name), [...(withoutDocument.get(plain(u.owner.name)) || []), u]);
+  }
+  for (const same of withoutDocument.values()) {
+    if (same.length > 1) for (const u of same) warnings.push(homonymWarning(u.row, u.owner.name));
+  }
+
   const withCoefficient = units.filter((u) => u.coefficient != null);
   const coefficientSum = round6(withCoefficient.reduce((sum, u) => sum + u.coefficient, 0));
   if (withCoefficient.length && Math.abs(coefficientSum - 100) > 1e-4) {
@@ -218,7 +246,8 @@ export const parseUnitSheet = (rows) => {
   }
   const totals = {
     units: units.length,
-    people: new Set(units.filter((u) => u.owner).map((u) => personKey(u.owner))).size,
+    people: new Set(units.filter((u) => u.owner?.idNumber).map((u) => u.owner.idNumber)).size
+      + units.filter((u) => u.owner && !u.owner.idNumber).length,
     coefficientSum,
     openingBalance: units.reduce((sum, u) => sum + (u.openingBalance?.amount || 0), 0),
   };
@@ -233,7 +262,10 @@ export const parseUnitSheet = (rows) => {
  */
 export const rowsOfSheet = (sheet) => {
   if (!sheet || !sheet['!ref']) return [];
+  // The range is what the file claims: never read past the bounds
   const range = XLSX.utils.decode_range(sheet['!ref']);
+  range.e.r = Math.min(range.e.r, range.s.r + MAX_SHEET_ROWS);
+  range.e.c = Math.min(range.e.c, range.s.c + MAX_SHEET_COLUMNS - 1);
   const valueAt = (r, c) => {
     const cell = sheet[XLSX.utils.encode_cell({ r, c })];
     if (!cell || cell.t === 'z' || cell.v === undefined) return null;
@@ -257,7 +289,7 @@ export const rowsOfSheet = (sheet) => {
 export const readUnitFile = (buffer) => {
   let workbook;
   try {
-    workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true, cellNF: true });
+    workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true, cellNF: true, sheetRows: MAX_SHEET_ROWS + 1 });
   } catch {
     throw new AppError('No pudimos leer el archivo. Usa el formato de importación en Excel', 400);
   }
@@ -316,7 +348,12 @@ const planImport = async (scope, units, session) => {
   const personById = new Map(people.map((p) => [String(p._id), p]));
   const personByDoc = new Map();
   for (const p of people) if (p.idNumber && !personByDoc.has(p.idNumber)) personByDoc.set(p.idNumber, p);
-  const newByName = new Map();
+  // People without a document already in the complex, for the homonym warning
+  const namesWithoutDocument = units.some((u) => u.owner && !u.owner.idNumber)
+    ? new Set((await Client.find({ ...base, $or: [{ idNumber: { $exists: false } }, { idNumber: null }, { idNumber: '' }] })
+      .select('name').session(session || null).lean()).map((p) => plain(p.name)))
+    : new Set();
+  const warnings = [];
   const linksByUnit = new Map();
   for (const l of links) linksByUnit.set(String(l.unitId), [...(linksByUnit.get(String(l.unitId)) || []), l]);
   const linksOf = (unitId) => linksByUnit.get(String(unitId)) || [];
@@ -355,12 +392,11 @@ const planImport = async (scope, units, session) => {
     } else {
       person = owners.find((o) => plain(o.person.name) === plain(owner.name))?.person;
       byName = !!person;
-      if (!person) person = newByName.get(plain(owner.name));
     }
     if (!person) {
       person = new Client({ ...base, name: owner.name });
       if (owner.idNumber) personByDoc.set(owner.idNumber, person);
-      else newByName.set(plain(owner.name), person);
+      else if (namesWithoutDocument.has(plain(owner.name))) warnings.push(homonymWarning(row.row, owner.name));
     }
     applyPerson(person, byName ? { ...owner, name: '' } : owner);
     changedPeople.add(person);
@@ -370,7 +406,7 @@ const planImport = async (scope, units, session) => {
       errors.push({ row: row.row, column: 'Propietario', message: 'Esta persona ya está en la unidad como residente. Cámbiala desde el apartamento' });
       continue;
     }
-    const added = newLinks.filter((l) => l.unitId === unit._id);
+    const added = newLinks.filter((l) => String(l.unitId) === String(unit._id));
     if (link || added.some((l) => String(l.clientId) === String(person._id))) continue;
     const hasContact = current.some((l) => l.isBillingContact) || added.some((l) => l.isBillingContact);
     newLinks.push({ ...base, unitId: unit._id, clientId: person._id, role: 'owner', from: bogotaYmd(), to: null, isBillingContact: !hasContact });
@@ -386,11 +422,12 @@ const planImport = async (scope, units, session) => {
 
   const peopleCreated = [...changedPeople].filter((p) => p.isNew).length;
   return {
-    errors, save, counts: { created, updated, owners: newLinks.length, peopleCreated, peopleUpdated: changedPeople.size - peopleCreated },
+    errors, warnings, save, counts: { created, updated, owners: newLinks.length, peopleCreated, peopleUpdated: changedPeople.size - peopleCreated },
   };
 };
 
 const byRow = (a, b) => (a.row ?? 0) - (b.row ?? 0);
+const unique = (list) => [...new Map(list.map((item) => [`${item.row}|${item.column}|${item.message}`, item])).values()];
 
 const HAS_ERRORS = 'El archivo tiene errores. Corrígelos y vuelve a subirlo';
 
@@ -402,7 +439,7 @@ const HAS_ERRORS = 'El archivo tiene errores. Corrígelos y vuelve a subirlo';
 export const importUnits = async (scope, rows, { dryRun, inTransaction, onSaved }) => {
   const { units, errors, warnings, totals } = parseUnitSheet(rows);
   const answer = (plan) => ({
-    dryRun: !!dryRun, errors: [...errors, ...(plan?.errors || [])].sort(byRow), warnings: warnings.sort(byRow), totals, ...(plan?.counts || {}),
+    dryRun: !!dryRun, errors: [...errors, ...(plan?.errors || [])].sort(byRow), warnings: unique([...warnings, ...(plan?.warnings || [])]).sort(byRow), totals, ...(plan?.counts || {}),
   });
   if (dryRun) return answer(await planImport(scope, units));
   if (errors.length) throw new AppError(HAS_ERRORS, 400, answer());

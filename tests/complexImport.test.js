@@ -1,5 +1,6 @@
 import request from 'supertest';
 import XLSX from 'xlsx';
+import JSZip from 'jszip';
 import app from '../src/app.js';
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
@@ -11,7 +12,9 @@ import UnitResident from '../src/models/UnitResident.js';
 import AuditLog from '../src/models/AuditLog.js';
 import { generateAccessToken } from '../src/utils/jwt.js';
 import { bogotaYmd } from '../src/utils/dates.js';
-import { parseUnitSheet, IMPORT_COLUMNS } from '../src/services/complex/unitImport.service.js';
+import {
+  parseUnitSheet, rowsOfSheet, IMPORT_COLUMNS, MAX_SHEET_ROWS,
+} from '../src/services/complex/unitImport.service.js';
 
 const row = (cells) => ({ 'Número': '101', ...cells });
 
@@ -109,6 +112,49 @@ describe('parseUnitSheet', () => {
     expect(errors.map((e) => [e.row, e.column])).toEqual([
       [2, 'Número'], [3, 'Coeficiente'], [4, 'Coeficiente'], [5, 'Celular'], [6, 'Correo'], [7, 'Propietario'],
     ]);
+  });
+});
+
+describe('parseUnitSheet: bounds and homonyms', () => {
+  it('a file with only the header or blank rows has no apartments', () => {
+    for (const rows of [[], [{ 'Número': null, Torre: ' ' }]]) {
+      const { errors } = parseUnitSheet(rows);
+      expect(errors).toEqual([expect.objectContaining({ message: 'El archivo no tiene apartamentos' })]);
+    }
+  });
+
+  it('an over-long tower, number or name is an error, not cut', () => {
+    const { errors, units } = parseUnitSheet([
+      row({ 'Número': '101', Torre: 'T'.repeat(41) }),
+      row({ 'Número': '9'.repeat(41) }),
+      row({ 'Número': '103', Propietario: 'N'.repeat(121) }),
+      row({ 'Número': '104', Tipo: 'X'.repeat(61) }),
+      row({ 'Número': '105', Torre: 'T'.repeat(40), Propietario: 'N'.repeat(120) }),
+    ]);
+    expect(errors.map((e) => [e.row, e.column])).toEqual([[2, 'Torre'], [3, 'Número'], [4, 'Propietario'], [5, 'Tipo']]);
+    expect(units).toHaveLength(1);
+  });
+
+  it('owners without a document and the same name stay apart, with a warning on each row', () => {
+    const { warnings, totals } = parseUnitSheet([
+      row({ 'Número': '101', Propietario: 'Ana Ficticia', Celular: '3105550001' }),
+      row({ 'Número': '102', Propietario: 'ana  ficticia', Celular: '3105550002' }),
+      row({ 'Número': '103', Propietario: 'Ana Ficticia', Documento: '900111', Celular: '3105550003' }),
+    ]);
+    expect(totals.people).toBe(3);
+    const homonyms = warnings.filter((w) => w.column === 'Propietario');
+    expect(homonyms.map((w) => w.row)).toEqual([2, 3]);
+    expect(homonyms[0].message).toBe('Hay otra persona llamada Ana Ficticia sin documento; quedan como personas distintas. Agrega el documento si es la misma');
+  });
+
+  it('a sheet whose range claims a million rows and every column is read within bounds', () => {
+    const sheet = XLSX.utils.aoa_to_sheet([['Número', 'Torre'], ['101', 'A']]);
+    sheet['!ref'] = 'A1:XFD1048576';
+    const started = Date.now();
+    const rows = rowsOfSheet(sheet);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(rows.length).toBeLessThanOrEqual(MAX_SHEET_ROWS);
+    expect(rows[0]).toEqual({ 'Número': '101', Torre: 'A' });
   });
 });
 
@@ -301,6 +347,56 @@ describe('Complex units import', () => {
     expect(big.status).toBe(400);
     expect(big.body.message).toMatch(/5 MB/);
     expect(await PropertyUnit.countDocuments(scope())).toBe(0);
+  });
+
+  it('owners without a document and the same name become different people', async () => {
+    await clean();
+    const res = await upload(book([
+      { Torre: 'A', 'Número': '101', Propietario: 'Ana Ficticia' },
+      { Torre: 'A', 'Número': '102', Propietario: 'Ana Ficticia' },
+    ]));
+    expect(res.status).toBe(200);
+    expect(res.body.data.warnings.filter((w) => w.column === 'Propietario')).toHaveLength(2);
+    expect(await Client.countDocuments(scope())).toBe(2);
+    expect(await UnitResident.countDocuments(scope())).toBe(2);
+  });
+
+  it('never touches a unit or a person of another complex', async () => {
+    await clean();
+    const other = await Tenant.create({ name: `Other import complex ${stamp}`, businessType: 'residential_complex', status: 'active' });
+    tenantIds.push(other._id);
+    const otherCompany = await Company.create({ tenantId: other._id, name: `Other import project ${stamp}`, slug: `cimp-o-${stamp}` });
+    companyIds.push(otherCompany._id);
+    const otherScope = { tenantId: other._id, companyId: otherCompany._id };
+    const theirUnit = await PropertyUnit.create({ ...otherScope, block: 'A', number: '101', coefficient: 10 });
+    const theirPerson = await Client.create({ ...otherScope, name: 'Fabio Supuesto', idNumber: '900555', phone: '3105550055' });
+
+    const res = await upload(book([{ Torre: 'A', 'Número': '101', Coeficiente: 20, Propietario: 'Otro Nombre', Documento: '900555', Celular: '3105559999' }]));
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ created: 1, updated: 0, peopleCreated: 1 });
+    expect(await PropertyUnit.findById(theirUnit._id).lean()).toMatchObject({ coefficient: 10 });
+    expect(await Client.findById(theirPerson._id).lean()).toMatchObject({ name: 'Fabio Supuesto', phone: '3105550055' });
+    expect(await UnitResident.countDocuments(otherScope)).toBe(0);
+  });
+
+  it('a file whose range claims a million rows answers quickly', async () => {
+    await clean();
+    // A small file whose dimension claims the whole sheet (written by hand: SheetJS would loop over it)
+    const zip = await JSZip.loadAsync(book([{ Torre: 'A', 'Número': '101' }]));
+    const xml = await zip.file('xl/worksheets/sheet1.xml').async('string');
+    zip.file('xl/worksheets/sheet1.xml', xml.replace(/<dimension ref="[^"]*"\/>/, '<dimension ref="A1:XFD1048576"/>'));
+    const forged = await zip.generateAsync({ type: 'nodebuffer' });
+    const started = Date.now();
+    const res = await upload(forged, '&dryRun=true');
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ errors: [], created: 1 });
+  });
+
+  it('a file with only the header is an error', async () => {
+    const res = await upload(book([]));
+    expect(res.status).toBe(400);
+    expect(res.body.data.errors).toEqual([expect.objectContaining({ message: 'El archivo no tiene apartamentos' })]);
   });
 
   it('imports 2,000 units with their owners in one go', async () => {
