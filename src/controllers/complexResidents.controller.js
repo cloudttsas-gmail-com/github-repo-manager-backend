@@ -44,7 +44,7 @@ export const postChangeOwner = catchAsync(async (req, res) => {
     const result = await changeOwner(req.user, req.params.id, req.body, session);
     await logAudit(req, {
       action: 'CHANGE_UNIT_OWNER', module: 'COMPLEX_UNITS', targetId: String(req.params.id), session,
-      details: { newOwnerId: String(result.person._id), from: result.resident.from, closed: result.closed, pendingBalance: result.pendingBalance },
+      details: { newOwnerId: String(result.person._id), from: result.resident.from, closed: result.closed, closedContactId: result.closedContactId ? String(result.closedContactId) : null, pendingBalance: result.pendingBalance },
     });
     return result;
   });
