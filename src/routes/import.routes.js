@@ -4,7 +4,7 @@ import {
   importExcel, exportExcel, downloadTemplate, downloadLotsOnlyTemplate, importLotsOnly, getUpdatableColumns, updateColumnsFromFile,
 } from '../controllers/import.controller.js';
 import {
-  getImportFields, getImportProfile, inspectImportFile, saveImportProfile,
+  downloadPrepared, getImportFields, getImportProfile, importPrepared, inspectImportFile, prepareImport, saveImportProfile,
 } from '../controllers/importWizard.controller.js';
 import AppError from '../utils/AppError.js';
 import { protect, checkPermission } from '../middleware/auth.js';
@@ -56,6 +56,10 @@ router.get('/fields', protect, canImport, tenantMiddleware, realEstate, companyM
 router.post('/inspect', protect, canImport, tenantMiddleware, realEstate, sheetFile, companyMiddleware, inspectImportFile);
 router.get('/profile', protect, canImport, tenantMiddleware, realEstate, companyMiddleware, getImportProfile);
 router.put('/profile', protect, canImport, tenantMiddleware, realEstate, companyMiddleware, saveImportProfile);
+// The wizard's file as it would be imported (nothing written), its import, and the normalized file to download
+router.post('/prepare', protect, canImport, tenantMiddleware, realEstate, sheetFile, companyMiddleware, prepareImport);
+router.post('/prepared', protect, canImport, tenantMiddleware, realEstate, sheetFile, companyMiddleware, importPrepared);
+router.post('/prepared/download', protect, canImport, tenantMiddleware, realEstate, sheetFile, companyMiddleware, downloadPrepared);
 
 // Route for Excel import (requires company context)
 router.post('/excel', protect, checkPermission(PERMISSIONS.IMPORT_MANAGE), tenantMiddleware, requireBusinessType('real_estate'), upload.single('file'), companyMiddleware, importExcel);

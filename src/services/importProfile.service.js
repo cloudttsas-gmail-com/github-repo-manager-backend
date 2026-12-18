@@ -12,6 +12,9 @@ const MAX_COLUMN = 1000;
 const MAX_GROUP = 20;
 const MAX_GROUPS = 200;
 const MAX_EXTRA = 400;
+const MAX_VALUES = 300;
+const MAX_VALUE_LENGTH = 200;
+const LIST_TYPES = ['choice', 'yesno'];
 
 const whole = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 
@@ -73,8 +76,40 @@ export const parseProfile = (body = {}, catalog) => {
   const notes = extra(body.notes, 'observaciones');
   const ignored = extra(body.ignored, 'las que no se usan');
 
-  return { template: catalog.template, sheet: { name: sheet.name.trim(), headerRow: sheet.headerRow }, fields, repeated, notes, ignored };
+
+  // What each word of a list column means: only the values its column of Operix accepts, or empty
+  // As a list ([{ field, key, to }]) or as field → word → value. The app sends the list: a word of the file
+  // may hold a dot, and the API drops the keys of a JSON body that do
+  const values = {};
+  const sent = Array.isArray(body.values)
+    ? body.values.slice(0, MAX_VALUES * 10).reduce((all, item) => ({ ...all, [item?.field]: { ...all[item?.field], [String(item?.key ?? '')]: item?.to } }), {})
+    : body.values && typeof body.values === 'object' ? body.values : {};
+  Object.entries(sent).forEach(([key, map]) => {
+    const field = mappable.get(key);
+    if (!field || !LIST_TYPES.includes(field.type) || !map || typeof map !== 'object' || Object.keys(map).length > MAX_VALUES) {
+      throw new AppError('La traducción de valores no es válida', 400);
+    }
+    values[key] = {};
+    Object.entries(map).forEach(([word, to]) => {
+      if (word.length > MAX_VALUE_LENGTH || (to !== '' && !field.values.includes(to))) {
+        throw new AppError(`«${String(to).slice(0, 40)}» no es un valor de ${field.header.trim()}`, 400);
+      }
+      values[key][plain(word)] = to;
+    });
+  });
+  const order = body.dates?.order ?? 'dmy';
+  if (!['dmy', 'mdy'].includes(order)) throw new AppError('El orden de las fechas no es válido', 400);
+
+  return {
+    template: catalog.template, sheet: { name: sheet.name.trim(), headerRow: sheet.headerRow }, fields, repeated, notes, ignored, values, dates: { order },
+  };
 };
+
+/** The translations of a profile as stored (a list) and as used (field → word → value of Operix) */
+const valuesList = (values = {}) => Object.entries(values).flatMap(([field, map]) => Object.entries(map).map(([key, to]) => ({ field, key, to })));
+export const valuesOf = (profile) => (Array.isArray(profile?.values)
+  ? profile.values.reduce((all, { field, key, to }) => ({ ...all, [field]: { ...all[field], [key]: to } }), {})
+  : profile?.values || {});
 
 /** Fields of the template a profile still lacks to read a file: the ones no row gets in right without. */
 export const missingFields = (profile, catalog) => {
@@ -90,7 +125,9 @@ export const saveProfile = async ({ tenantId, companyId }, profile, actor) => {
   for (let attempt = 0; attempt < 3; attempt++) {
     const last = await currentProfile({ tenantId, companyId }, profile.template);
     try {
-      const saved = await ImportProfile.create({ ...profile, tenantId, companyId, version: (last?.version || 0) + 1, savedBy: actor });
+      const saved = await ImportProfile.create({
+        ...profile, values: valuesList(profile.values), tenantId, companyId, version: (last?.version || 0) + 1, savedBy: actor,
+      });
       return saved.toObject({ flattenMaps: true });
     } catch (error) {
       if (error.code !== 11000) throw error;
@@ -108,6 +145,8 @@ export const profileView = (profile, catalog) => (profile ? {
   repeated: profile.repeated || {},
   notes: profile.notes || [],
   ignored: profile.ignored || [],
+  values: valuesOf(profile),
+  dates: { order: profile.dates?.order || 'dmy' },
   missingFields: missingFields(profile, catalog),
   savedAt: profile.createdAt,
   savedBy: profile.savedBy?.name || '',

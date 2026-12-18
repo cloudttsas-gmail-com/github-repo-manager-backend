@@ -64,7 +64,7 @@ export const columnKind = (values) => {
   return 'number';
 };
 
-const readWorkbook = (buffer) => {
+export const readWorkbook = (buffer) => {
   try {
     // cellStyles brings the hidden rows; cellDates the dates as dates, like the importer reads them
     return XLSX.read(buffer, { type: 'buffer', cellDates: true, cellStyles: true });

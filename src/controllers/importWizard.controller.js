@@ -3,9 +3,13 @@ import AppError from '../utils/AppError.js';
 import { actorOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { portfolioFieldCatalog } from '../data/portfolioFields.js';
+import XLSX from 'xlsx';
 import { inspectWorkbook } from '../services/importInspect.service.js';
+import { normalizeFile, normalizedWorkbook } from '../services/importNormalize.service.js';
+import { importPreparedWorkbook } from './import.controller.js';
+import { answerOnce, runAlone } from '../utils/idempotency.js';
 import {
-  currentProfile, matchProfile, parseProfile, profileView, saveProfile,
+  currentProfile, matchProfile, missingFields, parseProfile, profileView, saveProfile, valuesOf,
 } from '../services/importProfile.service.js';
 
 /**
@@ -65,6 +69,7 @@ export const inspectImportFile = async (req, res, next) => {
       ...result,
       profile: profile ? {
         version: profile.version, savedAt: profile.createdAt, savedBy: profile.savedBy?.name || '', sheet: profile.sheet,
+        values: valuesOf(profile), dates: { order: profile.dates?.order || 'dmy' },
         ...(match || { matches: false, missing: [], added: [], extended: [], mapping: null }),
       } : null,
     });
@@ -97,6 +102,122 @@ export const saveImportProfile = async (req, res, next) => {
       },
     });
     res.json({ success: true, profile: profileView(profile, catalog) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ---------------------------------------------------------------- step B: values, review and upload
+
+const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const MAX_MESSAGES = 300;
+
+/** The file and the profile a request of step B brings, normalized: nothing is read from the saved profile */
+const normalizedOf = async (req) => {
+  if (!req.file) throw new AppError('No se subió ningún archivo', 400);
+  let body;
+  try {
+    body = JSON.parse(req.body?.profile || '');
+  } catch {
+    throw new AppError('Falta cómo leer el archivo. Vuelve al paso Columnas.', 400);
+  }
+  const catalog = await catalogOf({ ...req, query: { template: body?.template } });
+  const profile = parseProfile(body, catalog);
+  const missing = missingFields(profile, catalog).filter((key) => catalog.fields.find((f) => f.key === key).requirement === 'required');
+  if (missing.length) {
+    const names = missing.map((key) => catalog.fields.find((f) => f.key === key).header.trim()).join(', ');
+    throw new AppError(`Falta emparejar ${names}. Vuelve al paso Columnas.`, 400);
+  }
+  return { catalog, profile, normalized: normalizeFile(req.file.buffer, { catalog, profile }) };
+};
+
+// «Fila 12: …» → { row: 12, detail: '…' }
+const rowMessage = (text) => {
+  const match = String(text).match(/^Fila (\d+):\s*(.*)$/s);
+  return match ? { row: Number(match[1]), detail: match[2] } : { row: 0, detail: String(text) };
+};
+
+/**
+ * POST /api/import/prepare: the file as it would be imported — its values translated, what could not be
+ * read, the totals of the file against the result and what the importer itself says of it. Writes nothing.
+ * `?only=values` answers the step «Valores» alone.
+ */
+export const prepareImport = async (req, res, next) => {
+  try {
+    const { normalized } = await normalizedOf(req);
+    if (req.query.only === 'values') return res.json({ success: true, values: normalized.values });
+    const { workbook, rowNumbers } = normalizedWorkbook(normalized);
+    const unitOf = new Map(normalized.rows.map(({ row, unit }) => [row, unit]));
+    let check = { ok: true, summary: null, errors: [], warnings: [] };
+    if (normalized.rows.length > 0) {
+      const { status, body } = await importPreparedWorkbook(req, { workbook, rowNumbers, fileName: req.file.originalname, dryRun: true });
+      if (status !== 200) throw new AppError(body.message || 'No se pudo validar el archivo', status);
+      check = { ok: body.errors.length === 0, summary: body.summary, errors: body.errors.slice(0, MAX_MESSAGES), warnings: body.warnings.slice(0, MAX_MESSAGES) };
+      if (body.errors.length) {
+        const rows = body.errors.map(rowMessage);
+        normalized.problems.unshift({
+          kind: 'importerError', level: 'reject', title: 'Filas que Operix rechaza',
+          what: 'El importador no puede guardar estas filas como vienen. Las demás sí entran.',
+          todo: 'Corrige lo que dice cada fila en tu archivo y vuelve a subirlo.',
+          count: rows.length,
+          rows: rows.slice(0, 200).map(({ row, detail }) => ({ row, unit: unitOf.get(row) || '', column: '', detail })),
+        });
+      }
+    }
+    const { values, result, cuadre, problems, preview } = normalized;
+    return res.json({ success: true, values, result, cuadre, problems, preview, import: check });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * POST /api/import/prepared: normalizes the client's file and imports it with the importer of always.
+ * A repeated request gets the first answer and two imports never run at once in a project.
+ */
+export const importPrepared = async (req, res, next) => {
+  try {
+    const { profile, normalized } = await normalizedOf(req);
+    if (normalized.rows.length === 0) throw new AppError('Ninguna fila del archivo se puede importar. Revisa el paso Revisión.', 400);
+    const { workbook, rowNumbers } = normalizedWorkbook(normalized);
+    const fileName = req.file.originalname;
+    const rows = { read: normalized.result.rowsRead, sent: normalized.rows.length, leftOut: normalized.result.leftOut.length };
+    const importFile = async () => {
+      const answer = await importPreparedWorkbook(req, { workbook, rowNumbers, fileName, pauseNotices: req.query.pauseNotices !== 'false' });
+      if (answer.body.success) {
+        const { clientsCreated, lotsCreated, contractsCreated, rowsProcessed } = answer.body.summary || {};
+        await logAudit(req, {
+          action: 'IMPORT_PORTFOLIO',
+          module: 'IMPORT',
+          targetId: req.user.companyId,
+          details: { file: fileName, wizard: true, sheet: profile.sheet.name, rowsRead: rows.read, rowsLeftOut: rows.leftOut, rowsProcessed, clientsCreated, lotsCreated, contractsCreated },
+        });
+      }
+      return { status: answer.status, body: { ...answer.body, rows } };
+    };
+    const { companyId } = req.user;
+    const { status, body } = await answerOnce(`import:${companyId}`, req.query.requestId, () => (
+      runAlone(`import-running:${companyId}`, importFile, { message: 'Ya se está importando un archivo en este proyecto. Espera a que termine.' })
+    ));
+    res.status(status).json(body);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** POST /api/import/prepared/download: the normalized file, in the Operix template, named by project, use and day. */
+export const downloadPrepared = async (req, res, next) => {
+  try {
+    const { normalized } = await normalizedOf(req);
+    const { workbook } = normalizedWorkbook(normalized);
+    const company = await Company.findOne({ _id: req.user.companyId, tenantId: req.user.tenantId }).select('name').lean();
+    const project = String(company?.name || 'PROYECTO').normalize('NFD').replace(/[^A-Za-z0-9 ]/g, '').trim().replace(/\s+/g, '-').toUpperCase().slice(0, 40) || 'PROYECTO';
+    const today = new Date(Date.now() - 5 * 3600 * 1000);
+    const name = `${project}-NORMALIZADO-${today.getUTCDate()}${MONTHS[today.getUTCMonth()]}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    res.send(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
   } catch (error) {
     next(error);
   }
