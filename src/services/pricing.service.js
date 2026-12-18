@@ -3,6 +3,8 @@ import PricingPlan from '../models/PricingPlan.js';
 import Company from '../models/Company.js';
 import Tenant from '../models/Tenant.js';
 import Lot from '../models/Lot.js';
+import PropertyUnit from '../models/PropertyUnit.js';
+import { BILLABLE_KINDS } from './complex/units.service.js';
 import Contract, { NOT_TERMINATED } from '../models/Contract.js';
 import Quota, { UNPAID_QUOTA_STATUSES } from '../models/Quota.js';
 import { businessTypeOf } from '../config/businessTypes.js';
@@ -110,10 +112,20 @@ export const activeUnitsByCompany = async (companyIds) => {
   return units;
 };
 
+/** Billable units of each residential complex: Map companyId → { total, disponible, separado, vendido } (only total is used). */
+export const complexUnitsByCompany = async (companyIds) => {
+  const match = { status: 'active', kind: { $in: BILLABLE_KINDS } };
+  if (companyIds) match.companyId = { $in: toObjectIds(companyIds) };
+  const counts = await PropertyUnit.aggregate([{ $match: match }, { $group: { _id: '$companyId', count: { $sum: 1 } } }]);
+  return new Map(counts.map(({ _id, count }) => [String(_id), { total: count, disponible: 0, separado: 0, vendido: 0 }]));
+};
+
 const EMPTY_UNITS = { total: 0, disponible: 0, separado: 0, vendido: 0 };
 
-// A residential complex has no billable units yet (phase 1 counts its apartments), whatever lots exist
-const unitsOf = (businessType, units, companyId) => (businessType === 'residential_complex' ? EMPTY_UNITS : units.get(String(companyId)) || EMPTY_UNITS);
+// A residential complex counts its active apartments, houses and shops, whatever lots exist
+const unitsOf = (businessType, units, complexUnits, companyId) => (
+  (businessType === 'residential_complex' ? complexUnits : units).get(String(companyId)) || EMPTY_UNITS
+);
 
 /**
  * Every project of every inmobiliaria with its active units, mode, effective plan and monthly
@@ -124,16 +136,17 @@ export const listProjectCharges = async () => {
     loadPlans(),
     Company.find().select('name slug tenantId status propertyType pricing createdAt').sort({ name: 1 }).lean(),
   ]);
-  const [tenants, units] = await Promise.all([
+  const [tenants, units, complexUnits] = await Promise.all([
     Tenant.find({ _id: { $in: [...new Set(companies.map((c) => String(c.tenantId)))] } }).select('name businessType').lean(),
     activeUnitsByCompany(),
+    complexUnitsByCompany(),
   ]);
   const tenantNames = new Map(tenants.map((t) => [String(t._id), t.name]));
   const tenantTypes = new Map(tenants.map((t) => [String(t._id), businessTypeOf(t)]));
 
   const projects = companies.map((c) => {
     const businessType = tenantTypes.get(String(c.tenantId)) || businessTypeOf(null);
-    const activeUnits = unitsOf(businessType, units, c._id);
+    const activeUnits = unitsOf(businessType, units, complexUnits, c._id);
     return {
       _id: c._id,
       name: c.name,
@@ -159,6 +172,6 @@ export const businessTypeOfCompany = async (company) => businessTypeOf(await Ten
 export const projectChargeOf = async (company) => {
   const businessType = await businessTypeOfCompany(company);
   const plans = await loadPlans(businessType);
-  const units = unitsOf(businessType, await activeUnitsByCompany([company._id]), company._id);
+  const units = unitsOf(businessType, await activeUnitsByCompany([company._id]), await complexUnitsByCompany([company._id]), company._id);
   return { activeUnits: units, charge: projectCharge(plans, company.pricing, units.total) };
 };

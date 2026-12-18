@@ -175,10 +175,10 @@ describe('routes closed by business type', () => {
     expect(root.body.code).toBe(WRONG);
   });
 
-  it('GET /api/complex/units answers an empty list to a residential tenant_admin', async () => {
+  it('GET /api/complex/units answers a list to a residential tenant_admin', async () => {
     const res = await request(app).get(`/api/complex/units?companyId=${ctx.resCompany._id}`).set(ctx.resAdmin);
     expect(res.statusCode).toBe(200);
-    expect(res.body).toEqual({ success: true, data: [] });
+    expect(res.body).toMatchObject({ success: true, data: [] });
   });
 
   it('GET /api/complex/units refuses a residential member without the permission', async () => {

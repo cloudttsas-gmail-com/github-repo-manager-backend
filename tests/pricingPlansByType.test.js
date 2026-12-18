@@ -5,6 +5,7 @@ import User from '../src/models/User.js';
 import Tenant from '../src/models/Tenant.js';
 import Company from '../src/models/Company.js';
 import Lot from '../src/models/Lot.js';
+import PropertyUnit from '../src/models/PropertyUnit.js';
 import PricingPlan from '../src/models/PricingPlan.js';
 import AuditLog from '../src/models/AuditLog.js';
 import { generateAccessToken } from '../src/utils/jwt.js';
@@ -57,6 +58,7 @@ describe('Pricing plans by business type', () => {
     await PricingPlan.deleteMany({ key: { $regex: '^conjunto-' } });
     await PricingPlan.deleteMany({ name: { $in: ['Plan extra', 'Plan barato'] } });
     await Lot.deleteMany({ tenantId: ctx.complexTenantId });
+    await PropertyUnit.deleteMany({ tenantId: ctx.complexTenantId });
     await Company.deleteMany({ tenantId: ctx.complexTenantId });
     await Tenant.deleteMany({ _id: ctx.complexTenantId });
     for (const email of Object.values(emails)) {
@@ -123,6 +125,26 @@ describe('Pricing plans by business type', () => {
     expect(estate.businessType).toBe('real_estate');
     expect(estate.charge).toMatchObject({ planKey: 'cimiento', total: 490000 });
     expect(Number.isFinite(res.body.data.monthlyTotal)).toBe(true);
+  });
+
+  it('a complex counts its active apartments, houses and shops as units, not parking, storage or inactive ones', async () => {
+    const base = { tenantId: ctx.complexTenantId, companyId: ctx.complexId };
+    const rows = [
+      ...Array.from({ length: 10 }, (_, i) => ({ ...base, number: `A${i}`, kind: 'apartment' })),
+      ...Array.from({ length: 2 }, (_, i) => ({ ...base, number: `S${i}`, kind: 'commercial' })),
+      ...Array.from({ length: 5 }, (_, i) => ({ ...base, number: `P${i}`, kind: 'parking' })),
+      { ...base, number: 'I1', kind: 'apartment', status: 'inactive' },
+    ];
+    await PropertyUnit.insertMany(rows);
+    try {
+      const res = await ctx.superadmin(request(app).get(`${POST}/projects`));
+      const complex = res.body.data.projects.find((p) => String(p._id) === String(ctx.complexId));
+      expect(complex.activeUnits.total).toBe(12);
+      const one = await ctx.superadmin(request(app).put(`${POST}/projects/${ctx.complexId}`)).send({ mode: 'auto' });
+      expect(one.body.data.project.activeUnits.total).toBe(12);
+    } finally {
+      await PropertyUnit.deleteMany(base);
+    }
   });
 
   it('GET plans answers only real estate plans unless a product is asked for; unknown types answer 400', async () => {
