@@ -108,7 +108,8 @@ const fullAmounts = (concept, rate, units) => {
   };
   switch (rate.amountMode) {
   case 'coefficient': {
-    const withCoefficient = units.filter((u) => typeof u.coefficient === 'number' && u.coefficient > 0);
+    // A coefficient too small to weigh anything at 6 decimals counts as missing, never as 0
+    const withCoefficient = units.filter((u) => typeof u.coefficient === 'number' && Number.isFinite(u.coefficient) && scaled(u.coefficient) > 0n);
     units.filter((u) => !withCoefficient.includes(u)).forEach((u) => missing.push(u._id));
     if (withCoefficient.length) {
       byCoefficient(withCoefficient, rate.totalBudget, concept.roundTo || 1)
@@ -142,9 +143,12 @@ const fullAmounts = (concept, rate, units) => {
   return { amounts, missing, budget: null };
 };
 
-/** Part of a whole amount in an installment: the integer part, and the last one takes the rest. */
-const installmentPart = (amount, number, of) => {
-  const part = Math.floor(amount / of);
+/**
+ * Part of a whole amount in an installment: the amount / n rounded down to `roundTo`, and the last one
+ * takes the rest, so the parts add up to the amount exactly.
+ */
+const installmentPart = (amount, number, of, roundTo = 1) => {
+  const part = Math.floor(amount / of / roundTo) * roundTo;
   return number === of ? amount - part * (of - 1) : part;
 };
 
@@ -165,7 +169,7 @@ export const amountsFor = (concept, period, units) => {
   const fullTotal = amounts.reduce((sum, a) => sum + a.amount, 0);
   const installment = concept.recurrence === 'installments' ? { number, of: concept.installments } : null;
   const lines = amounts
-    .map(({ unit, amount }) => ({ unitId: unit._id, amount: installment ? installmentPart(amount, number, installment.of) : amount }))
+    .map(({ unit, amount }) => ({ unitId: unit._id, amount: installment ? installmentPart(amount, number, installment.of, concept.roundTo || 1) : amount }))
     .filter((line) => line.amount > 0);
   return {
     lines,
@@ -214,8 +218,10 @@ export const discountOf = (concept, period, amount, rules = {}) => {
     const basisPoints = BigInt(Math.round((early.value || 0) * 1e4));
     discount = Number((BigInt(amount) * basisPoints) / 1000000n);
   } else {
-    discount = Math.min(Math.floor(early.value || 0), amount);
+    discount = Math.floor(early.value || 0);
   }
+  // Never more than the charge, whatever the mode
+  discount = Math.min(discount, amount);
   if (!(discount > 0)) return null;
 
   const due = dueDateOf(concept, period);

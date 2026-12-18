@@ -50,6 +50,13 @@ describe('units in scope', () => {
     expect(unitsInScope(concept({ scope: { unitIds: [b1._id] } }), units)).toEqual([b1]);
   });
 
+  it('takes chosen units of any kind when the scope names no kinds (the admin chose them)', () => {
+    const lot = unit({ number: 'P1', kind: 'parking' });
+    const storage = unit({ number: 'D1', kind: 'storage' });
+    expect(unitsInScope(concept({ scope: { unitIds: [lot._id, storage._id] } }), [unit(), lot, storage])).toEqual([storage, lot]);
+    expect(unitsInScope(concept({ scope: { unitIds: [lot._id, storage._id], kinds: ['parking'] } }), [lot, storage])).toEqual([lot]);
+  });
+
   it('takes other kinds when the scope names them', () => {
     const lot = unit({ number: 'P1', kind: 'parking' });
     expect(unitsInScope(concept({ scope: { kinds: ['parking'] } }), [unit(), lot])).toEqual([lot]);
@@ -138,6 +145,16 @@ describe('amounts by coefficient', () => {
     expect(result.missing).toEqual([without._id]);
   });
 
+  it('sends a coefficient too small to weigh at 6 decimals to missing, without dividing by zero', () => {
+    const tiny = unit({ number: '101', coefficient: 1e-7 });
+    const c = concept({ rates: [{ from: '2027-01', amountMode: 'coefficient', totalBudget: 500000 }] });
+    expect(amountsFor(c, '2027-01', [tiny])).toMatchObject({ lines: [], missing: [tiny._id] });
+    const other = unit({ number: '102', coefficient: 50 });
+    const result = amountsFor(c, '2027-01', [tiny, other]);
+    expect(result.lines).toEqual([{ unitId: other._id, amount: 500000 }]);
+    expect(result.missing).toEqual([tiny._id]);
+  });
+
   it('never returns floats with coefficients of six decimals and a large budget', () => {
     const units = [
       unit({ number: '101', coefficient: 0.123457 }),
@@ -223,6 +240,19 @@ describe('when a concept charges', () => {
     expect(amountsFor(c, '2027-02', [only]).lines).toEqual([]);
   });
 
+  it('installments follow roundTo: each part rounded down, the last takes the rest', () => {
+    const only = unit({ number: '101' });
+    const base = {
+      kind: 'extraordinary', recurrence: 'installments', installments: 6, startsOn: '2027-03',
+      rates: [{ from: '2027-03', amountMode: 'equal', equalAmount: 1000000 }],
+    };
+    const periods = ['2027-03', '2027-04', '2027-05', '2027-06', '2027-07', '2027-08'];
+    const parts = (roundTo) => periods.map((p) => amountsFor(concept({ ...base, roundTo }), p, [only]).lines[0].amount);
+    expect(parts(1000)).toEqual([166000, 166000, 166000, 166000, 166000, 170000]);
+    expect(parts(100)).toEqual([166600, 166600, 166600, 166600, 166600, 167000]);
+    [1, 100, 1000].forEach((roundTo) => expect(parts(roundTo).reduce((a, b) => a + b, 0)).toBe(1000000));
+  });
+
   it('once: only in its month', () => {
     const c = concept({ recurrence: 'once', startsOn: '2027-05', rates: [{ from: '2027-01', amountMode: 'equal', equalAmount: 50000 }] });
     expect(amountsFor(c, '2027-05', [unit()]).total).toBe(50000);
@@ -266,6 +296,8 @@ describe('early payment', () => {
     const c = concept({ dueDay: 15, earlyPayment: { mode: 'amount', value: 20000, untilDay: 5, dayType: 'calendar', requiresNoDebt: false } });
     expect(discountOf(c, '2027-03', 300000)).toEqual({ amount: 20000, until: '2027-03-05', requiresNoDebt: false });
     expect(discountOf(c, '2027-03', 15000).amount).toBe(15000);
+    const whole = concept({ dueDay: 15, earlyPayment: { mode: 'percent', value: 150, untilDay: 5, dayType: 'calendar' } });
+    expect(discountOf(whole, '2027-03', 300000).amount).toBe(300000);
     expect(discountOf(concept(), '2027-03', 300000)).toBeNull();
     expect(discountOf(c, '2027-03', 0)).toBeNull();
   });
@@ -314,12 +346,31 @@ describe('ChargeConcept validation', () => {
     expect(doc.causesLateInterest).toBe(true);
   });
 
-  it('untilDay after dueDay → validation error', () => {
+  // The pair is checked in a pre('validate') hook, which validateSync does not run
+  const errorsOf = (doc) => doc.validate().then(() => ({}), (err) => err.errors);
+
+  it('untilDay after dueDay → validation error', async () => {
     const doc = valid({ dueDay: 10, earlyPayment: { mode: 'percent', value: 10, untilDay: 12, dayType: 'calendar' } });
-    expect(doc.validateSync().errors['earlyPayment.untilDay']).toBeDefined();
+    expect((await errorsOf(doc))['earlyPayment.untilDay']).toBeDefined();
     const ok = valid({ dueDay: 10, earlyPayment: { mode: 'percent', value: 10, untilDay: 10, dayType: 'business' } });
-    expect(ok.validateSync()).toBeUndefined();
+    expect(await errorsOf(ok)).toEqual({});
     expect(ok.earlyPayment.requiresNoDebt).toBe(true);
+  });
+
+  it('moving only dueDay before untilDay → validation error', async () => {
+    const doc = valid({ dueDay: 15, earlyPayment: { mode: 'percent', value: 10, untilDay: 12, dayType: 'calendar' } });
+    expect(await errorsOf(doc)).toEqual({});
+    doc.dueDay = 10;
+    expect((await errorsOf(doc))['earlyPayment.untilDay']).toBeDefined();
+    doc.dueDay = 'last';
+    expect(await errorsOf(doc)).toEqual({});
+  });
+
+  it('a percent discount is at most 100', () => {
+    const over = valid({ earlyPayment: { mode: 'percent', value: 101, untilDay: 5 } });
+    expect(over.validateSync().errors['earlyPayment.value']).toBeDefined();
+    expect(valid({ earlyPayment: { mode: 'percent', value: 100, untilDay: 5 } }).validateSync()).toBeUndefined();
+    expect(valid({ earlyPayment: { mode: 'amount', value: 150000, untilDay: 5 } }).validateSync()).toBeUndefined();
   });
 
   it("dueDay is 1 to 28 or 'last'", () => {
