@@ -20,6 +20,8 @@ const CLOSED = [
   'paymentPlan', 'contract', 'contractTemplate', 'collectionAction', 'campaign', 'interest', 'legalRequirement',
   'importReview', 'contractClauses', 'ai',
 ];
+// Only a residential complex can use them
+const COMPLEX_ONLY = ['complex'];
 // Open to every business type
 const OPEN = [
   'auth', 'admin', 'company', 'tenant', 'public', 'bank', 'limit', 'audit',
@@ -164,6 +166,27 @@ describe('routes closed by business type', () => {
     expect(res.body.code).not.toBe(WRONG);
   });
 
+  it('GET /api/complex/units refuses a real estate tenant_admin and a real estate superadmin', async () => {
+    const closed = await request(app).get(`/api/complex/units?companyId=${ctx.reCompany._id}`).set(ctx.reAdmin);
+    expect(closed.statusCode).toBe(403);
+    expect(closed.body).toEqual({ success: false, code: WRONG, message: MESSAGE });
+    const root = await request(app).get(`/api/complex/units?tenantId=${ctx.realEstate._id}&companyId=${ctx.reCompany._id}`).set(ctx.root);
+    expect(root.statusCode).toBe(403);
+    expect(root.body.code).toBe(WRONG);
+  });
+
+  it('GET /api/complex/units answers an empty list to a residential tenant_admin', async () => {
+    const res = await request(app).get(`/api/complex/units?companyId=${ctx.resCompany._id}`).set(ctx.resAdmin);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ success: true, data: [] });
+  });
+
+  it('GET /api/complex/units refuses a residential member without the permission', async () => {
+    const res = await request(app).get(`/api/complex/units?companyId=${ctx.resCompany._id}`).set(ctx.resBuyer);
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).not.toBe(WRONG);
+  });
+
   it('keeps open what is not real estate only', async () => {
     expect((await request(app).get('/api/admin-users/all').set(ctx.resAdmin)).statusCode).toBe(200);
     expect((await request(app).get('/api/banks').set(ctx.resAdmin)).statusCode).toBe(200);
@@ -214,17 +237,16 @@ describe('every mounted router is classified', () => {
     expect(mounts.every((m) => m.file)).toBe(true);
   });
 
-  it('puts every mount in CLOSED or OPEN, never in both', () => {
+  it('puts every mount in exactly one of CLOSED, OPEN or COMPLEX_ONLY', () => {
     for (const { mount, file } of mounts) {
-      const closed = CLOSED.includes(file);
-      const open = OPEN.includes(file);
-      expect({ mount, file, classified: closed !== open }).toEqual({ mount, file, classified: true });
+      const lists = [CLOSED, OPEN, COMPLEX_ONLY].filter((list) => list.includes(file)).length;
+      expect({ mount, file, lists }).toEqual({ mount, file, lists: 1 });
     }
   });
 
   it('lists no router twice or one that is not mounted', () => {
     const mounted = mounts.map((m) => m.file);
-    for (const file of [...CLOSED, ...OPEN]) expect(mounted).toContain(file);
+    for (const file of [...CLOSED, ...OPEN, ...COMPLEX_ONLY]) expect(mounted).toContain(file);
   });
 
   it('closed routers use requireBusinessType and open ones do not', () => {
@@ -240,6 +262,10 @@ describe('every mounted router is classified', () => {
       for (const line of lines) {
         expect({ file, line, closes: line.includes("requireBusinessType('real_estate')") }).toEqual({ file, line, closes: true });
       }
+    }
+    for (const file of COMPLEX_ONLY) {
+      const source = fs.readFileSync(path.join(root, 'routes', `${file}.routes.js`), 'utf8');
+      expect({ file, closes: source.includes("requireBusinessType('residential_complex')") }).toEqual({ file, closes: true });
     }
     for (const file of OPEN) {
       const source = fs.readFileSync(path.join(root, 'routes', `${file}.routes.js`), 'utf8');

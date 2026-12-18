@@ -46,6 +46,7 @@ import knowledgeRoutes from './routes/knowledge.routes.js';
 import escalationRoutes from './routes/escalation.routes.js';
 import commissionPlanRoutes from './routes/commissionPlan.routes.js';
 import commissionRoutes from './routes/commission.routes.js';
+import complexRoutes from './routes/complex.routes.js';
 import errorHandler from './middleware/errorHandler.js';
 import connectDB from './config/database.js';
 
@@ -212,6 +213,7 @@ app.use('/api/interest', interestRoutes);
 app.use('/api/legal-requirement', legalRequirementRoutes);
 app.use('/api/import-review', importReviewRoutes);
 app.use('/api/contract-clauses', contractClausesRoutes);
+app.use('/api/complex', complexRoutes);
 
 // 404 handler
 app.use((req, res) => {
