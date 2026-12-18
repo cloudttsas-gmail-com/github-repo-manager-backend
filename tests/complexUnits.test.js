@@ -119,6 +119,19 @@ describe('Complex units', () => {
       expect(got.body.data[0].balance).toBe(250000);
     });
 
+    it('counts case-insensitively, sorts numbers by value and refuses non-text fields', async () => {
+      await PropertyUnit.insertMany(['1012', '102', '20', '3'].map((number) => ({ tenantId: ctx.company.tenantId, companyId: ctx.company._id, block: 'Zeta', number })));
+      const list = await request(app).get(url('', '&block=zeta')).set(ctx.admin);
+      expect(list.body.data.map((u) => u.number)).toEqual(['3', '20', '102', '1012']);
+      expect(list.body.pagination).toMatchObject({ total: 4, pages: 1 });
+      for (const bad of [{ a: 1 }, ['x'], true]) {
+        expect((await request(app).post(url()).set(ctx.admin).send({ block: bad, number: '1' })).statusCode).toBe(400);
+        expect((await request(app).post(url()).set(ctx.admin).send({ block: 'Q', number: bad })).statusCode).toBe(400);
+        expect((await request(app).post(url('/generate')).set(ctx.admin).send({ block: bad, floors: 1, perFloor: 1 })).statusCode).toBe(400);
+      }
+      expect((await request(app).post(url()).set(ctx.admin).send({ block: 'Q', number: 7 })).body.data.number).toBe('7');
+    });
+
     it('gets and updates one unit, and an id of another complex answers 404', async () => {
       const unit = await PropertyUnit.findOne({ companyId: ctx.company._id, block: 'T', number: '103' });
       const one = await request(app).get(url(`/${unit._id}`)).set(ctx.admin);
