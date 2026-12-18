@@ -261,6 +261,24 @@ export const suggestFields = (columns, catalog, repeated = {}) => {
   return suggestion;
 };
 
+const ROW_NUMBER_TITLE = /^(no\.?|n[°ºo]\.?|nro\.?|#|item|consecutivo)$/;
+
+/**
+ * Columns of the file that need no place in Operix: the ones Operix works out by itself (collected,
+ * to collect…) and the one that only numbers the rows. Suggested as «not used», with the reason.
+ */
+export const suggestIgnored = (columns, catalog, { fields = {}, repeated = {} } = {}) => {
+  const inBlock = blockColumns(repeated);
+  const used = new Set(Object.values(fields).map((f) => f.index));
+  const computed = new Set(catalog.fields.filter((f) => f.computed).map((f) => plain(f.header)));
+  return columns.filter((c) => !inBlock.has(c.index) && !used.has(c.index)).flatMap((column) => {
+    const title = plain(column.header);
+    if (computed.has(title)) return [{ index: column.index, reason: 'computed' }];
+    if (ROW_NUMBER_TITLE.test(title) && ['number', 'empty'].includes(column.kind)) return [{ index: column.index, reason: 'rowNumber' }];
+    return [];
+  });
+};
+
 /** Whether the file already comes in the Operix template: its own titles, with no doubt between two columns. */
 const looksLikeTemplate = (columns, catalog, suggestion) => {
   const needed = catalog.fields.filter((f) => !f.computed);
@@ -312,6 +330,6 @@ export const inspectWorkbook = (buffer, { catalog, sheet: sheetName, headerRow: 
     rowsCount,
     hiddenRows: hiddenRowsAfter(sheet, headerRow + range.s.r),
     isOperixTemplate: looksLikeTemplate(columns, catalog, fields),
-    suggestion: { fields, repeated },
+    suggestion: { fields, repeated, ignored: suggestIgnored(columns, catalog, { fields, repeated }) },
   };
 };
