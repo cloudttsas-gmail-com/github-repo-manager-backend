@@ -97,6 +97,13 @@ describe('reading a client file', () => {
     Object.values(result.suggestion.fields).forEach(({ index }) => expect(inside(index)).toBe(false));
   });
 
+  test('the columns Operix works out by itself are suggested as not used', () => {
+    const header = ({ index }) => result.columns.find((c) => c.index === index).header;
+    expect(result.suggestion.ignored.map((c) => [header(c), c.reason])).toEqual([['CUOTA INICIAL CONSOLIDADA', 'computed']]);
+    const numbered = inspectWorkbook(fileOf({ M: [['No.', 'ETAPA', 'MANZANA', 'LOTE', 'RECAUDADO'], [1, 1, 'A', 1, 5000000], [2, 1, 'A', 2, 0]] }), { catalog });
+    expect(numbered.suggestion.ignored).toEqual([{ index: 0, reason: 'rowNumber' }, { index: 4, reason: 'computed' }]);
+  });
+
   test('reads the sheet and the title row the person chooses', () => {
     const other = inspectWorkbook(clientFile(), { catalog, sheet: 'Hoja 1', headerRow: 1 });
     expect(other.sheet).toBe('Hoja 1');
