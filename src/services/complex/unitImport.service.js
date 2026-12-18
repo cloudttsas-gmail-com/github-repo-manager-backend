@@ -21,9 +21,7 @@ export const IMPORT_COLUMNS = [
 ];
 export const MAX_IMPORT_ROWS = 2000;
 export const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
-// What is read of a sheet at most, whatever range it claims: data rows (room for some blank rows
-// between the apartments) and columns
-export const MAX_SHEET_ROWS = MAX_IMPORT_ROWS + 500;
+// Columns read of a sheet; data past them is ignored with a warning
 const MAX_SHEET_COLUMNS = 60;
 const TOO_MANY_ROWS = 'El archivo tiene más de 2.000 filas. Divídelo en varios archivos';
 
@@ -261,47 +259,41 @@ export const parseUnitSheet = (rows) => {
 // ---------------------------------------------------------------- file
 
 /**
- * The rows of a sheet as objects by header (empty cells as null). A number with a percent format stays
- * as its cell ({ v, z, w }) so the coefficient is read as the percentage Excel shows.
+ * The rows of a sheet as objects by header (empty cells as null), built only from the cells that hold
+ * data: the range the file claims (`!ref`) is never trusted, so a sheet formatted down to row 1,048,576
+ * costs what its cells cost (bounded by the file size). The header is the first row with data; each row
+ * keeps its Excel number (`__rowNum__`, 0-based as SheetJS). A number with a percent format stays as its
+ * cell ({ v, z, w }) so the coefficient is read as the percentage Excel shows. More than 2,000 rows with
+ * data is a 400; data past column 60 is not read (`rows.extraColumns`).
  */
 export const rowsOfSheet = (sheet) => {
-  if (!sheet || !sheet['!ref']) return [];
-  // The range is what the file claims: never read past the bounds
-  const range = XLSX.utils.decode_range(sheet['!ref']);
-  const lastRow = range.s.r + MAX_SHEET_ROWS;
-  const lastColumn = range.s.c + MAX_SHEET_COLUMNS - 1;
-  // SheetJS stopped reading (sheetRows): the file claims more rows than are read, so it is refused whole
-  // rather than imported without its last apartments
-  if (sheet['!fullref'] && XLSX.utils.decode_range(sheet['!fullref']).e.r > lastRow) throw new AppError(TOO_MANY_ROWS, 400);
+  if (!sheet) return [];
+  const byRow = new Map();
   let extraColumns = false;
-  if (range.e.r > lastRow || range.e.c > lastColumn) {
-    // Only the cells that exist are looked at, never the claimed range
-    for (const address of Object.keys(sheet)) {
-      if (address[0] === '!') continue;
-      const { r, c } = XLSX.utils.decode_cell(address);
-      if ((r <= lastRow && c <= lastColumn) || isBlank(sheet[address]?.v)) continue;
-      if (r > lastRow) throw new AppError(TOO_MANY_ROWS, 400);
+  for (const address of Object.keys(sheet)) {
+    if (address[0] === '!') continue;
+    const cell = sheet[address];
+    if (!cell || cell.t === 'z' || isBlank(cell.v)) continue;
+    const { r, c } = XLSX.utils.decode_cell(address);
+    if (c >= MAX_SHEET_COLUMNS) {
       extraColumns = true;
+      continue;
     }
+    const value = cell.t === 'n' && (/%/.test(cell.z || '') || /%\s*$/.test(cell.w || '')) ? { v: cell.v, z: cell.z, w: cell.w } : cell.v;
+    if (!byRow.has(r)) byRow.set(r, []);
+    byRow.get(r).push([c, value]);
   }
-  range.e.r = Math.min(range.e.r, lastRow);
-  range.e.c = Math.min(range.e.c, lastColumn);
-  const valueAt = (r, c) => {
-    const cell = sheet[XLSX.utils.encode_cell({ r, c })];
-    if (!cell || cell.t === 'z' || cell.v === undefined) return null;
-    if (cell.t === 'n' && (/%/.test(cell.z || '') || /%\s*$/.test(cell.w || ''))) return { v: cell.v, z: cell.z, w: cell.w };
-    return cell.v;
-  };
-  const headers = [];
-  for (let c = range.s.c; c <= range.e.c; c += 1) headers.push(valueAt(range.s.r, c));
+  const numbers = [...byRow.keys()].sort((a, b) => a - b);
+  if (numbers.length - 1 > MAX_IMPORT_ROWS) throw new AppError(TOO_MANY_ROWS, 400);
   const rows = [];
-  for (let r = range.s.r + 1; r <= range.e.r; r += 1) {
-    const row = {};
-    headers.forEach((header, i) => {
-      if (!isBlank(header)) row[String(header).trim()] = valueAt(r, range.s.c + i);
-    });
-    Object.defineProperty(row, '__rowNum__', { value: r, enumerable: false });
-    rows.push(row);
+  if (numbers.length) {
+    const headers = new Map(byRow.get(numbers[0]).map(([c, value]) => [c, String(unwrap(value).value).trim()]));
+    for (const r of numbers.slice(1)) {
+      const row = Object.fromEntries([...headers.values()].map((header) => [header, null]));
+      for (const [c, value] of byRow.get(r)) if (headers.has(c)) row[headers.get(c)] = value;
+      Object.defineProperty(row, '__rowNum__', { value: r, enumerable: false });
+      rows.push(row);
+    }
   }
   Object.defineProperty(rows, 'extraColumns', { value: extraColumns, enumerable: false });
   return rows;
@@ -310,7 +302,7 @@ export const rowsOfSheet = (sheet) => {
 export const readUnitFile = (buffer) => {
   let workbook;
   try {
-    workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true, cellNF: true, sheetRows: MAX_SHEET_ROWS + 1 });
+    workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true, cellNF: true });
   } catch {
     throw new AppError('No pudimos leer el archivo. Usa el formato de importación en Excel', 400);
   }
