@@ -3,15 +3,16 @@ import { logAudit } from '../utils/auditLogger.js';
 import {
   listUnits, findUnit, createUnit, updateUnit, generateComplexUnits, unitView,
 } from '../services/complex/units.service.js';
+import { withContactNames, unitWithPeople } from '../services/complex/residents.service.js';
 
 export const getUnits = catchAsync(async (req, res) => {
   const { units, pagination } = await listUnits(req.user, req.query);
-  res.json({ success: true, data: units, pagination });
+  res.json({ success: true, data: await withContactNames(req.user, units), pagination });
 });
 
 export const getUnit = catchAsync(async (req, res) => {
   const unit = await findUnit(req.user, req.params.id);
-  res.json({ success: true, data: unitView(unit) });
+  res.json({ success: true, data: await unitWithPeople(req.user, unit) });
 });
 
 export const postUnit = catchAsync(async (req, res) => {

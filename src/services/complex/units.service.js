@@ -73,7 +73,7 @@ const readFields = (body, { partial }) => {
 
 const DUPLICATE = 'Ya existe una unidad con ese número en esa torre o bloque';
 
-const scopeOf = (user) => ({ tenantId: user.tenantId, companyId: user.companyId });
+export const scopeOf = (user) => ({ tenantId: user.tenantId, companyId: user.companyId });
 
 /** A unit of this complex, or 404. */
 export const findUnit = async (user, id, session) => {
