@@ -11,6 +11,8 @@ import { answerOnce, runAlone } from '../utils/idempotency.js';
 import {
   currentProfile, matchProfile, missingFields, parseProfile, profileView, saveProfile, valuesOf,
 } from '../services/importProfile.service.js';
+import { diffImport, diffView, syncModeOf } from '../services/importSyncDiff.service.js';
+import { applySync, parseSelection, saveBaseline, syncStatus } from '../services/importSync.service.js';
 
 /**
  * The import wizard of «Importar datos»: reading a client's own spreadsheet and matching its columns
@@ -137,14 +139,32 @@ const rowMessage = (text) => {
   return match ? { row: Number(match[1]), detail: match[2] } : { row: 0, detail: String(text) };
 };
 
+const diffOf = (req, { catalog, normalized }) => diffImport({
+  tenantId: req.user.tenantId, companyId: req.user.companyId, propertyType: catalog.propertyType, normalized,
+});
+
+// Field of the template → the title of its column in the client's file
+// The title in the client's file of each datum the comparison names: a field by its key, a payment as «pay:normal:3»
+const PAYMENT_SLOTS = { quotas: 'normal', initialQuotas: 'inicial' };
+const titlesOf = (profile, normalized) => {
+  const titles = Object.fromEntries(Object.entries(profile.fields || {}).map(([key, ref]) => [key, ref?.header || '']));
+  Object.entries(normalized?.paymentTitles || {}).forEach(([slot, title]) => {
+    const [block, number] = slot.split(':');
+    if (PAYMENT_SLOTS[block]) titles[`pay:${PAYMENT_SLOTS[block]}:${number}`] = title;
+  });
+  return titles;
+};
+
 /**
  * POST /api/import/prepare: the file as it would be imported — its values translated, what could not be
  * read, the totals of the file against the result and what the importer itself says of it. Writes nothing.
- * `?only=values` answers the step «Valores» alone.
+ * `?only=values` answers the step «Valores» alone. `sync` says whether the project is imported for the
+ * first time (`first`), compared with its last import (`sync`, with every difference) or has data
+ * from before Operix kept photos (`baseline`).
  */
 export const prepareImport = async (req, res, next) => {
   try {
-    const { normalized } = await normalizedOf(req);
+    const { catalog, profile, normalized } = await normalizedOf(req);
     if (req.query.only === 'values') return res.json({ success: true, values: normalized.values });
     const { workbook, rowNumbers } = normalizedWorkbook(normalized);
     const unitOf = new Map(normalized.rows.map(({ row, unit }) => [row, unit]));
@@ -165,7 +185,9 @@ export const prepareImport = async (req, res, next) => {
       }
     }
     const { values, result, cuadre, problems, preview } = normalized;
-    return res.json({ success: true, values, result, cuadre, problems, preview, import: check });
+    // A project that already has data: what changed since its last import, instead of everything again
+    const sync = diffView(await diffOf(req, { catalog, normalized }), { titles: titlesOf(profile, normalized) });
+    return res.json({ success: true, values, result, cuadre, problems, preview, import: check, sync });
   } catch (error) {
     return next(error);
   }
@@ -183,6 +205,10 @@ export const importPrepared = async (req, res, next) => {
     const fileName = req.file.originalname;
     const rows = { read: normalized.result.rowsRead, sent: normalized.rows.length, leftOut: normalized.result.leftOut.length };
     const importFile = async () => {
+      // Importing everything again would rewrite what was corrected and paid in Operix: a project with data is synchronized.
+      // Checked here, so the same request sent twice still gets the answer of its import
+      const { mode } = await syncModeOf(req.user);
+      if (mode !== 'first') throw new AppError('Este proyecto ya tiene datos en Operix. Vuelve al paso Revisión para sincronizar solo lo que cambió.', 409);
       const answer = await importPreparedWorkbook(req, { workbook, rowNumbers, fileName, pauseNotices: req.query.pauseNotices !== 'false' });
       if (answer.body.success) {
         const { clientsCreated, lotsCreated, contractsCreated, rowsProcessed } = answer.body.summary || {};
@@ -216,6 +242,75 @@ export const downloadPrepared = async (req, res, next) => {
     const name = `${project}-NORMALIZADO-${today.getUTCDate()}${MONTHS[today.getUTCMonth()]}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    res.send(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ---------------------------------------------------------------- step C: synchronizing a project that already has data
+
+/** GET /api/import/sync: where the project stands, with its last import and its last synchronization. */
+export const getSyncStatus = async (req, res, next) => {
+  try {
+    res.json({ success: true, ...(await syncStatus(req.user)) });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/import/sync: applies the chosen differences of the file (`selection`, see parseSelection).
+ * Like an import: a repeated request gets the first answer and nothing else imports meanwhile.
+ */
+export const syncPrepared = async (req, res, next) => {
+  try {
+    const selection = parseSelection(req.body?.selection);
+    const { catalog, normalized } = await normalizedOf(req);
+    const { companyId } = req.user;
+    const run = () => applySync({ req, normalized, propertyType: catalog.propertyType, selection, fileName: req.file.originalname });
+    const { status, body } = await answerOnce(`import:${companyId}`, req.query.requestId, () => (
+      runAlone(`import-running:${companyId}`, run, { message: 'Ya se está importando un archivo en este proyecto. Espera a que termine.' })
+    ));
+    res.status(status).json(body);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** POST /api/import/sync/baseline: keeps the file as the base of a project imported before Operix kept photos. Changes nothing else. */
+export const saveSyncBaseline = async (req, res, next) => {
+  try {
+    const { catalog, normalized } = await normalizedOf(req);
+    if (normalized.rows.length === 0) throw new AppError('Ninguna fila del archivo se puede leer. Revisa el paso Revisión.', 400);
+    const { companyId } = req.user;
+    const units = await runAlone(
+      `import-running:${companyId}`,
+      () => saveBaseline({ req, normalized, propertyType: catalog.propertyType, fileName: req.file.originalname }),
+      { message: 'Ya se está importando un archivo en este proyecto. Espera a que termine.' },
+    );
+    res.json({ success: true, message: 'Línea base guardada: no se cambió nada en Operix', units });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** POST /api/import/sync/behind: «Lo que le falta a tu Excel», what Operix has and the file does not, as a spreadsheet. */
+export const downloadBehind = async (req, res, next) => {
+  try {
+    const { catalog, profile, normalized } = await normalizedOf(req);
+    const diff = await diffOf(req, { catalog, normalized });
+    if (diff.mode !== 'sync') throw new AppError('Este proyecto todavía no tiene una importación con la cual comparar.', 409);
+    const titles = titlesOf(profile, normalized);
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['Unidad', 'Fila en tu archivo', 'Dato', 'Columna en tu archivo', 'En tu archivo', 'En Operix'],
+      ...diff.behind.map((item) => [item.unit, item.row, item.label, titles[item.key] || '', item.matrix, item.operix]),
+    ]);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, 'Falta en tu Excel');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="lo-que-le-falta-a-tu-excel.xlsx"');
     res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
     res.send(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
   } catch (error) {
