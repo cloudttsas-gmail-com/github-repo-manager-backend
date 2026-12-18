@@ -34,24 +34,22 @@ const rateSchema = new mongoose.Schema({
 
 const earlyPaymentSchema = new mongoose.Schema({
   mode: { type: String, enum: ['amount', 'percent'], required: true },
-  value: { type: Number, required: true, min: 0 },
+  value: {
+    type: Number,
+    required: true,
+    min: 0,
+    validate: {
+      validator(value) { return this.mode !== 'percent' || value <= 100; },
+      message: 'El porcentaje de descuento no puede pasar de 100',
+    },
+  },
   // Last day of the month (calendar) or n-th business day to pay with the discount; never after the due day
   untilDay: {
     type: Number,
     required: true,
     min: 1,
     max: MAX_DUE_DAY,
-    validate: [
-      { validator: Number.isInteger, message: 'El día debe ser un número entero' },
-      {
-        // Never after the due day (an n-th business day is never before calendar day n)
-        validator(value) {
-          const { dueDay } = this.ownerDocument();
-          return !Number.isInteger(dueDay) || value <= dueDay;
-        },
-        message: 'El día del descuento no puede pasar del vencimiento',
-      },
-    ],
+    validate: { validator: Number.isInteger, message: 'El día debe ser un número entero' },
   },
   dayType: { type: String, enum: ['calendar', 'business'], default: 'calendar' },
   // Only units that owe nothing overdue get the discount
@@ -121,6 +119,15 @@ const chargeConceptSchema = new mongoose.Schema({
   },
   active: { type: Boolean, default: true },
 }, { timestamps: true });
+
+// The discount day never goes after the due day (an n-th business day is never before calendar day n).
+// Checked on the pair, so changing only dueDay is caught too
+chargeConceptSchema.pre('validate', function untilDayBeforeDueDay() {
+  const untilDay = this.earlyPayment?.untilDay;
+  if (Number.isInteger(untilDay) && Number.isInteger(this.dueDay) && untilDay > this.dueDay) {
+    this.invalidate('earlyPayment.untilDay', 'El día del descuento no puede pasar del vencimiento', untilDay);
+  }
+});
 
 chargeConceptSchema.index({ companyId: 1, active: 1 });
 
