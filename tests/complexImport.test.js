@@ -13,7 +13,7 @@ import AuditLog from '../src/models/AuditLog.js';
 import { generateAccessToken } from '../src/utils/jwt.js';
 import { bogotaYmd } from '../src/utils/dates.js';
 import {
-  parseUnitSheet, rowsOfSheet, IMPORT_COLUMNS, MAX_SHEET_ROWS,
+  parseUnitSheet, rowsOfSheet, IMPORT_COLUMNS,
 } from '../src/services/complex/unitImport.service.js';
 
 const row = (cells) => ({ 'Número': '101', ...cells });
@@ -147,27 +147,38 @@ describe('parseUnitSheet: bounds and homonyms', () => {
     expect(homonyms[0].message).toBe('Hay otra persona llamada Ana Ficticia sin documento; quedan como personas distintas. Agrega el documento si es la misma');
   });
 
-  it('a sheet whose range claims a million rows and every column is read within bounds', () => {
+  it('a sheet whose range claims a million rows reads only its cells, with the Excel row numbers', () => {
     const sheet = XLSX.utils.aoa_to_sheet([['Número', 'Torre'], ['101', 'A']]);
     sheet['!ref'] = 'A1:XFD1048576';
     const started = Date.now();
     const rows = rowsOfSheet(sheet);
-    expect(Date.now() - started).toBeLessThan(2000);
-    expect(rows.length).toBeLessThanOrEqual(MAX_SHEET_ROWS);
-    expect(rows[0]).toEqual({ 'Número': '101', Torre: 'A' });
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(rows).toEqual([{ 'Número': '101', Torre: 'A' }]);
+    expect(rows[0].__rowNum__).toBe(1);
   });
 
-  it('a sheet with something written past the bounds is refused (rows) or warned (columns)', () => {
+  it('rows after 600 blank rows are read with their own row number', () => {
     const sheet = XLSX.utils.aoa_to_sheet([['Número'], ['101']]);
-    sheet[XLSX.utils.encode_cell({ r: MAX_SHEET_ROWS + 5, c: 0 })] = { t: 's', v: '999' };
-    sheet['!ref'] = `A1:A${MAX_SHEET_ROWS + 6}`;
-    expect(() => rowsOfSheet(sheet)).toThrow('El archivo tiene más de 2.000 filas. Divídelo en varios archivos');
+    sheet.A603 = { t: 's', v: '102' };
+    sheet.A604 = { t: 's', v: '   ' };
+    sheet['!ref'] = 'A1:A700';
+    const rows = rowsOfSheet(sheet);
+    expect(rows.map((r) => r['Número'])).toEqual(['101', '102']);
+    const { units } = parseUnitSheet(rows);
+    expect(units.map((u) => u.row)).toEqual([2, 603]);
+  });
+
+  it('more than 2,000 rows with data are refused; data past column 60 is warned and not read', () => {
+    const aoa = [['Número']];
+    for (let i = 0; i < 2001; i += 1) aoa.push([String(i + 1)]);
+    expect(() => rowsOfSheet(XLSX.utils.aoa_to_sheet(aoa))).toThrow('El archivo tiene más de 2.000 filas. Divídelo en varios archivos');
+    expect(rowsOfSheet(XLSX.utils.aoa_to_sheet(aoa.slice(0, 2001)))).toHaveLength(2000);
 
     const wide = XLSX.utils.aoa_to_sheet([['Número'], ['101']]);
     wide[XLSX.utils.encode_cell({ r: 1, c: 70 })] = { t: 's', v: 'nota' };
     wide['!ref'] = 'A1:BS2';
     const rows = rowsOfSheet(wide);
-    expect(rows).toHaveLength(1);
+    expect(rows).toEqual([{ 'Número': '101' }]);
     const { warnings } = parseUnitSheet(rows);
     expect(warnings).toEqual([expect.objectContaining({ row: null, message: expect.stringMatching(/columna 60/) })]);
   });
@@ -394,31 +405,42 @@ describe('Complex units import', () => {
     expect(await UnitResident.countDocuments(otherScope)).toBe(0);
   });
 
-  it('a file whose range claims a million rows is refused quickly', async () => {
-    await clean();
-    // A small file whose dimension claims the whole sheet (written by hand: SheetJS would loop over it)
-    const zip = await JSZip.loadAsync(book([{ Torre: 'A', 'Número': '101' }]));
+  const withDimension = async (rows, ref) => {
+    // The dimension written by hand: SheetJS would loop over a forged range when writing it
+    const zip = await JSZip.loadAsync(book(rows));
     const xml = await zip.file('xl/worksheets/sheet1.xml').async('string');
-    zip.file('xl/worksheets/sheet1.xml', xml.replace(/<dimension ref="[^"]*"\/>/, '<dimension ref="A1:XFD1048576"/>'));
-    const forged = await zip.generateAsync({ type: 'nodebuffer' });
+    zip.file('xl/worksheets/sheet1.xml', xml.replace(/<dimension ref="[^"]*"\/>/, `<dimension ref="${ref}"/>`));
+    return zip.generateAsync({ type: 'nodebuffer' });
+  };
+
+  it('a file whose dimension claims the whole sheet imports its rows, fast', async () => {
+    await clean();
+    const forged = await withDimension([{ Torre: 'A', 'Número': '101' }, { Torre: 'A', 'Número': '102' }], 'A1:XFD1048576');
     const started = Date.now();
-    const res = await upload(forged, '&dryRun=true');
+    const res = await upload(forged);
     expect(Date.now() - started).toBeLessThan(5000);
-    expect(res.status).toBe(400);
-    expect(res.body.message).toBe('El archivo tiene más de 2.000 filas. Divídelo en varios archivos');
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ errors: [], created: 2 });
   });
 
-  it('a file with its last apartments after many blank rows is refused, not cut', async () => {
+  it('a file whose dimension runs far below its data (formatted empty rows) imports fine', async () => {
     await clean();
-    const headers = ['Torre', 'Número'];
-    const aoa = [headers];
-    for (let i = 0; i < 2600; i += 1) aoa.push(i < 1500 || i >= 2595 ? ['A', String(1000 + i)] : [null, null]);
+    const file = await withDimension([1, 2, 3].map((n) => ({ Torre: 'A', 'Número': String(100 + n) })), 'A1:Z10000');
+    const res = await upload(file);
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ errors: [], created: 3 });
+  });
+
+  it('a file with its last apartments after 600 blank rows imports them all', async () => {
+    await clean();
+    const aoa = [['Torre', 'Número']];
+    for (let i = 0; i < 1606; i += 1) aoa.push(i < 1000 || i >= 1600 ? ['A', String(1000 + i)] : [null, null]);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Unidades');
     const res = await upload(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
-    expect(res.status).toBe(400);
-    expect(res.body.message).toBe('El archivo tiene más de 2.000 filas. Divídelo en varios archivos');
-    expect(await PropertyUnit.countDocuments(scope())).toBe(0);
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ created: 1006 });
+    expect(await PropertyUnit.exists({ ...scope(), number: '2605' })).toBeTruthy();
   });
 
   it('a name-only owner that is already the owner of its unit gets no homonym warning', async () => {
