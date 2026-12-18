@@ -22,6 +22,16 @@ export const generateUnits = ({ block, floors, perFloor, startFloor = 1, kind = 
 const isInteger = (value) => Number.isInteger(value);
 const clean = (value) => (typeof value === 'string' ? value.trim() : value);
 
+// Sorting only: numbers compare by value ('102' before '1012'); the unique index keeps UNIT_COLLATION
+const LIST_COLLATION = { ...UNIT_COLLATION, numericOrdering: true };
+
+/** A text field: a string or a number, trimmed. Anything else (object, array, boolean) is a 400. */
+const textOf = (value, label, max) => {
+  if (value === null || value === undefined) return '';
+  if (typeof value !== 'string' && typeof value !== 'number') throw new AppError(`${label} no es válido`, 400);
+  return String(value).trim().slice(0, max);
+};
+
 /** Coefficient in percent: null, or more than 0 up to 100, rounded to 6 decimals. */
 const cleanCoefficient = (value) => {
   if (value === null || value === '' || value === undefined) return null;
@@ -40,9 +50,9 @@ const cleanArea = (value) => {
 /** What a request may set on a unit. Only the keys that come are returned. */
 const readFields = (body, { partial }) => {
   const fields = {};
-  if (body.block !== undefined || !partial) fields.block = String(clean(body.block ?? '')).slice(0, 40);
+  if (body.block !== undefined || !partial) fields.block = textOf(body.block, 'La torre o bloque', 40);
   if (body.number !== undefined || !partial) {
-    fields.number = String(clean(body.number ?? '')).slice(0, 40);
+    fields.number = textOf(body.number, 'El número de la unidad', 40);
     if (!fields.number) throw new AppError('Escribe el número de la unidad', 400);
   }
   if (body.kind !== undefined || !partial) {
@@ -53,8 +63,8 @@ const readFields = (body, { partial }) => {
     if (!UNIT_STATUSES.includes(body.status)) throw new AppError('El estado de la unidad no es válido', 400);
     fields.status = body.status;
   }
-  if (body.unitType !== undefined) fields.unitType = String(clean(body.unitType ?? '')).slice(0, 60);
-  if (body.stage !== undefined) fields.stage = String(clean(body.stage ?? '')).slice(0, 60);
+  if (body.unitType !== undefined) fields.unitType = textOf(body.unitType, 'El tipo de apartamento', 60);
+  if (body.stage !== undefined) fields.stage = textOf(body.stage, 'La etapa', 60);
   if (body.coefficient !== undefined) fields.coefficient = cleanCoefficient(body.coefficient);
   if (body.privateArea !== undefined) fields.privateArea = cleanArea(body.privateArea);
   if (body.parentUnitId !== undefined) fields.parentUnitId = body.parentUnitId || null;
@@ -100,8 +110,8 @@ export const listUnits = async (user, query = {}) => {
   const limit = Math.min(Math.max(parseInt(query.limit, 10) || PAGE_SIZE, 1), MAX_PAGE_SIZE);
   const page = Math.max(parseInt(query.page, 10) || 1, 1);
   const [units, total] = await Promise.all([
-    PropertyUnit.find(filter).collation(UNIT_COLLATION).sort({ block: 1, number: 1 }).skip((page - 1) * limit).limit(limit).lean(),
-    PropertyUnit.countDocuments(filter),
+    PropertyUnit.find(filter).collation(LIST_COLLATION).sort({ block: 1, number: 1 }).skip((page - 1) * limit).limit(limit).lean(),
+    PropertyUnit.countDocuments(filter).collation(UNIT_COLLATION),
   ]);
   return { units: units.map(unitView), pagination: { page, limit, total, pages: Math.ceil(total / limit) } };
 };
@@ -136,7 +146,7 @@ export const generateComplexUnits = async (user, body) => {
   const { floors, perFloor } = body;
   const startFloor = body.startFloor ?? 1;
   const kind = body.kind ?? 'apartment';
-  const block = String(clean(body.block ?? '')).slice(0, 40);
+  const block = textOf(body.block, 'La torre o bloque', 40);
   if (![floors, perFloor, startFloor].every(isInteger) || floors < 1 || perFloor < 1 || startFloor < 0) {
     throw new AppError('Escribe cuántos pisos y cuántas unidades por piso', 400);
   }
