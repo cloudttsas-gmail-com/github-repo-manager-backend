@@ -19,6 +19,8 @@ const propertyUnitSchema = new mongoose.Schema({
   // Percent of the complex, up to 6 decimals
   coefficient: { type: Number, default: null, min: 0, max: 100 },
   privateArea: { type: Number, default: null, min: 0 },
+  // Monthly fee of the unit in whole pesos, when the complex charges a fixed amount per unit (filled by the import)
+  monthlyAmount: { type: Number, default: null, min: 0 },
   parentUnitId: { type: mongoose.Schema.Types.ObjectId, ref: 'PropertyUnit', default: null },
   status: { type: String, enum: UNIT_STATUSES, default: 'active' },
   // Debt the unit brought from before Operix (filled by the import)

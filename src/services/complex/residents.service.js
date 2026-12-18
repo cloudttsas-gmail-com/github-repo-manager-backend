@@ -54,7 +54,7 @@ const textOf = (value, label, max) => {
 };
 
 /** What a request may say about a person; only the keys that come are returned, cleaned. */
-const readPerson = (person, { nameRequired }) => {
+export const readPerson = (person, { nameRequired }) => {
   if (!person || typeof person !== 'object' || Array.isArray(person)) throw new AppError('Escribe el nombre de la persona', 400);
   const data = {};
   if (person.name !== undefined || nameRequired) {
@@ -82,7 +82,7 @@ export const missingOf = (person) => [
 
 // ---------------------------------------------------------------- people
 
-const applyPerson = (client, data) => {
+export const applyPerson = (client, data) => {
   for (const key of ['name', 'idNumber', 'phone', 'email']) {
     // An empty value never erases what is already known
     if (data[key]) client.set(key, data[key]);

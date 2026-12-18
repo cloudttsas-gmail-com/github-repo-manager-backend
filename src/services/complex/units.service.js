@@ -26,21 +26,21 @@ const clean = (value) => (typeof value === 'string' ? value.trim() : value);
 const LIST_COLLATION = { ...UNIT_COLLATION, numericOrdering: true };
 
 /** A text field: a string or a number, trimmed. Anything else (object, array, boolean) is a 400. */
-const textOf = (value, label, max) => {
+export const textOf = (value, label, max) => {
   if (value === null || value === undefined) return '';
   if (typeof value !== 'string' && typeof value !== 'number') throw new AppError(`${label} no es válido`, 400);
   return String(value).trim().slice(0, max);
 };
 
 /** Coefficient in percent: null, or more than 0 up to 100, rounded to 6 decimals. */
-const cleanCoefficient = (value) => {
+export const cleanCoefficient = (value) => {
   if (value === null || value === '' || value === undefined) return null;
   const n = typeof value === 'number' ? value : NaN;
   if (!Number.isFinite(n) || n <= 0 || n > 100) throw new AppError('El coeficiente debe ser mayor que 0 y máximo 100', 400);
   return Math.round(n * 1e6) / 1e6;
 };
 
-const cleanArea = (value) => {
+export const cleanArea = (value) => {
   if (value === null || value === '' || value === undefined) return null;
   const n = typeof value === 'number' ? value : NaN;
   if (!Number.isFinite(n) || n < 0) throw new AppError('El área privada debe ser un número válido', 400);
