@@ -3,6 +3,10 @@ import multer from 'multer';
 import {
   importExcel, exportExcel, downloadTemplate, downloadLotsOnlyTemplate, importLotsOnly, getUpdatableColumns, updateColumnsFromFile,
 } from '../controllers/import.controller.js';
+import {
+  getImportFields, getImportProfile, inspectImportFile, saveImportProfile,
+} from '../controllers/importWizard.controller.js';
+import AppError from '../utils/AppError.js';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
@@ -30,6 +34,28 @@ const upload = multer({
     }
   },
 });
+
+// The wizard reads a client's own file: the browser's type for a CSV varies, so the extension counts too
+const SHEET_FILE = /\.(xlsx|xls|csv)$/i;
+const uploadSheet = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => (SHEET_FILE.test(file.originalname || '')
+    ? cb(null, true)
+    : cb(new AppError('Sube un archivo de Excel (.xlsx o .xls) o un CSV', 400), false)),
+});
+const sheetFile = (req, res, next) => uploadSheet.single('file')(req, res, (error) => {
+  if (error?.code === 'LIMIT_FILE_SIZE') return next(new AppError('El archivo pesa más de 10 MB', 400));
+  return next(error);
+});
+const canImport = checkPermission(PERMISSIONS.IMPORT_MANAGE);
+
+// Import wizard: the columns of the template explained, a first look at a file and the project's saved profile
+const realEstate = requireBusinessType('real_estate');
+router.get('/fields', protect, canImport, tenantMiddleware, realEstate, companyMiddleware, getImportFields);
+router.post('/inspect', protect, canImport, tenantMiddleware, realEstate, sheetFile, companyMiddleware, inspectImportFile);
+router.get('/profile', protect, canImport, tenantMiddleware, realEstate, companyMiddleware, getImportProfile);
+router.put('/profile', protect, canImport, tenantMiddleware, realEstate, companyMiddleware, saveImportProfile);
 
 // Route for Excel import (requires company context)
 router.post('/excel', protect, checkPermission(PERMISSIONS.IMPORT_MANAGE), tenantMiddleware, requireBusinessType('real_estate'), upload.single('file'), companyMiddleware, importExcel);
