@@ -1,18 +1,45 @@
 import express from 'express';
+import multer from 'multer';
 import { protect, checkPermission } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS } from '../config/permissions.js';
-import { getUnits, getUnit, postUnit, postGenerateUnits, putUnit } from '../controllers/complexUnits.controller.js';
+import {
+  getUnits, getUnit, postUnit, postGenerateUnits, putUnit, getImportTemplate, postImportUnits,
+} from '../controllers/complexUnits.controller.js';
+import { MAX_IMPORT_BYTES } from '../services/complex/unitImport.service.js';
+import AppError from '../utils/AppError.js';
 import { getPeople, postResident, putResident, postEndResident, postChangeOwner } from '../controllers/complexResidents.controller.js';
 
 // Residential complex: apartments, charges and payments. Only a residential_complex tenant can use it.
 const router = express.Router();
 
+const SHEET_TYPES = [
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel', 'text/csv', 'application/octet-stream',
+];
+const sheetUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_IMPORT_BYTES },
+  fileFilter: (req, file, cb) => {
+    if (SHEET_TYPES.includes(file.mimetype) || /\.(xlsx|xls|csv)$/i.test(file.originalname || '')) cb(null, true);
+    else cb(new AppError('Sube un archivo de Excel (.xlsx)', 400), false);
+  },
+}).single('file');
+
+/** The units file, in memory; a file over the limit is a 400 the screen can show. */
+const uploadSheet = (req, res, next) => sheetUpload(req, res, (error) => {
+  if (error instanceof multer.MulterError) {
+    return next(new AppError(error.code === 'LIMIT_FILE_SIZE' ? 'El archivo pesa más de 5 MB' : 'No pudimos recibir el archivo', 400));
+  }
+  return next(error);
+});
+
 router.use(protect, tenantMiddleware, requireBusinessType('residential_complex'), companyMiddleware);
 
 router.get('/units', checkPermission(PERMISSIONS.UNIDADES_VIEW), getUnits);
+router.get('/units/import/template', checkPermission(PERMISSIONS.UNIDADES_VIEW), getImportTemplate);
+router.post('/units/import', checkPermission(PERMISSIONS.UNIDADES_MANAGE), uploadSheet, postImportUnits);
 router.get('/units/:id', checkPermission(PERMISSIONS.UNIDADES_VIEW), getUnit);
 router.post('/units/generate', checkPermission(PERMISSIONS.UNIDADES_MANAGE), postGenerateUnits);
 router.post('/units', checkPermission(PERMISSIONS.UNIDADES_MANAGE), postUnit);

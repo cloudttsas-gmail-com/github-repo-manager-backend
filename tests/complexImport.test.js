@@ -1,0 +1,320 @@
+import request from 'supertest';
+import XLSX from 'xlsx';
+import app from '../src/app.js';
+import UserAccount from '../src/models/UserAccount.js';
+import User from '../src/models/User.js';
+import Tenant from '../src/models/Tenant.js';
+import Company from '../src/models/Company.js';
+import Client from '../src/models/Client.js';
+import PropertyUnit from '../src/models/PropertyUnit.js';
+import UnitResident from '../src/models/UnitResident.js';
+import AuditLog from '../src/models/AuditLog.js';
+import { generateAccessToken } from '../src/utils/jwt.js';
+import { bogotaYmd } from '../src/utils/dates.js';
+import { parseUnitSheet, IMPORT_COLUMNS } from '../src/services/complex/unitImport.service.js';
+
+const row = (cells) => ({ 'Número': '101', ...cells });
+
+// Reading the units sheet: no database
+describe('parseUnitSheet', () => {
+  it('reads the coefficient with a comma, a dot, a percent sign or a percent cell', () => {
+    const { units, errors } = parseUnitSheet([
+      row({ 'Número': '101', Coeficiente: '1,25' }),
+      row({ 'Número': '102', Coeficiente: 1.25 }),
+      row({ 'Número': '103', Coeficiente: '1,25 %' }),
+      row({ 'Número': '104', Coeficiente: { t: 'n', v: 0.0125, z: '0.00%' } }),
+    ]);
+    expect(errors).toEqual([]);
+    expect(units.map((u) => u.coefficient)).toEqual([1.25, 1.25, 1.25, 1.25]);
+  });
+
+  it('cleans the mobile and warns about what is missing without stopping', () => {
+    const { units, errors, warnings } = parseUnitSheet([
+      row({ 'Número': '101', Propietario: 'Ana Ficticia', Documento: '1.000.111', Celular: '310 555 0000' }),
+      row({ 'Número': '102', Propietario: 'Beto Inventado' }),
+    ]);
+    expect(errors).toEqual([]);
+    expect(units[0].owner).toEqual({ name: 'Ana Ficticia', idNumber: '1000111', phone: '3105550000', email: '' });
+    expect(warnings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ row: 3, column: 'Celular' }),
+      expect.objectContaining({ row: 3, column: 'Documento' }),
+    ]));
+  });
+
+  it('ignores empty rows and keeps the row number of the sheet', () => {
+    const rows = [row({ 'Número': '101' }), { 'Número': null, Torre: '  ' }, row({ 'Número': '501' }), row({ 'Número': '501' }), { 'Número': null }];
+    const { units, errors, totals } = parseUnitSheet(rows);
+    expect(units).toHaveLength(2);
+    expect(totals.units).toBe(2);
+    expect(errors).toEqual([expect.objectContaining({ row: 5, column: 'Número' })]);
+    expect(errors[0].message).toMatch(/501/);
+    expect(errors[0].message).toMatch(/fila 4/);
+  });
+
+  it('a repeated unit compares tower and number without case or spaces', () => {
+    const { errors } = parseUnitSheet([
+      row({ Torre: 'a', 'Número': '501' }), row({ Torre: 'B', 'Número': '501' }), row({ Torre: ' A ', 'Número': 501 }),
+      row({ Torre: 'A', 'Número': '501', Clase: 'Parqueadero' }),
+    ]);
+    expect(errors).toEqual([expect.objectContaining({ row: 4, column: 'Número' })]);
+  });
+
+  it('a balance needs its due date, and money has no decimals', () => {
+    const { units, errors } = parseUnitSheet([
+      row({ 'Número': '101', 'Saldo pendiente': '$ 350.000' }),
+      row({ 'Número': '102', 'Saldo pendiente': 350000, 'Vencimiento del saldo': '05/01/2027', 'Valor mensual': '$ 280.000' }),
+      row({ 'Número': '103', 'Valor mensual': '280000,50' }),
+      row({ 'Número': '104', 'Saldo pendiente': '120000', 'Vencimiento del saldo': '2027-02-10' }),
+      row({ 'Número': '105', 'Saldo pendiente': 99000, 'Vencimiento del saldo': new Date(Date.UTC(2027, 2, 15)) }),
+      row({ 'Número': '106', 'Saldo pendiente': 1000, 'Vencimiento del saldo': '31/02/2027' }),
+    ]);
+    expect(errors).toEqual([
+      expect.objectContaining({ row: 2, column: 'Vencimiento del saldo' }),
+      expect.objectContaining({ row: 4, column: 'Valor mensual' }),
+      expect.objectContaining({ row: 7, column: 'Vencimiento del saldo' }),
+    ]);
+    expect(units.find((u) => u.number === '102')).toMatchObject({ monthlyAmount: 280000, openingBalance: { amount: 350000, dueDate: '2027-01-05' } });
+    expect(units.find((u) => u.number === '104').openingBalance).toEqual({ amount: 120000, dueDate: '2027-02-10' });
+    expect(units.find((u) => u.number === '105').openingBalance).toEqual({ amount: 99000, dueDate: '2027-03-15' });
+  });
+
+  it('maps the class and reports an unknown one', () => {
+    const { units, errors } = parseUnitSheet([
+      row({ 'Número': '1', Clase: 'Apartamento' }), row({ 'Número': '2', Clase: 'casa' }), row({ 'Número': '3', Clase: 'Local' }),
+      row({ 'Número': '4', Clase: 'PARQUEADERO' }), row({ 'Número': '5', Clase: 'Depósito' }), row({ 'Número': '6', Clase: 'deposito' }),
+      row({ 'Número': '7' }), row({ 'Número': '8', Clase: 'Oficina' }),
+    ]);
+    expect(units.map((u) => u.kind)).toEqual(['apartment', 'house', 'commercial', 'parking', 'storage', 'storage', 'apartment']);
+    expect(errors).toEqual([expect.objectContaining({ row: 9, column: 'Clase' })]);
+  });
+
+  it('adds the totals and warns when the coefficients do not add up to 100', () => {
+    const { totals, warnings } = parseUnitSheet([
+      row({ 'Número': '101', Coeficiente: 40, Propietario: 'Ana Ficticia', Documento: '111', Celular: '3105550001', 'Saldo pendiente': 1000, 'Vencimiento del saldo': '2027-01-05' }),
+      row({ 'Número': '102', Coeficiente: '40,5', Propietario: 'Ana Ficticia', Documento: '111', Celular: '3105550001', 'Saldo pendiente': 2000, 'Vencimiento del saldo': '2027-01-05' }),
+    ]);
+    expect(totals).toEqual({ units: 2, people: 1, coefficientSum: 80.5, openingBalance: 3000 });
+    expect(warnings).toEqual([expect.objectContaining({ row: null, column: 'Coeficiente' })]);
+  });
+
+  it('asks for the number and checks the other cells', () => {
+    const { errors } = parseUnitSheet([
+      { Torre: 'A', Propietario: 'Ana Ficticia' },
+      row({ 'Número': '102', Coeficiente: 'mucho' }),
+      row({ 'Número': '103', Coeficiente: 120 }),
+      row({ 'Número': '104', Celular: '12' }),
+      row({ 'Número': '105', Correo: 'no-es-correo' }),
+      row({ 'Número': '106', Documento: '123' }),
+    ]);
+    expect(errors.map((e) => [e.row, e.column])).toEqual([
+      [2, 'Número'], [3, 'Coeficiente'], [4, 'Coeficiente'], [5, 'Celular'], [6, 'Correo'], [7, 'Propietario'],
+    ]);
+  });
+});
+
+// Importing the units of a residential complex from Excel
+describe('Complex units import', () => {
+  const stamp = Date.now();
+  const ctx = {};
+  const tenantIds = [];
+  const accountIds = [];
+  const companyIds = [];
+
+  const makeAdmin = async (tenant, key) => {
+    const account = await UserAccount.create({ email: `${key}.${stamp}@cimp.test`, passwordHash: 'Password123!', fullName: `Admin ${key}` });
+    accountIds.push(account._id);
+    const user = await User.create({ accountId: account._id, tenantId: tenant._id, role: 'tenant_admin' });
+    return { Authorization: `Bearer ${generateAccessToken({ accountId: account._id, userId: user._id, tenantId: tenant._id, role: 'tenant_admin' })}` };
+  };
+  const q = () => `companyId=${ctx.company._id}`;
+  const scope = () => ({ tenantId: ctx.tenant._id, companyId: ctx.company._id });
+  const book = (rows, headers = IMPORT_COLUMNS) => {
+    const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows.map((r) => headers.map((h) => r[h] ?? null))]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheet, 'Unidades');
+    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  };
+  const upload = (buffer, query = '') => request(app).post(`/api/complex/units/import?${q()}${query}`).set(ctx.admin).attach('file', buffer, 'unidades.xlsx');
+
+  beforeAll(async () => {
+    await request(app).get('/api/health');
+    await UnitResident.init();
+    await PropertyUnit.init();
+    ctx.tenant = await Tenant.create({ name: `Import complex ${stamp}`, businessType: 'residential_complex', status: 'active' });
+    tenantIds.push(ctx.tenant._id);
+    ctx.company = await Company.create({ tenantId: ctx.tenant._id, name: `Import project ${stamp}`, slug: `cimp-${stamp}` });
+    companyIds.push(ctx.company._id);
+    ctx.admin = await makeAdmin(ctx.tenant, 'admin');
+  });
+
+  afterAll(async () => {
+    await UnitResident.deleteMany({ tenantId: { $in: tenantIds } });
+    await Client.deleteMany({ tenantId: { $in: tenantIds } });
+    await PropertyUnit.deleteMany({ tenantId: { $in: tenantIds } });
+    await AuditLog.deleteMany({ tenantId: { $in: tenantIds } });
+    await User.deleteMany({ tenantId: { $in: tenantIds } });
+    await UserAccount.deleteMany({ _id: { $in: accountIds } });
+    await Company.deleteMany({ _id: { $in: companyIds } });
+    await Tenant.deleteMany({ _id: { $in: tenantIds } });
+  });
+
+  const clean = async () => {
+    await UnitResident.deleteMany(scope());
+    await Client.deleteMany(scope());
+    await PropertyUnit.deleteMany(scope());
+    await AuditLog.deleteMany(scope());
+  };
+
+  it('downloads the template with every column', async () => {
+    const res = await request(app).get(`/api/complex/units/import/template?${q()}`).set(ctx.admin)
+      .buffer(true).parse((r, cb) => { const chunks = []; r.on('data', (c) => chunks.push(c)); r.on('end', () => cb(null, Buffer.concat(chunks))); });
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/spreadsheetml/);
+    const wb = XLSX.read(res.body, { type: 'buffer' });
+    const [headers] = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1 });
+    expect(headers).toEqual(IMPORT_COLUMNS);
+  });
+
+  const firstFile = () => book([
+    { Torre: 'A', 'Número': '101', Clase: 'Apartamento', Tipo: 'Tipo 1', Etapa: 'Etapa 1', Coeficiente: '50', 'Área': '65,5', Propietario: 'Ana Ficticia', Documento: '900111', Celular: '310 555 0001', Correo: 'ana@ejemplo.test', 'Valor mensual': '$ 280.000', 'Saldo pendiente': '$ 350.000', 'Vencimiento del saldo': '05/01/2027' },
+    { Torre: 'A', 'Número': '102', Coeficiente: '50', Propietario: 'Beto Inventado', 'Valor mensual': 280000 },
+    { Torre: 'A', 'Número': 'P-1', Clase: 'Parqueadero' },
+  ]);
+
+  it('dryRun only reviews: nothing is written', async () => {
+    await clean();
+    const res = await upload(firstFile(), '&dryRun=true');
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ dryRun: true, errors: [], totals: { units: 3, people: 2, coefficientSum: 100, openingBalance: 350000 }, created: 3, updated: 0 });
+    expect(await PropertyUnit.countDocuments(scope())).toBe(0);
+    expect(await Client.countDocuments(scope())).toBe(0);
+    expect(await AuditLog.countDocuments({ ...scope(), action: 'IMPORT_UNITS' })).toBe(0);
+  });
+
+  it('imports units, owners, monthly amount and opening balance', async () => {
+    await clean();
+    const res = await upload(firstFile());
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ dryRun: false, created: 3, updated: 0, owners: 2 });
+
+    const a101 = await PropertyUnit.findOne({ ...scope(), number: '101' }).lean();
+    expect(a101).toMatchObject({ block: 'A', kind: 'apartment', unitType: 'Tipo 1', stage: 'Etapa 1', coefficient: 50, privateArea: 65.5, monthlyAmount: 280000 });
+    expect(a101.openingBalance.amount).toBe(350000);
+    expect(bogotaYmd(a101.openingBalance.dueDate)).toBe('2027-01-05');
+    expect(a101.openingBalance.dueDate.toISOString()).toBe('2027-01-05T17:00:00.000Z');
+    expect(await PropertyUnit.findOne({ ...scope(), number: 'P-1' }).lean()).toMatchObject({ kind: 'parking', openingBalance: null });
+
+    const owner = await UnitResident.findOne({ ...scope(), unitId: a101._id }).lean();
+    expect(owner).toMatchObject({ role: 'owner', to: null, isBillingContact: true });
+    const ana = await Client.findById(owner.clientId).lean();
+    expect(ana).toMatchObject({ name: 'Ana Ficticia', idNumber: '900111', phone: '3105550001', email: 'ana@ejemplo.test' });
+
+    const audits = await AuditLog.find({ ...scope(), action: 'IMPORT_UNITS' }).lean();
+    expect(audits).toHaveLength(1);
+    expect(audits[0].details).toEqual(expect.objectContaining({ created: 3, updated: 0, owners: 2 }));
+    expect(JSON.stringify(audits[0].details)).not.toMatch(/Ana|900111|3105550001/);
+  });
+
+  it('importing again updates without duplicating or erasing', async () => {
+    await clean();
+    expect((await upload(firstFile())).status).toBe(200);
+    const extra = await PropertyUnit.create({ ...scope(), block: 'B', number: '201' });
+
+    // The same unit written another way and the same owner with a new mobile; Beto (no document) found by name
+    const res = await upload(book([
+      { Torre: 'a', 'Número': '101', Coeficiente: '49,5', Propietario: 'Ana Ficticia', Documento: '900111', Celular: '3105559999' },
+      { Torre: 'A', 'Número': '102', Propietario: 'beto inventado', Correo: 'beto@ejemplo.test' },
+    ]));
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ created: 0, updated: 2 });
+
+    expect(await PropertyUnit.countDocuments(scope())).toBe(4);
+    expect(await PropertyUnit.exists({ _id: extra._id })).toBeTruthy();
+    const a101 = await PropertyUnit.findOne({ ...scope(), number: '101' }).lean();
+    // Empty cells keep what was there
+    expect(a101).toMatchObject({ block: 'A', coefficient: 49.5, unitType: 'Tipo 1', monthlyAmount: 280000 });
+    expect(a101.openingBalance.amount).toBe(350000);
+
+    const links101 = await UnitResident.find({ ...scope(), unitId: a101._id }).lean();
+    expect(links101).toHaveLength(1);
+    expect(await Client.findById(links101[0].clientId).lean()).toMatchObject({ phone: '3105559999' });
+
+    const a102 = await PropertyUnit.findOne({ ...scope(), number: '102' }).lean();
+    const links102 = await UnitResident.find({ ...scope(), unitId: a102._id }).lean();
+    expect(links102).toHaveLength(1);
+    expect(await Client.findById(links102[0].clientId).lean()).toMatchObject({ name: 'Beto Inventado', email: 'beto@ejemplo.test' });
+    expect(await Client.countDocuments(scope())).toBe(2);
+
+    // A new owner is added; the existing one stays and keeps the billing contact
+    const third = await upload(book([{ Torre: 'A', 'Número': '102', Propietario: 'Carla Supuesta', Documento: '900333' }]));
+    expect(third.status).toBe(200);
+    const after = await UnitResident.find({ ...scope(), unitId: a102._id, to: null }).lean();
+    expect(after).toHaveLength(2);
+    expect(after.filter((l) => l.isBillingContact)).toHaveLength(1);
+    expect(String(after.find((l) => l.isBillingContact).clientId)).toBe(String(links102[0].clientId));
+  });
+
+  it('with errors nothing is saved', async () => {
+    await clean();
+    const res = await upload(book([
+      { Torre: 'A', 'Número': '501', Propietario: 'Ana Ficticia' },
+      { Torre: 'A', 'Número': '501', Propietario: 'Beto Inventado' },
+    ]));
+    expect(res.status).toBe(400);
+    expect(res.body.data.errors).toEqual([expect.objectContaining({ row: 3, column: 'Número' })]);
+    expect(await PropertyUnit.countDocuments(scope())).toBe(0);
+    expect(await Client.countDocuments(scope())).toBe(0);
+
+    // The review answers the same errors without failing
+    const review = await upload(book([{ 'Número': '501' }, { 'Número': '501' }]), '&dryRun=true');
+    expect(review.status).toBe(200);
+    expect(review.body.data.errors).toEqual([expect.objectContaining({ row: 3, column: 'Número' })]);
+  });
+
+  it('a person that lives in the unit as a tenant is an error of its row, and nothing is saved', async () => {
+    await clean();
+    const unit = await PropertyUnit.create({ ...scope(), block: 'A', number: '301' });
+    const tenant = await Client.create({ ...scope(), name: 'Dora Imaginaria', idNumber: '700777' });
+    await UnitResident.create({ ...scope(), unitId: unit._id, clientId: tenant._id, role: 'tenant', from: '2026-01-01', isBillingContact: true });
+    const res = await upload(book([
+      { Torre: 'A', 'Número': '302', Propietario: 'Eva Ficticia' },
+      { Torre: 'A', 'Número': '301', Propietario: 'Dora Imaginaria', Documento: '700777' },
+    ]));
+    expect(res.status).toBe(400);
+    expect(res.body.data.errors).toEqual([expect.objectContaining({ row: 3, column: 'Propietario' })]);
+    expect(await PropertyUnit.countDocuments(scope())).toBe(1);
+    expect(await Client.countDocuments(scope())).toBe(1);
+  });
+
+  it('rejects a file without the number column, over 2,000 rows or over 5 MB', async () => {
+    await clean();
+    const noNumber = await upload(book([{ Torre: 'A' }], ['Torre', 'Propietario']));
+    expect(noNumber.status).toBe(400);
+    expect(noNumber.body.data.errors[0]).toMatchObject({ column: 'Número' });
+
+    const many = Array.from({ length: 2001 }, (_, i) => ({ 'Número': String(i + 1) }));
+    const tooMany = await upload(book(many));
+    expect(tooMany.status).toBe(400);
+    expect(tooMany.body.message).toMatch(/2\.000/);
+
+    const big = await upload(Buffer.alloc(5 * 1024 * 1024 + 10, 1));
+    expect(big.status).toBe(400);
+    expect(big.body.message).toMatch(/5 MB/);
+    expect(await PropertyUnit.countDocuments(scope())).toBe(0);
+  });
+
+  it('imports 2,000 units with their owners in one go', async () => {
+    await clean();
+    const rows = Array.from({ length: 2000 }, (_, i) => ({
+      Torre: `T${Math.floor(i / 100) + 1}`, 'Número': String(101 + (i % 100)), Coeficiente: 0.05,
+      Propietario: `Persona Inventada ${i}`, Documento: String(800000 + i), Celular: String(3100000000 + i), 'Valor mensual': 200000,
+    }));
+    const started = Date.now();
+    const res = await upload(book(rows));
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ created: 2000, owners: 2000 });
+    expect(Date.now() - started).toBeLessThan(20000);
+    expect(await PropertyUnit.countDocuments(scope())).toBe(2000);
+    expect(await UnitResident.countDocuments({ ...scope(), isBillingContact: true })).toBe(2000);
+  });
+});

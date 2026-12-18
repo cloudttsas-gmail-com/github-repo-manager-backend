@@ -3,7 +3,9 @@ import { logAudit } from '../utils/auditLogger.js';
 import {
   listUnits, findUnit, createUnit, updateUnit, generateComplexUnits, unitView,
 } from '../services/complex/units.service.js';
-import { withContactNames, unitWithPeople } from '../services/complex/residents.service.js';
+import { withContactNames, unitWithPeople, inTransaction } from '../services/complex/residents.service.js';
+import { buildTemplate, readUnitFile, importUnits } from '../services/complex/unitImport.service.js';
+import AppError from '../utils/AppError.js';
 
 export const getUnits = catchAsync(async (req, res) => {
   const { units, pagination } = await listUnits(req.user, req.query);
@@ -31,4 +33,26 @@ export const putUnit = catchAsync(async (req, res) => {
   const unit = await updateUnit(req.user, req.params.id, req.body);
   await logAudit(req, { action: 'UPDATE_UNIT', module: 'COMPLEX_UNITS', targetId: String(unit._id), details: { fields: Object.keys(req.body) } });
   res.json({ success: true, data: unitView(unit) });
+});
+
+export const getImportTemplate = (req, res) => {
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename=formato-unidades.xlsx');
+  res.send(buildTemplate());
+};
+
+/** Reviews (`dryRun=true`) or imports the units and owners of an Excel file. */
+export const postImportUnits = catchAsync(async (req, res) => {
+  if (!req.file) throw new AppError('Sube el archivo de Excel con las unidades', 400);
+  const rows = readUnitFile(req.file.buffer);
+  const dryRun = String(req.query.dryRun ?? req.body?.dryRun ?? '') === 'true';
+  const data = await importUnits(req.user, rows, {
+    dryRun,
+    inTransaction,
+    // Counts only: the file carries personal data
+    onSaved: (session, counts) => logAudit(req, {
+      action: 'IMPORT_UNITS', module: 'COMPLEX_UNITS', session, details: { ...counts, rows: rows.length },
+    }),
+  });
+  res.json({ success: true, data });
 });
