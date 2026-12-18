@@ -156,6 +156,21 @@ describe('parseUnitSheet: bounds and homonyms', () => {
     expect(rows.length).toBeLessThanOrEqual(MAX_SHEET_ROWS);
     expect(rows[0]).toEqual({ 'Número': '101', Torre: 'A' });
   });
+
+  it('a sheet with something written past the bounds is refused (rows) or warned (columns)', () => {
+    const sheet = XLSX.utils.aoa_to_sheet([['Número'], ['101']]);
+    sheet[XLSX.utils.encode_cell({ r: MAX_SHEET_ROWS + 5, c: 0 })] = { t: 's', v: '999' };
+    sheet['!ref'] = `A1:A${MAX_SHEET_ROWS + 6}`;
+    expect(() => rowsOfSheet(sheet)).toThrow('El archivo tiene más de 2.000 filas. Divídelo en varios archivos');
+
+    const wide = XLSX.utils.aoa_to_sheet([['Número'], ['101']]);
+    wide[XLSX.utils.encode_cell({ r: 1, c: 70 })] = { t: 's', v: 'nota' };
+    wide['!ref'] = 'A1:BS2';
+    const rows = rowsOfSheet(wide);
+    expect(rows).toHaveLength(1);
+    const { warnings } = parseUnitSheet(rows);
+    expect(warnings).toEqual([expect.objectContaining({ row: null, message: expect.stringMatching(/columna 60/) })]);
+  });
 });
 
 // Importing the units of a residential complex from Excel
@@ -379,7 +394,7 @@ describe('Complex units import', () => {
     expect(await UnitResident.countDocuments(otherScope)).toBe(0);
   });
 
-  it('a file whose range claims a million rows answers quickly', async () => {
+  it('a file whose range claims a million rows is refused quickly', async () => {
     await clean();
     // A small file whose dimension claims the whole sheet (written by hand: SheetJS would loop over it)
     const zip = await JSZip.loadAsync(book([{ Torre: 'A', 'Número': '101' }]));
@@ -389,8 +404,32 @@ describe('Complex units import', () => {
     const started = Date.now();
     const res = await upload(forged, '&dryRun=true');
     expect(Date.now() - started).toBeLessThan(5000);
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('El archivo tiene más de 2.000 filas. Divídelo en varios archivos');
+  });
+
+  it('a file with its last apartments after many blank rows is refused, not cut', async () => {
+    await clean();
+    const headers = ['Torre', 'Número'];
+    const aoa = [headers];
+    for (let i = 0; i < 2600; i += 1) aoa.push(i < 1500 || i >= 2595 ? ['A', String(1000 + i)] : [null, null]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Unidades');
+    const res = await upload(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+    expect(res.status).toBe(400);
+    expect(res.body.message).toBe('El archivo tiene más de 2.000 filas. Divídelo en varios archivos');
+    expect(await PropertyUnit.countDocuments(scope())).toBe(0);
+  });
+
+  it('a name-only owner that is already the owner of its unit gets no homonym warning', async () => {
+    await clean();
+    expect((await upload(book([{ Torre: 'A', 'Número': '101', Propietario: 'Beto Inventado' }]))).status).toBe(200);
+    const res = await upload(book([
+      { Torre: 'A', 'Número': '101', Propietario: 'Beto Inventado' },
+      { Torre: 'A', 'Número': '102', Propietario: 'Beto Inventado' },
+    ]), '&dryRun=true');
     expect(res.status).toBe(200);
-    expect(res.body.data).toMatchObject({ errors: [], created: 1 });
+    expect(res.body.data.warnings.filter((w) => w.column === 'Propietario').map((w) => w.row)).toEqual([3]);
   });
 
   it('a file with only the header is an error', async () => {
