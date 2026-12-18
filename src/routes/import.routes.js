@@ -4,7 +4,8 @@ import {
   importExcel, exportExcel, downloadTemplate, downloadLotsOnlyTemplate, importLotsOnly, getUpdatableColumns, updateColumnsFromFile,
 } from '../controllers/import.controller.js';
 import {
-  downloadPrepared, getImportFields, getImportProfile, importPrepared, inspectImportFile, prepareImport, saveImportProfile,
+  downloadBehind, downloadPrepared, getImportFields, getImportProfile, getSyncStatus, importPrepared, inspectImportFile, prepareImport, saveImportProfile, saveSyncBaseline,
+  syncPrepared,
 } from '../controllers/importWizard.controller.js';
 import AppError from '../utils/AppError.js';
 import { protect, checkPermission } from '../middleware/auth.js';
@@ -60,6 +61,11 @@ router.put('/profile', protect, canImport, tenantMiddleware, realEstate, company
 router.post('/prepare', protect, canImport, tenantMiddleware, realEstate, sheetFile, companyMiddleware, prepareImport);
 router.post('/prepared', protect, canImport, tenantMiddleware, realEstate, sheetFile, companyMiddleware, importPrepared);
 router.post('/prepared/download', protect, canImport, tenantMiddleware, realEstate, sheetFile, companyMiddleware, downloadPrepared);
+// Step C: a project that already has data is compared with its last import and only what changed is applied
+router.get('/sync', protect, canImport, tenantMiddleware, realEstate, companyMiddleware, getSyncStatus);
+router.post('/sync', protect, canImport, tenantMiddleware, realEstate, sheetFile, companyMiddleware, syncPrepared);
+router.post('/sync/baseline', protect, canImport, tenantMiddleware, realEstate, sheetFile, companyMiddleware, saveSyncBaseline);
+router.post('/sync/behind', protect, canImport, tenantMiddleware, realEstate, sheetFile, companyMiddleware, downloadBehind);
 
 // Route for Excel import (requires company context)
 router.post('/excel', protect, checkPermission(PERMISSIONS.IMPORT_MANAGE), tenantMiddleware, requireBusinessType('real_estate'), upload.single('file'), companyMiddleware, importExcel);

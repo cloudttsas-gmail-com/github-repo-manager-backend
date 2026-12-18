@@ -583,6 +583,10 @@ export const normalizeFile = (buffer, { catalog, profile, today = new Date() }) 
   return {
     headers: headers.map((h) => h.header),
     rows: out,
+    // The title each payment column has in the client's file: 'quotas:3' → «CUOTA #3»
+    paymentTitles: Object.fromEntries(Object.entries(columns.repeated).flatMap(([key, { start, size, count, parts }]) => (
+      Array.from({ length: count }, (_, g) => [`${key}:${g + 1}`, columns.title(start + g * size + parts.paid) || letter(start + g * size + parts.paid)])
+    ))),
     values: {
       lists: [...lists.entries()].map(([key, seen]) => {
         const field = fieldOf.get(key);

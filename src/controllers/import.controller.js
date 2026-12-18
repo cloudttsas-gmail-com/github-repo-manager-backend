@@ -165,7 +165,7 @@ const NO_CONTRACT_STATUSES = ['DISPONIBLE', 'SIN REGISTRO'];
  * sale (FIRMADO), as before. CONTRATO (singular) is not a state: it is often a Si/No column.
  * @returns {{ lotStatus, contractStatus: string|null, error?: string }}
  */
-const parseSaleState = (row) => {
+export const parseSaleState = (row) => {
   const legacy = getValMulti(row, 'CONTRATOS', 'ESTADO CONTRATO', 'ESTADO')?.toString().trim();
   const lotState = getVal(row, 'ESTADO DEL LOTE');
   if (!isBlank(lotState)) {
@@ -189,7 +189,7 @@ const parseSaleState = (row) => {
 };
 
 /** The buyer's data of a row (phones N1, N2 or the general one). */
-const clientDataOf = (row) => {
+export const clientDataOf = (row) => {
   const phoneN1 = getValMulti(row, 'TELEFONO N1', 'Teléfono N1', 'Telefono N1')?.toString().trim();
   const phoneN2 = getValMulti(row, 'TELEFONO N2', 'Teléfono N2', 'Telefono N2')?.toString().trim();
   const phoneGeneral = getValMulti(row, 'TELEFONO', 'Teléfono', 'Telefono')?.toString().trim();
@@ -211,7 +211,7 @@ const clientDataOf = (row) => {
  * The contract's data of a row. Values are exact (never rounded). Columns that older templates do not
  * have are only written when present, so they don't overwrite what the contract already has.
  */
-const contractDataOf = (row) => {
+export const contractDataOf = (row) => {
   const siigo2024Raw = getValMulti(row, 'RECAUDO REPORTADO EN SIIGO 2024', 'RECAUDADO SIIGO 2024');
   const siigo2025Raw = getValMulti(row, 'RECAUDO REPORTADO EN SIIGO 2025', 'RECAUDADO SIIGO 2025');
   const revisadoPorRaw = getValMulti(row, 'REVISADO POR');

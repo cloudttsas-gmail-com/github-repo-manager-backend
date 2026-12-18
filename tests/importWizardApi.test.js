@@ -300,7 +300,8 @@ describe('Import wizard: columns, file and profile', () => {
     // The same request again answers the first import; a new one replaces the photos, never doubles them
     const repeated = await prepared('/prepared', body, { file, query: `&requestId=wizard-${stamp}` });
     expect(repeated.body.summary).toEqual(res.body.summary);
-    await prepared('/prepared', body, { file, query: `&requestId=wizard-${stamp}-2` });
+    // A project with data is never imported whole again from here: it is synchronized (tests/importSync.test.js)
+    expect((await prepared('/prepared', body, { file, query: `&requestId=wizard-${stamp}-2` })).status).toBe(409);
     expect(await ImportSnapshot.countDocuments({ companyId: org.companyId })).toBe(3);
     const audit = await AuditLog.findOne({ tenantId: org.tenantId, action: 'IMPORT_PORTFOLIO' }).sort({ createdAt: -1 }).lean();
     expect(audit.details).toMatchObject({ wizard: true, rowsRead: 4, rowsLeftOut: 1 });
