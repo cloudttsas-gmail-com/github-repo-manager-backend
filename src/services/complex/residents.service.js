@@ -21,12 +21,18 @@ export const inTransaction = async (fn) => {
     let result;
     await session.withTransaction(async () => { result = await fn(session); });
     return result;
+  } catch (error) {
+    if (error.code === 11000) {
+      const keys = Object.keys(error.keyPattern || error.keyValue || {});
+      if (keys.includes('isBillingContact')) throw new AppError('Este apartamento ya tiene un contacto de cobro. Intenta de nuevo', 409);
+      if (keys.includes('clientId')) throw new AppError(ALREADY_IN_UNIT, 409);
+    }
+    throw error;
   } finally {
     await session.endSession();
   }
 };
 
-const scopeFilter = (scope) => ({ tenantId: scope.tenantId, companyId: scope.companyId });
 const oid = (value) => new mongoose.Types.ObjectId(String(value));
 const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -91,14 +97,14 @@ const applyPerson = (client, data) => {
 export const upsertPerson = async (scope, person, session) => {
   const data = readPerson(person, { nameRequired: true });
   const found = data.idNumber
-    ? await Client.findOne({ ...scopeFilter(scope), idNumber: data.idNumber }).session(session || null)
+    ? await Client.findOne({ ...scopeOf(scope), idNumber: data.idNumber }).session(session || null)
     : null;
   if (found) {
     applyPerson(found, data);
     await found.save({ session });
     return found;
   }
-  const client = new Client({ ...scopeFilter(scope), name: data.name });
+  const client = new Client({ ...scopeOf(scope), name: data.name });
   applyPerson(client, data);
   await client.save({ session });
   return client;
@@ -108,7 +114,7 @@ export const upsertPerson = async (scope, person, session) => {
 const resolvePerson = async (scope, person, session) => {
   if (person && typeof person === 'object' && person.clientId !== undefined) {
     if (!mongoose.isValidObjectId(person.clientId)) throw new AppError(NOT_FOUND_PERSON, 404);
-    const client = await Client.findOne({ _id: person.clientId, ...scopeFilter(scope) }).session(session || null);
+    const client = await Client.findOne({ _id: person.clientId, ...scopeOf(scope) }).session(session || null);
     if (!client) throw new AppError(NOT_FOUND_PERSON, 404);
     return client;
   }
@@ -117,7 +123,7 @@ const resolvePerson = async (scope, person, session) => {
 
 const findResident = async (scope, id, session) => {
   if (!mongoose.isValidObjectId(id)) throw new AppError(NOT_FOUND_RESIDENT, 404);
-  const resident = await UnitResident.findOne({ _id: id, ...scopeFilter(scope) }).session(session || null);
+  const resident = await UnitResident.findOne({ _id: id, ...scopeOf(scope) }).session(session || null);
   if (!resident) throw new AppError(NOT_FOUND_RESIDENT, 404);
   return resident;
 };
@@ -126,7 +132,7 @@ const currentOf = (unitId) => ({ unitId, to: null });
 
 /** The links of a unit that are current: one query (with the person). */
 const currentLinks = (scope, unitIds) => UnitResident.aggregate([
-  { $match: { ...scopeFilter({ tenantId: oid(scope.tenantId), companyId: oid(scope.companyId) }), unitId: { $in: unitIds.map(oid) }, to: null } },
+  { $match: { ...scopeOf({ tenantId: oid(scope.tenantId), companyId: oid(scope.companyId) }), unitId: { $in: unitIds.map(oid) }, to: null } },
   { $lookup: { from: Client.collection.name, localField: 'clientId', foreignField: '_id', as: 'person' } },
   { $unwind: '$person' },
   { $sort: { from: 1, _id: 1 } },
@@ -171,11 +177,13 @@ export const unitWithPeople = async (scope, unit) => {
 };
 
 export const listPeople = async (scope, query = {}) => {
-  const filter = scopeFilter(scope);
+  const filter = scopeOf(scope);
   const search = String(query.search || '').trim();
   if (search) {
     const rx = new RegExp(escapeRegex(search), 'i');
+    const digits = phoneKey(search);
     filter.$or = [{ name: rx }, { idNumber: rx }, { phone: rx }, { email: rx }];
+    if (digits.length >= 4) filter.$or.push({ phone: new RegExp(escapeRegex(digits)) });
   }
   const limit = Math.min(Math.max(parseInt(query.limit, 10) || PAGE_SIZE, 1), MAX_PAGE_SIZE);
   const page = Math.max(parseInt(query.page, 10) || 1, 1);
@@ -184,10 +192,10 @@ export const listPeople = async (scope, query = {}) => {
     Client.countDocuments(filter),
   ]);
   const links = people.length
-    ? await UnitResident.find({ ...scopeFilter(scope), clientId: { $in: people.map((p) => p._id) }, to: null }).lean()
+    ? await UnitResident.find({ ...scopeOf(scope), clientId: { $in: people.map((p) => p._id) }, to: null }).lean()
     : [];
   const units = links.length
-    ? await PropertyUnit.find({ ...scopeFilter(scope), _id: { $in: links.map((l) => l.unitId) } }).select('block number kind').lean()
+    ? await PropertyUnit.find({ ...scopeOf(scope), _id: { $in: links.map((l) => l.unitId) } }).select('block number kind').lean()
     : [];
   const unitById = new Map(units.map((u) => [String(u._id), u]));
   const data = people.map((p) => ({
@@ -217,7 +225,7 @@ const clearContact = (unitId, session) => UnitResident.updateMany(
 
 const createLink = async (scope, unit, client, { role, from, contact }, session) => {
   const [resident] = await UnitResident.create([{
-    ...scopeFilter(scope), unitId: unit._id, clientId: client._id, role, from, to: null, isBillingContact: contact,
+    ...scopeOf(scope), unitId: unit._id, clientId: client._id, role, from, to: null, isBillingContact: contact,
   }], { session });
   return resident;
 };
@@ -262,11 +270,12 @@ export const updateResident = async (scope, id, body, session) => {
   }
   await resident.save({ session });
 
-  const client = await Client.findOne({ _id: resident.clientId, ...scopeFilter(scope) }).session(session || null);
+  const client = await Client.findOne({ _id: resident.clientId, ...scopeOf(scope) }).session(session || null);
+  if (!client) throw new AppError(NOT_FOUND_PERSON, 404);
   if (body.person !== undefined) {
     const data = readPerson(body.person, { nameRequired: false });
     if (data.idNumber && data.idNumber !== client.idNumber) {
-      const clash = await Client.exists({ ...scopeFilter(scope), idNumber: data.idNumber, _id: { $ne: client._id } }).session(session || null);
+      const clash = await Client.exists({ ...scopeOf(scope), idNumber: data.idNumber, _id: { $ne: client._id } }).session(session || null);
       if (clash) throw new AppError('Ya hay otra persona con ese documento', 409);
     }
     applyPerson(client, data);
@@ -285,7 +294,7 @@ export const endResident = async (scope, id, { to, newBillingContactId } = {}, s
   if (resident.isBillingContact) {
     if (!newBillingContactId || !mongoose.isValidObjectId(newBillingContactId)) throw new AppError(NEEDS_CONTACT, 409);
     successor = String(newBillingContactId) === String(resident._id) ? null
-      : await UnitResident.findOne({ _id: newBillingContactId, ...scopeFilter(scope), unitId: resident.unitId, to: null }).session(session || null);
+      : await UnitResident.findOne({ _id: newBillingContactId, ...scopeOf(scope), unitId: resident.unitId, to: null }).session(session || null);
     if (!successor) throw new AppError(NEEDS_CONTACT, 409);
   }
   resident.to = day;
@@ -310,8 +319,10 @@ export const changeOwner = async (scope, unitId, { person, from, isBillingContac
   const isOwner = owners.some((o) => String(o.clientId) === String(client._id));
   if (!isOwner) await assertNotCurrent(unit._id, client._id, session);
 
+  const closedContactId = owners.find((o) => o.isBillingContact)?.clientId;
   for (const owner of owners) {
     owner.to = day;
+    owner.isBillingContact = false;
     await owner.save({ session });
   }
   const hasContact = await hasCurrentContact(unit._id, session);
@@ -319,6 +330,6 @@ export const changeOwner = async (scope, unitId, { person, from, isBillingContac
   if (contact && hasContact) await clearContact(unit._id, session);
   const resident = await createLink(scope, unit, client, { role: 'owner', from: day, contact }, session);
   return {
-    resident, person: client, missing: missingOf(client), closed: owners.length, pendingBalance: unitView(unit).balance,
+    resident, person: client, missing: missingOf(client), closed: owners.length, closedContactId, pendingBalance: unitView(unit).balance,
   };
 };

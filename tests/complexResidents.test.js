@@ -226,4 +226,35 @@ describe('Complex owners and residents', () => {
     const theirs = await request(app).get(`/api/complex/people?companyId=${ctx.otherCompany._id}&search=zapata`).set(ctx.otherAdmin);
     expect(theirs.body.data).toEqual([]);
   });
+
+  it('finds people by a phone typed with the country code', async () => {
+    const unit = await newUnit('1001');
+    await post(`/units/${unit._id}/residents`, { role: 'owner', person: { name: 'Vera Prueba', phone: '316 000 0006' } });
+    const res = await get('/people', `&search=${encodeURIComponent('+57 316 000 0006')}`);
+    expect(res.body.data.map((p) => p.name)).toContain('Vera Prueba');
+  });
+
+  it('answers 404 when the person of a link is gone, and 409 when the contact index trips', async () => {
+    const unit = await newUnit('1002');
+    const a = await post(`/units/${unit._id}/residents`, { role: 'owner', person: { name: 'Wally Prueba' } });
+    await Client.deleteOne({ _id: a.body.data.person._id });
+    const gone = await put(`/residents/${a.body.data.resident._id}`, { person: { name: 'Otro' } });
+    expect(gone.statusCode).toBe(404);
+    expect(gone.body.message).toMatch(/persona/);
+    // a second contact slipping past the checks hits the unique index and answers 409
+    const { inTransaction } = await import('../src/services/complex/residents.service.js');
+    const c = await Client.create({ tenantId: ctx.tenant._id, companyId: ctx.company._id, name: 'Xime Prueba' });
+    await expect(inTransaction((session) => UnitResident.create([{ tenantId: ctx.tenant._id, companyId: ctx.company._id, unitId: unit._id, clientId: c._id, role: 'tenant', from: '2026-01-01', isBillingContact: true }], { session })))
+      .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/contacto de cobro/) });
+  });
+
+  it('clears the contact flag of the owners it closes', async () => {
+    const unit = await newUnit('1003');
+    const first = await post(`/units/${unit._id}/residents`, { role: 'owner', from: '2025-01-01', person: { name: 'Yuri Prueba' } });
+    await post(`/units/${unit._id}/change-owner`, { from: '2026-02-01', person: { name: 'Zoe Prueba' } });
+    const old = await UnitResident.findById(first.body.data.resident._id);
+    expect(old).toMatchObject({ to: '2026-02-01', isBillingContact: false });
+    const audit = await AuditLog.findOne({ tenantId: ctx.tenant._id, action: 'CHANGE_UNIT_OWNER', targetId: String(unit._id) });
+    expect(audit.details.closedContactId).toBe(String(first.body.data.person._id));
+  });
 });
