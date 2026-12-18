@@ -25,6 +25,7 @@ export const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 // between the apartments) and columns
 export const MAX_SHEET_ROWS = MAX_IMPORT_ROWS + 500;
 const MAX_SHEET_COLUMNS = 60;
+const TOO_MANY_ROWS = 'El archivo tiene más de 2.000 filas. Divídelo en varios archivos';
 
 // Headers written without accents are read too
 const ALIASES = { 'Número': ['Numero'], 'Área': ['Area'] };
@@ -145,9 +146,10 @@ const parseOwner = (read) => {
 };
 
 const unitKey = ({ kind, block, number }) => `${kind}|${block.toLowerCase()}|${number.toLowerCase()}`;
+const HOMONYM = 'Hay otra persona llamada';
 const homonymWarning = (row, name) => ({
   row, column: 'Propietario',
-  message: `Hay otra persona llamada ${name} sin documento; quedan como personas distintas. Agrega el documento si es la misma`,
+  message: `${HOMONYM} ${name} sin documento; quedan como personas distintas. Agrega el documento si es la misma`,
 });
 const unitLabel = ({ kind, block, number }) => {
   const what = kind === 'apartment' ? number : `${KIND_LABELS[kind]} ${number}`;
@@ -230,6 +232,8 @@ export const parseUnitSheet = (rows) => {
     units.push(unit);
   }
 
+  if (rows.extraColumns) warnings.push({ row: null, column: null, message: 'Hay datos después de la columna 60: no se leen' });
+
   // Owners without a document are never merged by name across units: each one is its own person
   const withoutDocument = new Map();
   for (const u of units) {
@@ -264,8 +268,24 @@ export const rowsOfSheet = (sheet) => {
   if (!sheet || !sheet['!ref']) return [];
   // The range is what the file claims: never read past the bounds
   const range = XLSX.utils.decode_range(sheet['!ref']);
-  range.e.r = Math.min(range.e.r, range.s.r + MAX_SHEET_ROWS);
-  range.e.c = Math.min(range.e.c, range.s.c + MAX_SHEET_COLUMNS - 1);
+  const lastRow = range.s.r + MAX_SHEET_ROWS;
+  const lastColumn = range.s.c + MAX_SHEET_COLUMNS - 1;
+  // SheetJS stopped reading (sheetRows): the file claims more rows than are read, so it is refused whole
+  // rather than imported without its last apartments
+  if (sheet['!fullref'] && XLSX.utils.decode_range(sheet['!fullref']).e.r > lastRow) throw new AppError(TOO_MANY_ROWS, 400);
+  let extraColumns = false;
+  if (range.e.r > lastRow || range.e.c > lastColumn) {
+    // Only the cells that exist are looked at, never the claimed range
+    for (const address of Object.keys(sheet)) {
+      if (address[0] === '!') continue;
+      const { r, c } = XLSX.utils.decode_cell(address);
+      if ((r <= lastRow && c <= lastColumn) || isBlank(sheet[address]?.v)) continue;
+      if (r > lastRow) throw new AppError(TOO_MANY_ROWS, 400);
+      extraColumns = true;
+    }
+  }
+  range.e.r = Math.min(range.e.r, lastRow);
+  range.e.c = Math.min(range.e.c, lastColumn);
   const valueAt = (r, c) => {
     const cell = sheet[XLSX.utils.encode_cell({ r, c })];
     if (!cell || cell.t === 'z' || cell.v === undefined) return null;
@@ -283,6 +303,7 @@ export const rowsOfSheet = (sheet) => {
     Object.defineProperty(row, '__rowNum__', { value: r, enumerable: false });
     rows.push(row);
   }
+  Object.defineProperty(rows, 'extraColumns', { value: extraColumns, enumerable: false });
   return rows;
 };
 
@@ -294,7 +315,7 @@ export const readUnitFile = (buffer) => {
     throw new AppError('No pudimos leer el archivo. Usa el formato de importación en Excel', 400);
   }
   const rows = rowsOfSheet(workbook.Sheets[workbook.SheetNames[0]]);
-  if (countFilledRows(rows) > MAX_IMPORT_ROWS) throw new AppError('El archivo tiene más de 2.000 filas. Divídelo en varios archivos', 400);
+  if (countFilledRows(rows) > MAX_IMPORT_ROWS) throw new AppError(TOO_MANY_ROWS, 400);
   return rows;
 };
 
@@ -354,6 +375,8 @@ const planImport = async (scope, units, session) => {
       .select('name').session(session || null).lean()).map((p) => plain(p.name)))
     : new Set();
   const warnings = [];
+  // Rows whose owner without a document is already the owner of the unit: no new person, no homonym
+  const sameOwnerRows = new Set();
   const linksByUnit = new Map();
   for (const l of links) linksByUnit.set(String(l.unitId), [...(linksByUnit.get(String(l.unitId)) || []), l]);
   const linksOf = (unitId) => linksByUnit.get(String(unitId)) || [];
@@ -392,6 +415,7 @@ const planImport = async (scope, units, session) => {
     } else {
       person = owners.find((o) => plain(o.person.name) === plain(owner.name))?.person;
       byName = !!person;
+      if (byName) sameOwnerRows.add(row.row);
     }
     if (!person) {
       person = new Client({ ...base, name: owner.name });
@@ -422,7 +446,7 @@ const planImport = async (scope, units, session) => {
 
   const peopleCreated = [...changedPeople].filter((p) => p.isNew).length;
   return {
-    errors, warnings, save, counts: { created, updated, owners: newLinks.length, peopleCreated, peopleUpdated: changedPeople.size - peopleCreated },
+    errors, warnings, sameOwnerRows, save, counts: { created, updated, owners: newLinks.length, peopleCreated, peopleUpdated: changedPeople.size - peopleCreated },
   };
 };
 
@@ -439,7 +463,8 @@ const HAS_ERRORS = 'El archivo tiene errores. Corrígelos y vuelve a subirlo';
 export const importUnits = async (scope, rows, { dryRun, inTransaction, onSaved }) => {
   const { units, errors, warnings, totals } = parseUnitSheet(rows);
   const answer = (plan) => ({
-    dryRun: !!dryRun, errors: [...errors, ...(plan?.errors || [])].sort(byRow), warnings: unique([...warnings, ...(plan?.warnings || [])]).sort(byRow), totals, ...(plan?.counts || {}),
+    dryRun: !!dryRun, errors: [...errors, ...(plan?.errors || [])].sort(byRow), warnings: unique([...warnings, ...(plan?.warnings || [])])
+      .filter((w) => !(w.column === 'Propietario' && w.message.startsWith(HOMONYM) && plan?.sameOwnerRows.has(w.row))).sort(byRow), totals, ...(plan?.counts || {}),
   });
   if (dryRun) return answer(await planImport(scope, units));
   if (errors.length) throw new AppError(HAS_ERRORS, 400, answer());
