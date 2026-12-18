@@ -3,6 +3,14 @@
  * Based on the modules and actions defined in the system requirements.
  */
 export const PERMISSIONS = {
+  // CONJUNTOS: apartments, charges and payments of a residential complex
+  UNIDADES_VIEW: 'UNIDADES_VIEW',
+  UNIDADES_MANAGE: 'UNIDADES_MANAGE',
+  COBROS_VIEW: 'COBROS_VIEW', // See the charges and billing runs
+  COBROS_MANAGE: 'COBROS_MANAGE', // Create the concepts and issue the charges
+  RECAUDOS_VIEW: 'RECAUDOS_VIEW',
+  RECAUDOS_MANAGE: 'RECAUDOS_MANAGE', // Record and reverse payments, apart from issuing charges
+
   // LOTES
   LOTES_VIEW: 'LOTES_VIEW',
   LOTES_CREATE: 'LOTES_CREATE',
@@ -88,19 +96,32 @@ export const PERMISSIONS = {
  * Role to Permission Mapping
  * This is the ONLY place where you need to modify permissions for a role.
  */
+// Real estate admins take every permission but these: the platform ones and those of a residential complex
+const REAL_ESTATE_ADMIN_EXCLUDED = [
+  PERMISSIONS.CUOTAS_EDIT_PAID,
+  PERMISSIONS.CONFIG_SUPER,
+  PERMISSIONS.SYSTEM_LOGS,
+  PERMISSIONS.UNIDADES_VIEW,
+  PERMISSIONS.UNIDADES_MANAGE,
+  PERMISSIONS.COBROS_VIEW,
+  PERMISSIONS.COBROS_MANAGE,
+  PERMISSIONS.RECAUDOS_VIEW,
+  PERMISSIONS.RECAUDOS_MANAGE,
+];
+
 export const ROLE_PERMISSIONS = {
   superadmin: Object.values(PERMISSIONS),
   
   tenant_admin: [
-    ...Object.values(PERMISSIONS).filter(p => ![PERMISSIONS.CONFIG_SUPER, PERMISSIONS.SYSTEM_LOGS, PERMISSIONS.CUOTAS_EDIT_PAID].includes(p))
+    ...Object.values(PERMISSIONS).filter(p => !REAL_ESTATE_ADMIN_EXCLUDED.includes(p))
   ],
 
   company_admin: [
-    ...Object.values(PERMISSIONS).filter(p => ![PERMISSIONS.CONFIG_SUPER, PERMISSIONS.SYSTEM_LOGS, PERMISSIONS.CUOTAS_EDIT_PAID].includes(p))
+    ...Object.values(PERMISSIONS).filter(p => !REAL_ESTATE_ADMIN_EXCLUDED.includes(p))
   ],
 
   administrador: [
-    ...Object.values(PERMISSIONS).filter(p => ![PERMISSIONS.CONFIG_SUPER, PERMISSIONS.SYSTEM_LOGS, PERMISSIONS.CUOTAS_EDIT_PAID].includes(p))
+    ...Object.values(PERMISSIONS).filter(p => !REAL_ESTATE_ADMIN_EXCLUDED.includes(p))
   ],
 
   gerente: [
@@ -389,6 +410,12 @@ const RESIDENTIAL_ADMIN = [
   PERMISSIONS.EQUIPO_DELETE,
   PERMISSIONS.CONFIG_TENANT,
   PERMISSIONS.SYSTEM_AUDIT,
+  PERMISSIONS.UNIDADES_VIEW,
+  PERMISSIONS.UNIDADES_MANAGE,
+  PERMISSIONS.COBROS_VIEW,
+  PERMISSIONS.COBROS_MANAGE,
+  PERMISSIONS.RECAUDOS_VIEW,
+  PERMISSIONS.RECAUDOS_MANAGE,
 ];
 
 // Permissions of a residential complex: a set of its own, not a cut of the real estate one.
@@ -397,8 +424,22 @@ const ROLE_PERMISSIONS_BY_TYPE = {
   residential_complex: {
     tenant_admin: RESIDENTIAL_ADMIN,
     administrador: RESIDENTIAL_ADMIN,
-    contador: [PERMISSIONS.BANCOS_VIEW, PERMISSIONS.EQUIPO_VIEW, PERMISSIONS.SYSTEM_AUDIT],
-    auxiliar_cartera: [PERMISSIONS.BANCOS_VIEW],
+    contador: [
+      PERMISSIONS.BANCOS_VIEW,
+      PERMISSIONS.EQUIPO_VIEW,
+      PERMISSIONS.SYSTEM_AUDIT,
+      PERMISSIONS.UNIDADES_VIEW,
+      PERMISSIONS.COBROS_VIEW,
+      PERMISSIONS.RECAUDOS_VIEW,
+    ],
+    auxiliar_cartera: [
+      PERMISSIONS.BANCOS_VIEW,
+      PERMISSIONS.UNIDADES_VIEW,
+      PERMISSIONS.UNIDADES_MANAGE,
+      PERMISSIONS.COBROS_VIEW,
+      PERMISSIONS.RECAUDOS_VIEW,
+      PERMISSIONS.RECAUDOS_MANAGE,
+    ],
   },
 };
 

@@ -10,10 +10,13 @@ import {
   PERMISSIONS as P, ROLE_PERMISSIONS, TEAM_ROLES_BY_TYPE, hasPermission, canAssignRole,
 } from '../src/config/permissions.js';
 
+const COMPLEX_PERMISSIONS = [
+  'UNIDADES_VIEW', 'UNIDADES_MANAGE', 'COBROS_VIEW', 'COBROS_MANAGE', 'RECAUDOS_VIEW', 'RECAUDOS_MANAGE',
+];
 const SET_PERMISSIONS = {
-  tenant_admin: ['BANCOS_VIEW', 'BANCOS_MANAGE', 'BANCOS_DELETE', 'EQUIPO_VIEW', 'EQUIPO_MANAGE', 'EQUIPO_ROLES', 'EQUIPO_DELETE', 'CONFIG_TENANT', 'SYSTEM_AUDIT'],
-  contador: ['BANCOS_VIEW', 'EQUIPO_VIEW', 'SYSTEM_AUDIT'],
-  auxiliar_cartera: ['BANCOS_VIEW'],
+  tenant_admin: ['BANCOS_VIEW', 'BANCOS_MANAGE', 'BANCOS_DELETE', 'EQUIPO_VIEW', 'EQUIPO_MANAGE', 'EQUIPO_ROLES', 'EQUIPO_DELETE', 'CONFIG_TENANT', 'SYSTEM_AUDIT', ...COMPLEX_PERMISSIONS],
+  contador: ['BANCOS_VIEW', 'EQUIPO_VIEW', 'SYSTEM_AUDIT', 'UNIDADES_VIEW', 'COBROS_VIEW', 'RECAUDOS_VIEW'],
+  auxiliar_cartera: ['BANCOS_VIEW', 'UNIDADES_VIEW', 'UNIDADES_MANAGE', 'COBROS_VIEW', 'RECAUDOS_VIEW', 'RECAUDOS_MANAGE'],
 };
 SET_PERMISSIONS.administrador = SET_PERMISSIONS.tenant_admin;
 
@@ -34,6 +37,27 @@ describe('permissions by business type (pure)', () => {
       for (const permission of Object.values(P)) {
         expect(hasPermission(role, permission, 'residential_complex')).toBe(allowed.includes(permission));
       }
+    }
+  });
+
+  it('defines the six permissions of a residential complex', () => {
+    for (const name of COMPLEX_PERMISSIONS) expect(P[name]).toBe(name);
+  });
+
+  it('gives the new permissions to each residential role as the table says', () => {
+    const has = (role) => COMPLEX_PERMISSIONS.filter((p) => hasPermission(role, p, 'residential_complex'));
+    expect(has('tenant_admin')).toEqual(COMPLEX_PERMISSIONS);
+    expect(has('administrador')).toEqual(COMPLEX_PERMISSIONS);
+    expect(has('auxiliar_cartera')).toEqual(['UNIDADES_VIEW', 'UNIDADES_MANAGE', 'COBROS_VIEW', 'RECAUDOS_VIEW', 'RECAUDOS_MANAGE']);
+    expect(has('contador')).toEqual(['UNIDADES_VIEW', 'COBROS_VIEW', 'RECAUDOS_VIEW']);
+    expect(has('vendedor')).toEqual([]);
+    expect(has('superadmin')).toEqual(COMPLEX_PERMISSIONS);
+  });
+
+  it('no real estate role but superadmin has the new permissions', () => {
+    for (const role of Object.keys(ROLE_PERMISSIONS).filter((r) => r !== 'superadmin')) {
+      expect({ role, held: COMPLEX_PERMISSIONS.filter((p) => hasPermission(role, p)) }).toEqual({ role, held: [] });
+      expect({ role, held: COMPLEX_PERMISSIONS.filter((p) => hasPermission(role, p, 'real_estate')) }).toEqual({ role, held: [] });
     }
   });
 
