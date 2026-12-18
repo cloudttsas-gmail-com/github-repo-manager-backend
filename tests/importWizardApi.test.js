@@ -12,6 +12,8 @@ import Contract from '../src/models/Contract.js';
 import Lot from '../src/models/Lot.js';
 import AuditLog from '../src/models/AuditLog.js';
 import ImportProfile from '../src/models/ImportProfile.js';
+import ImportSnapshot from '../src/models/ImportSnapshot.js';
+import Quota from '../src/models/Quota.js';
 import { generateAccessToken } from '../src/utils/jwt.js';
 
 // Routes of the import wizard, step A (planes/2026-12-18-normalizacion-en-el-importador.md): the catalog,
@@ -23,9 +25,9 @@ const HEAD = ['ETAPA', 'MANZANA', 'LOTE', 'CONTRATOS', 'VALOR TOTAL', 'ASESOR', 
   '$ CUOTA #1', 'FECHA DE PAGO', 'CUOTA #1', 'METODO DE PAGO', '$ CUOTA #2', 'FECHA DE PAGO', 'CUOTA #2', 'METODO DE PAGO', 'NOTA INTERNA'];
 const row = (n) => [1, 'A', n, 'FIRMADO', 25000000, `Asesor ${n}`, 1020304050 + n, `Comprador Prueba ${n}`, 52345670 + n * 37, 3105550000 + n,
   850000, '05/02/2025', 850000, 'Efectivo', 850000, '05/03/2025', null, null, 'nota'];
-const book = (head = HEAD, sheet = 'MATRIZ') => {
+const book = (head = HEAD, sheet = 'MATRIZ', units = [1, 2, 3, 4]) => {
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([head, ...[1, 2, 3, 4].map((n) => row(n).slice(0, head.length))]), sheet);
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([head, ...units.map((n) => row(n).slice(0, head.length))]), sheet);
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 };
 
@@ -62,7 +64,7 @@ describe('Import wizard: columns, file and profile', () => {
   });
   afterAll(async () => {
     const own = { tenantId: org?.tenantId };
-    for (const Model of [ImportProfile, AuditLog, Client, Contract, Lot, UserCompany, User, Company]) await Model.deleteMany(own);
+    for (const Model of [ImportProfile, ImportSnapshot, AuditLog, Quota, Client, Contract, Lot, UserCompany, User, Company]) await Model.deleteMany(own);
     await Tenant.deleteMany({ _id: org?.tenantId });
     await UserAccount.deleteMany({ email: /importwizard\.test$/ });
   });
@@ -203,5 +205,114 @@ describe('Import wizard: columns, file and profile', () => {
     expect((await get('/profile', stranger)).status).toBe(404);
     for (const Model of [UserCompany, User, Company]) await Model.deleteMany({ tenantId: other.body.data.company.tenantId });
     await Tenant.deleteMany({ _id: other.body.data.company.tenantId });
+  });
+
+  // ---- step B: values, review and upload
+  const prepared = (path, body, { file = book(), query = '', token = org.token } = {}) => request(app).post(url(path, query))
+    .set('Authorization', `Bearer ${token}`).field('profile', JSON.stringify(body)).attach('file', file, 'matriz.xlsx');
+
+  test('the saved profile remembers what each word means and how dates are written', async () => {
+    // As a list: a word with a dot would be dropped as a key of a JSON body
+    const body = {
+      ...profileOf((await inspect()).body),
+      values: [{ field: 'unitState', key: 'LIBRE/VENDIDO', to: 'Vendido' }, { field: 'unitState', key: 'n.a.', to: '' }],
+      dates: { order: 'mdy' },
+    };
+    const saved = await save(body);
+    expect(saved.status).toBe(200);
+    expect(saved.body.profile).toMatchObject({ values: { unitState: { 'libre/vendido': 'Vendido', 'n.a.': '' } }, dates: { order: 'mdy' } });
+    const again = await inspect();
+    expect(again.body.profile).toMatchObject({ values: { unitState: { 'libre/vendido': 'Vendido', 'n.a.': '' } }, dates: { order: 'mdy' } });
+    expect((await save({ ...body, values: { unitState: { firmado: 'Vendido' } } })).body.profile.values).toEqual({ unitState: { firmado: 'Vendido' } });
+    expect((await save({ ...body, values: { unitState: { firmado: 'Regalado' } } })).status).toBe(400);
+    expect((await save({ ...body, values: [{ field: 'unitState', key: 'x', to: 'Regalado' }] })).status).toBe(400);
+    expect((await save({ ...body, values: { buyerName: { a: 'b' } } })).status).toBe(400);
+    expect((await save({ ...body, dates: { order: 'ymd' } })).status).toBe(400);
+    await save(profileOf((await inspect()).body));
+  });
+
+  test('preparing a file answers what would be imported and writes nothing', async () => {
+    const body = profileOf((await inspect()).body);
+    const values = await prepared('/prepare', body, { query: '&only=values' });
+    expect(values.status).toBe(200);
+    expect(Object.keys(values.body).sort()).toEqual(['success', 'values']);
+    expect(values.body.values.lists[0]).toMatchObject({ field: 'unitState', unresolved: 0 });
+    expect(values.body.values.lists[0].values[0]).toMatchObject({ key: 'firmado', rows: 4, to: 'Vendido', source: 'known' });
+
+    const res = await prepared('/prepare', body);
+    expect(res.status).toBe(200);
+    expect(res.body.result).toMatchObject({ rowsRead: 4, rowsOut: 4, sales: 4, buyers: 4, payments: 4, collected: 3400000 });
+    expect(res.body.cuadre.ok).toBe(true);
+    expect(res.body.preview).toMatchObject({ total: 4 });
+    expect(res.body.preview.rows[0].row).toBe(2);
+    expect(res.body.import).toMatchObject({ ok: true, errors: [] });
+    expect(res.body.import.summary).toMatchObject({ totalRows: 4, lotsCreated: 4, contractsCreated: 4, paymentsRegistered: 4 });
+    expect(await Lot.countDocuments({ companyId: org.companyId })).toBe(0);
+    expect(await ImportSnapshot.countDocuments({ companyId: org.companyId })).toBe(0);
+  });
+
+  test('a file that does not match what the request says is refused in plain words', async () => {
+    const body = profileOf((await inspect()).body);
+    const moved = await prepared('/prepare', body, { file: book(['No.', ...HEAD]) });
+    expect(moved.status).toBe(400);
+    expect(moved.body.message).toMatch(/ya no está donde se emparejó/);
+    const { unit, ...withoutUnit } = body.fields;
+    const missing = await prepared('/prepare', { ...body, fields: withoutUnit });
+    expect(missing.status).toBe(400);
+    expect(missing.body.message).toMatch(/Falta emparejar LOTE/);
+    expect((await request(app).post(url('/prepare')).set('Authorization', `Bearer ${org.token}`).attach('file', book(), 'matriz.xlsx')).status).toBe(400);
+    expect((await prepared('/prepare', body, { token: 'nope' })).status).toBe(401);
+  });
+
+  test('the normalized file downloads in the Operix template, named by project, use and day', async () => {
+    const res = await prepared('/prepared/download', profileOf((await inspect()).body)).buffer(true).parse((response, done) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('end', () => done(null, Buffer.concat(chunks)));
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers['content-disposition']).toMatch(/filename="COMPANY-WIZARD-\d+-NORMALIZADO-\d{1,2}[a-z]{3}\.xlsx"/);
+    const sheet = XLSX.read(res.body, { type: 'buffer' });
+    const rows = XLSX.utils.sheet_to_json(sheet.Sheets[sheet.SheetNames[0]], { header: 1, defval: null });
+    expect(rows[0].slice(1, 4)).toEqual(['ETAPA', 'MANZANA', 'LOTE']);
+    expect(rows[1][0]).toBe(2);
+    expect(rows).toHaveLength(5);
+  });
+
+  test('the prepared file is imported by the importer of always, and leaves the photo of each unit', async () => {
+    const file = book(HEAD, 'MATRIZ', [1, 2, 3, 2]);
+    const body = profileOf((await inspect(file)).body);
+    const res = await prepared('/prepared', body, { file, query: `&requestId=wizard-${stamp}` });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ success: true, rows: { read: 4, sent: 3, leftOut: 1 } });
+    expect(res.body.summary).toMatchObject({ lotsCreated: 3, contractsCreated: 3, paymentsRegistered: 3 });
+    expect(await Lot.countDocuments({ companyId: org.companyId })).toBe(3);
+    const contract = await Contract.findOne({ companyId: org.companyId }).populate('client');
+    expect(contract.observations).toBe('NOTA INTERNA: nota');
+    expect(await Quota.countDocuments({ companyId: org.companyId, status: 'pagado' })).toBe(3);
+
+    const photos = await ImportSnapshot.find({ companyId: org.companyId }).sort({ row: 1 }).lean();
+    expect(photos.map((p) => p.row)).toEqual([2, 3, 4]);
+    expect(photos[0]).toMatchObject({ file: 'matriz.xlsx', tenantId: expect.anything() });
+    expect(Object.fromEntries(photos[0].cells)).toMatchObject({ LOTE: '1', 'ESTADO DEL LOTE': 'Vendido', 'CUOTA #1': 850000 });
+    expect(photos[0].hash).toMatch(/^[0-9a-f]{40}$/);
+
+    // The same request again answers the first import; a new one replaces the photos, never doubles them
+    const repeated = await prepared('/prepared', body, { file, query: `&requestId=wizard-${stamp}` });
+    expect(repeated.body.summary).toEqual(res.body.summary);
+    await prepared('/prepared', body, { file, query: `&requestId=wizard-${stamp}-2` });
+    expect(await ImportSnapshot.countDocuments({ companyId: org.companyId })).toBe(3);
+    const audit = await AuditLog.findOne({ tenantId: org.tenantId, action: 'IMPORT_PORTFOLIO' }).sort({ createdAt: -1 }).lean();
+    expect(audit.details).toMatchObject({ wizard: true, rowsRead: 4, rowsLeftOut: 1 });
+  });
+
+  test('the importer of the template leaves its photo too', async () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['ETAPA', 'MANZANA', 'LOTE', 'ESTADO DEL LOTE'], [9, 'Z', 1, 'Disponible'], [9, 'Z', 2, 'Disponible']]), 'Plantilla');
+    const res = await request(app).post(url('/excel')).set('Authorization', `Bearer ${org.token}`)
+      .attach('file', XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), { filename: 'plantilla.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    expect(res.status).toBe(200);
+    const photos = await ImportSnapshot.find({ companyId: org.companyId, file: 'plantilla.xlsx' }).sort({ row: 1 }).lean();
+    expect(photos.map((p) => p.row)).toEqual([2, 3]);
   });
 });

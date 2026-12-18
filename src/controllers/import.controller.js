@@ -13,6 +13,7 @@ import UserCompany from '../models/UserCompany.js';
 import { stageLabel } from '../services/legalFollowUp.service.js';
 import { pauseForImport } from '../services/importReview.service.js';
 import { recordImportIssues } from '../services/importIssues.service.js';
+import { saveImportSnapshot } from '../services/importSnapshot.service.js';
 import { ISSUE_KINDS } from '../models/ImportIssue.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
@@ -388,10 +389,19 @@ export const importCorrectedRow = (req, { rowData, rowNumber, fileName }) => {
 };
 
 /**
- * Imports a workbook into the active project (see importExcel). `firstRow` is the number of the first
- * data row in the original file. Returns { status, body }: the answer of the request.
+ * Imports the workbook the import wizard built from a client's own file (importNormalize.service.js).
+ * `rowNumbers` says which row of that file each row of the workbook comes from, so every message
+ * names the row the person sees in their spreadsheet.
  */
-async function importWorkbook(req, { workbook, fileName, dryRun = false, createClientsWithoutName = true, pauseNotices = true, firstRow = 2 }) {
+export const importPreparedWorkbook = (req, { workbook, rowNumbers, fileName, dryRun = false, pauseNotices = true }) => (
+  importWorkbook(req, { workbook, rowNumbers, fileName, dryRun, pauseNotices }));
+
+/**
+ * Imports a workbook into the active project (see importExcel). `firstRow` is the number of the first
+ * data row in the original file; `rowNumbers`, when the rows are not consecutive there, the number of
+ * each one. Returns { status, body }: the answer of the request.
+ */
+async function importWorkbook(req, { workbook, fileName, dryRun = false, createClientsWithoutName = true, pauseNotices = true, firstRow = 2, rowNumbers }) {
   const { tenantId, companyId } = req.user;
   const company = await Company.findById(companyId).select('name propertyType');
   if (!company) {
@@ -511,7 +521,11 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
   // For the review of the import: the lot of each row, who the file says bought it, and the rows left out
   const readRows = new Map();
   // The row as [header, value] pairs, to finish it in «Revisión de datos» without going back to the file
-  const rowDataOf = (rowNum) => Object.entries(data[rowNum - firstRow] || {}).filter(([, value]) => !isBlank(value));
+  const rowNumberOf = (i) => rowNumbers?.[i] ?? firstRow + i;
+  const rowIndex = new Map(data.map((_, i) => [rowNumberOf(i), i]));
+  const rowDataOf = (rowNum) => Object.entries(data[rowIndex.get(rowNum)] || {}).filter(([, value]) => !isBlank(value));
+  // The rows that get in, by unit: the photo the next file of the project is compared with
+  const importedRows = [];
   const fileBuyers = [];
   const specialIssues = [];
   const leaveOut = (kind, rowNum, message, extra = {}) => {
@@ -524,7 +538,7 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
   // Process each row of the Excel file
   for (let i = 0; i < data.length; i++) {
     const row = data[i];
-    const rowNum = firstRow + i;
+    const rowNum = rowNumberOf(i);
     const excelRowId = getValMulti(row, 'No.', '#') || rowNum;
 
     try {
@@ -619,6 +633,7 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
             'el lote quedó Vendido, pero sin comprador ni contrato: no traía cédula ni pagos');
         }
         summary.rowsProcessed++;
+        importedRows.push({ row: rowNum, unitKey: unitKey || lotKey });
         continue;
       }
 
@@ -707,6 +722,7 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
       }
 
       summary.rowsProcessed++;
+      importedRows.push({ row: rowNum, unitKey: unitKey || lotKey });
     } catch (err) {
       console.error(`Error processing row ${rowNum}:`, stackForLog(err));
       errors.push(`Fila ${rowNum}: ${err.message}`);
@@ -794,6 +810,15 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
     await recordImportIssues({ tenantId, companyId, file: fileName, errors, warnings, rows: readRows, rowDataOf, buyers: fileBuyers, special: specialIssues });
   } catch (issuesError) {
     console.error('[IMPORT] The issues of the file were not saved:', errorForLog(issuesError));
+  }
+
+  // The photo of what got in, for the next file of the project. The import is already saved: a failure here only loses the photo
+  try {
+    await saveImportSnapshot({
+      tenantId, companyId, file: fileName, importedAt, actor: actorOf(req), rows: importedRows.map((r) => ({ ...r, cells: rowDataOf(r.row) })),
+    });
+  } catch (snapshotError) {
+    console.error('[IMPORT] The photo of the imported rows was not saved:', errorForLog(snapshotError));
   }
 
   return {
