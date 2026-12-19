@@ -200,8 +200,10 @@ describe('Complex payments, late interest and credit', () => {
     expect(payment).toMatchObject({ creditRemaining: 200000 });
     expect(payment.applied).toHaveLength(2);
 
-    // A month with a payment cannot be voided
-    expect((await post(`/runs/${dec._id}/void`, { reason: 'Error' })).body.message).toBe(PAY_FIRST);
+    // November was paid with real money: its month cannot be voided, and the answer names the receipt
+    const blocked = await post(`/runs/${nov._id}/void`, { reason: 'Error' });
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.body.message).toBe(`${PAY_FIRST} (recibo ${payment.receiptNumber})`);
 
     const reversed = await post(`/payments/${payment._id}/reverse`, { reason: 'Cheque sin fondos' });
     expect(reversed.statusCode).toBe(200);
@@ -353,5 +355,136 @@ describe('Complex payments, late interest and credit', () => {
     expect((await Company.findById(ctx.company._id).lean()).interestPolicy.late.graceDays).toBe(5);
     const refused = await request(app).put(`/api/interest/policy?${q()}`).set(ctx.viewer).send({ scope: 'project', policy: { late: { graceDays: 1 } } });
     expect(refused.statusCode).toBe(403);
+  });
+
+  // ---------------------------------------------------------------- credit, voids and new debt
+
+  const monthlyAdministration = (from = '2026-11') => ChargeConcept.create({
+    ...base(), name: 'Administración', kind: 'ordinary', rates: [{ from, amountMode: 'equal', equalAmount: 400000 }], startsOn: from, dueDay: 10,
+  });
+  const issueMonth = async (period) => {
+    const run = await draftRun(scope(), period);
+    return issueRun(scope(), run._id);
+  };
+  const paymentOf = (res) => UnitPayment.findById(res.body.data.payment._id).lean();
+
+  it('voiding a month paid only by credit gives the credit back, and issuing it again uses it again', async () => {
+    const [unit] = ctx.units;
+    await monthlyAdministration();
+    const res = await pay(unit, 1000000, '2026-11-01');
+    expect(res.body.data.payment.creditRemaining).toBe(1000000);
+    const nov = await issueMonth('2026-11');
+    const novCharge = await Charge.findOne({ runId: nov._id, unitId: unit._id }).lean();
+    expect(novCharge).toMatchObject({ paidAmount: 400000, status: 'paid' });
+    expect((await paymentOf(res)).creditRemaining).toBe(600000);
+
+    const voided = await post(`/runs/${nov._id}/void`, { reason: 'Se emitió con el valor equivocado' });
+    expect(voided.statusCode).toBe(200);
+    expect(await Charge.findById(novCharge._id).lean()).toMatchObject({
+      status: 'voided', paidAmount: 0, interestPaid: 0, discountApplied: 0,
+    });
+    const back = await paymentOf(res);
+    expect(back.creditRemaining).toBe(1000000);
+    expect(back.applied).toHaveLength(0);
+    const audit = await AuditLog.findOne({ action: 'VOID_BILLING_RUN', targetId: String(nov._id) }).lean();
+    expect(audit.details.creditRestored).toEqual([
+      expect.objectContaining({ paymentId: String(res.body.data.payment._id), unitId: String(unit._id), amount: 400000 }),
+    ]);
+
+    const again = await issueMonth('2026-11');
+    expect(await Charge.findOne({ runId: again._id, unitId: unit._id }).lean()).toMatchObject({ paidAmount: 400000, status: 'paid' });
+    expect((await paymentOf(res)).creditRemaining).toBe(600000);
+  });
+
+  it('a fine on a unit with credit is paid at once, with no interest, and the unit is not overdue', async () => {
+    usury(highUsury);
+    await Company.updateOne({ _id: ctx.company._id }, { $set: { interestPolicy: twoPercent } });
+    const [unit] = ctx.units;
+    const res = await pay(unit, 500000, '2026-11-01');
+    const fine = await post('/charges', {
+      requestId: nextId(), unitIds: [String(unit._id)], kind: 'fine', conceptName: 'Multa por ruido', amount: 300000, dueDate: '2026-11-05',
+    });
+    expect(fine.statusCode).toBe(201);
+    // The answer already shows it paid
+    expect(fine.body.data.charges[0]).toMatchObject({ paidAmount: 300000, status: 'paid' });
+    const saved = await Charge.findById(fine.body.data.charges[0]._id).lean();
+    expect(saved).toMatchObject({ paidAmount: 300000, interestPaid: 0, status: 'paid' });
+    const payment = await paymentOf(res);
+    expect(payment.creditRemaining).toBe(200000);
+    expect(payment.applied).toEqual([expect.objectContaining({ chargeId: saved._id, capital: 300000, interest: 0, fromCredit: true })]);
+    expect(await AuditLog.exists({ action: 'APPLY_UNIT_CREDIT', targetId: String(payment._id) })).toBeTruthy();
+    const overdue = await get('/reports/overdue');
+    expect(overdue.body.data.unitsOverdue).toBe(0);
+    expect((await get('/summary')).body.data.unitsOverdue).toBe(0);
+
+    // A charge paid only by credit can be voided: the credit comes back
+    const voided = await post(`/charges/${saved._id}/void`, { reason: 'La multa se anuló en asamblea' });
+    expect(voided.statusCode).toBe(200);
+    expect(await Charge.findById(saved._id).lean()).toMatchObject({ status: 'voided', paidAmount: 0 });
+    const back = await paymentOf(res);
+    expect(back.creditRemaining).toBe(500000);
+    expect(back.applied).toHaveLength(0);
+    const audit = await AuditLog.findOne({ action: 'VOID_CHARGE', targetId: String(saved._id) }).lean();
+    expect(audit.details.creditRestored).toEqual([expect.objectContaining({ paymentId: String(payment._id), amount: 300000 })]);
+  });
+
+  it('a month with one charge paid with real money is not voided: it names the receipt and changes nothing', async () => {
+    const [unit, unit2] = ctx.units;
+    await monthlyAdministration();
+    const credit = await pay(unit2, 400000, '2026-11-01');
+    const nov = await issueMonth('2026-11');
+    const real = await pay(unit, 400000, '2026-11-05');
+    const receipt = real.body.data.payment.receiptNumber;
+    const res = await post(`/runs/${nov._id}/void`, { reason: 'Error' });
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toBe(`${PAY_FIRST} (recibo ${receipt})`);
+    expect(await Charge.countDocuments({ runId: nov._id, status: 'voided' })).toBe(0);
+    expect(await Charge.findOne({ runId: nov._id, unitId: unit2._id }).lean()).toMatchObject({ paidAmount: 400000, status: 'paid' });
+    expect((await paymentOf(credit)).creditRemaining).toBe(0);
+    const one = await post(`/charges/${(await Charge.findOne({ runId: nov._id, unitId: unit._id }).lean())._id}/void`, { reason: 'Error' });
+    expect(one.statusCode).toBe(409);
+    expect(one.body.message).toBe(`${PAY_FIRST} (recibo ${receipt})`);
+  });
+
+  it('a reversal that reopens January is paid at once by the credit of another payment', async () => {
+    const [, unit] = ctx.units;
+    const jan = await charge(unit, { due: '2026-10-10' });
+    const a = await pay(unit, 400000, '2026-10-05');
+    const b = await pay(unit, 500000, '2026-10-06');
+    expect(b.body.data.payment.creditRemaining).toBe(500000);
+    const reversed = await post(`/payments/${a.body.data.payment._id}/reverse`, { reason: 'Consignación devuelta' });
+    expect(reversed.statusCode).toBe(200);
+    expect(await reload(jan)).toMatchObject({ paidAmount: 400000, status: 'paid' });
+    const paymentB = await paymentOf(b);
+    expect(paymentB.creditRemaining).toBe(100000);
+    expect(paymentB.applied).toEqual([expect.objectContaining({ chargeId: jan._id, capital: 400000, fromCredit: true })]);
+    const audit = await AuditLog.findOne({ action: 'REVERSE_UNIT_PAYMENT', targetId: String(a.body.data.payment._id) }).lean();
+    expect(audit.details.creditUsed).toBe(400000);
+  });
+
+  it('an opening balance turned into a charge is paid at once by the unit credit', async () => {
+    const [unit] = ctx.units;
+    const res = await pay(unit, 300000, '2026-11-01');
+    await PropertyUnit.updateOne({ _id: unit._id }, { $set: { openingBalance: { amount: 250000, dueDate: noon('2026-09-30') }, openingBalanceChargeId: null } });
+    await monthlyAdministration('2027-01');
+    await draftRun(scope(), '2027-01');
+    expect(await Charge.findOne({ unitId: unit._id, origin: 'opening_balance' }).lean()).toMatchObject({ paidAmount: 250000, status: 'paid' });
+    expect((await paymentOf(res)).creditRemaining).toBe(50000);
+    await PropertyUnit.updateOne({ _id: unit._id }, { $set: { openingBalance: null, openingBalanceChargeId: null } });
+  });
+
+  it('the preview refuses an inactive unit as registering does', async () => {
+    const [unit] = ctx.units;
+    await PropertyUnit.updateOne({ _id: unit._id }, { $set: { status: 'inactive' } });
+    const preview = await post('/payments/preview', { unitId: String(unit._id), amount: 1000, paidAt: '2026-11-20' });
+    const register = await pay(unit, 1000, '2026-11-20');
+    expect(preview.statusCode).toBe(409);
+    expect(preview.body.message).toBe(register.body.message);
+  });
+
+  it('the statement refuses a day that does not exist', async () => {
+    const [unit] = ctx.units;
+    expect((await get(`/units/${unit._id}/statement`, '&from=2026-02-30')).statusCode).toBe(400);
+    expect((await get(`/units/${unit._id}/statement`, '&from=2026-02-28')).statusCode).toBe(200);
   });
 });

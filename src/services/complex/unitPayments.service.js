@@ -16,7 +16,9 @@ import { interestPolicyOf } from '../interestPolicy.service.js';
 import { findUnit, scopeOf, textOf } from './units.service.js';
 import { inTransaction } from './residents.service.js';
 import { unitLabel } from './concepts.service.js';
-import { convertOpeningBalances, openingBalanceChargesOf, setCreditApplier } from './billingRuns.service.js';
+import {
+  PAY_FIRST, convertOpeningBalances, openingBalanceChargesOf, setCreditHooks,
+} from './billingRuns.service.js';
 import { chargeInterest, datedPayments, dayOf } from './chargeInterest.service.js';
 import { allocate, overdueOn } from './paymentAllocation.service.js';
 
@@ -24,7 +26,8 @@ import { allocate, overdueOn } from './paymentAllocation.service.js';
  * Payments of the units of a residential complex. A payment is applied when it is registered
  * (paymentAllocation.service.js): interest and then capital, from the oldest charge to the newest,
  * with the late interest of each charge on the payment's date (chargeInterest.service.js). What is
- * left over is credit, used when the next month is issued. Every change to a unit's charges runs in a
+ * left over is credit, used at once whenever the unit has something to pay (a month issued, a manual
+ * charge or fine, an opening balance turned into a charge, a reversal that reopens charges). Every change to a unit's charges runs in a
  * transaction whose first write bumps the unit's `paymentLock`: two payments (or a payment and the
  * credit of an issue) of the same unit conflict and run one after the other, so a charge is never paid
  * twice. A repeated request (`requestId`) is a 409. A payment is reversed, never deleted.
@@ -98,6 +101,8 @@ export const interestTerms = async (scope) => {
     late: policy.late, usuryRates, rules: graceRules(scope.companyId), monthGraceUntil: company?.complexBilling?.monthGraceUntil || null,
   };
 };
+
+const inactiveMessage = (unit) => `${unitLabel(unit)} está inactivo: no se le pueden registrar pagos`;
 
 /** First write of every transaction that changes a unit's charges: serializes them. */
 const lockUnit = async (scope, unitId, session) => {
@@ -212,6 +217,7 @@ const checkFirst = (firstChargeIds, open) => {
 export const previewPayment = async (scope, body) => {
   const input = readPayment(body, { register: false });
   const unit = await findUnit(scope, input.unitId);
+  if (unit.status !== 'active') throw new AppError(inactiveMessage(unit), 409);
   const terms = await interestTerms(scope);
   const ledger = await ledgerOf(scope, unit._id);
   const charges = [...ledger.charges, ...openingBalanceChargesOf(scope, [unit.toObject()])];
@@ -252,7 +258,7 @@ export const registerPayment = async (scope, body, { audit } = {}) => {
   try {
     return await inTransaction(async (session) => {
       const locked = await lockUnit(scope, unit._id, session);
-      if (locked.status !== 'active') throw new AppError(`${unitLabel(locked)} está inactivo: no se le pueden registrar pagos`, 409);
+      if (locked.status !== 'active') throw new AppError(inactiveMessage(locked), 409);
       const { charges, payments } = await ledgerOf(scope, unit._id, session);
       const plan = planPayment({ charges, payments, terms, ...input });
       checkFirst(input.firstChargeIds, plan.open);
@@ -346,10 +352,12 @@ const recheckDiscounts = async (scope, payment, entries, terms, session) => {
  * Reverses a payment, with a reason: every entry it applied (its own and those of its credit) is
  * taken back, so those charges owe again, and its credit is gone. A charge left unsettled loses its
  * early payment discount, also the one another payment earned on it, and the discounts that needed the
- * unit up to date are judged again (recheckDiscounts). A reversed payment is a 409.
- * `audit(session, payment, details)` logs it inside the transaction.
+ * unit up to date are judged again (recheckDiscounts). The charges it reopens are paid at once by the
+ * credit of the unit's other payments, oldest first (`creditUsed` in the audit). A reversed payment is
+ * a 409. `audit(session, payment, details)` logs it inside the transaction; `onCreditApplied` each use
+ * of credit.
  */
-export const reversePayment = async (scope, paymentId, { reason, audit } = {}) => {
+export const reversePayment = async (scope, paymentId, { reason, audit, onCreditApplied } = {}) => {
   const why = textOf(reason, 'El motivo', 500);
   if (!why) throw new AppError('Escribe por qué reversas el pago', 400);
   if (!mongoose.isValidObjectId(paymentId)) throw new AppError(PAYMENT_NOT_FOUND, 404);
@@ -391,6 +399,8 @@ export const reversePayment = async (scope, paymentId, { reason, audit } = {}) =
       status: 'reversed', creditRemaining: 0, reversedAt: new Date(), reversedBy: actorOf(scope), reverseReason: why,
     });
     await payment.save({ session });
+    // What it reopened is new debt: the credit of the unit's other payments pays it
+    const creditUsed = await applyUnitCredit(scope, [payment.unitId], session, { audit: onCreditApplied, terms });
     await audit?.(session, payment, {
       unitId: idOf(payment.unitId),
       amount: payment.amount,
@@ -399,6 +409,7 @@ export const reversePayment = async (scope, paymentId, { reason, audit } = {}) =
       undone: entries.map((e) => ({ chargeId: idOf(e.chargeId), capital: e.capital, interest: e.interest, discount: e.discount, fromCredit: !!e.fromCredit })),
       creditReturned,
       discountsRemoved,
+      creditUsed,
     });
     return payment.toObject();
   });
@@ -420,10 +431,76 @@ const systemCreditAudit = (scope) => (session, payment, details) => AuditLog.cre
 }], { session });
 
 /**
- * Uses the credit of the units of an issued month (`runId`): for each unit with credit, from its
- * oldest payment to its newest, the credit pays the unit's open charges as a payment made today
- * would (interest, then capital, oldest first), as new entries of that payment (`fromCredit`). Safe
- * to run again (a resumed issue): each unit runs in its own transaction from what is left, so a credit
+ * Uses the credit of one unit, inside `session` (the unit is locked first): from its oldest payment to
+ * its newest, the credit pays the unit's open charges as a payment made today would (interest on the
+ * real day, then capital, oldest first), as new entries of that payment (`fromCredit`, and `runId` when
+ * a month's issue applies it). The discount is judged as of when the money was there for that charge:
+ * the payment's day, or the day the charge was created if it came later. Idempotent: it only uses what
+ * credit is left on what is still open. Answers the pesos used.
+ */
+const useUnitCredit = async (scope, unitId, session, { terms, runId = null, log }) => {
+  await lockUnit(scope, unitId, session);
+  const { charges, payments } = await ledgerOf(scope, unitId, session);
+  const today = bogotaYmd();
+  const at = new Date();
+  let used = 0;
+  for (const payment of payments.filter((p) => p.creditRemaining > 0)) {
+    const paidOn = dayOf(payment.paidAt);
+    const discountOnOf = (c) => {
+      const created = c.createdAt ? dayOf(c.createdAt) : today;
+      return created > paidOn ? created : paidOn;
+    };
+    const plan = planPayment({
+      charges, payments, terms, amount: payment.creditRemaining, paidDay: today, discountOnOf,
+    });
+    if (!plan.applied.length) break;
+    await writeEntries(scope, charges, plan.applied, session);
+    const entries = plan.applied.map((e) => ({
+      ...e, at, fromCredit: true, ...(runId ? { runId } : {}),
+    }));
+    const { matchedCount } = await UnitPayment.updateOne(
+      {
+        _id: payment._id, ...scopeOf(scope), status: 'approved', creditRemaining: payment.creditRemaining,
+      },
+      { $push: { applied: { $each: entries } }, $set: { creditRemaining: plan.credit } },
+      { session },
+    );
+    if (matchedCount !== 1) throw new AppError(CHANGED, 409);
+    const spent = payment.creditRemaining - plan.credit;
+    used += spent;
+    payment.applied = [...payment.applied, ...entries];
+    await log(session, payment, {
+      unitId: idOf(unitId), runId: runId ? idOf(runId) : null, used: spent, creditRemaining: plan.credit,
+      applied: plan.applied.map((e) => ({ ...e, chargeId: idOf(e.chargeId) })),
+    });
+    payment.creditRemaining = plan.credit;
+  }
+  return used;
+};
+
+/**
+ * Uses the credit of `unitIds` on their open charges, inside `session` (useUnitCredit), for the units
+ * that have credit: what a new debt (a manual charge or fine, an opening balance, a reversal that
+ * reopens charges) calls in its own transaction. Answers the pesos used. `audit(session, payment,
+ * details)` logs each payment's use (the system by default).
+ */
+export const applyUnitCredit = async (scope, unitIds, session, { audit, terms } = {}) => {
+  const ids = [...new Set(listOf(unitIds).map(idOf))];
+  if (!ids.length) return 0;
+  const withCredit = await UnitPayment.distinct('unitId', {
+    ...scopeOf(scope), unitId: { $in: ids }, status: 'approved', creditRemaining: { $gt: 0 },
+  }).session(session);
+  if (!withCredit.length) return 0;
+  const conditions = terms || await interestTerms(scope);
+  const log = audit || systemCreditAudit(scope);
+  let used = 0;
+  for (const unitId of withCredit.map(idOf).sort()) used += await useUnitCredit(scope, unitId, session, { terms: conditions, log });
+  return used;
+};
+
+/**
+ * Uses the credit of the units of an issued month (`runId`), each unit in its own transaction
+ * (useUnitCredit). Safe to run again (a resumed issue): each unit runs from what is left, so a credit
  * is never used twice. Only while the month is issuing or issued: the transaction writes the run
  * while it is issuing, so a void of the month at the same time conflicts with it. Answers the pesos
  * of credit used. `audit(session, payment, details)` logs each payment's use.
@@ -444,47 +521,71 @@ export const applyCredits = async (scope, { runId, unitIds, audit } = {}) => {
     used += await inTransaction(async (session) => {
       const issuing = await BillingRun.findOneAndUpdate({ _id: runId, ...scopeOf(scope), status: 'issuing' }, { $set: { issuingAt: new Date() } }, { session }).lean();
       if (!issuing && !(await BillingRun.exists({ _id: runId, ...scopeOf(scope), status: 'issued' }).session(session))) return 0;
-      await lockUnit(scope, unitId, session);
-      const { charges, payments } = await ledgerOf(scope, unitId, session);
-      const today = bogotaYmd();
-      const at = new Date();
-      let usedHere = 0;
-      for (const payment of payments.filter((p) => p.creditRemaining > 0)) {
-        // Interest on the real day; the discount as of when the money was there for that charge: the
-        // payment's day, or the day the charge was created if it came later
-        const paidOn = dayOf(payment.paidAt);
-        const discountOnOf = (c) => {
-          const created = c.createdAt ? dayOf(c.createdAt) : today;
-          return created > paidOn ? created : paidOn;
-        };
-        const plan = planPayment({
-          charges, payments, terms, amount: payment.creditRemaining, paidDay: today, discountOnOf,
-        });
-        if (!plan.applied.length) break;
-        await writeEntries(scope, charges, plan.applied, session);
-        const entries = plan.applied.map((e) => ({ ...e, at, fromCredit: true, runId }));
-        const { matchedCount } = await UnitPayment.updateOne(
-          { _id: payment._id, status: 'approved', creditRemaining: payment.creditRemaining },
-          { $push: { applied: { $each: entries } }, $set: { creditRemaining: plan.credit } },
-          { session },
-        );
-        if (matchedCount !== 1) throw new AppError(CHANGED, 409);
-        const spent = payment.creditRemaining - plan.credit;
-        usedHere += spent;
-        payment.applied = [...payment.applied, ...entries];
-        await log(session, payment, {
-          unitId: idOf(unitId), runId: idOf(runId), used: spent, creditRemaining: plan.credit,
-          applied: plan.applied.map((e) => ({ ...e, chargeId: idOf(e.chargeId) })),
-        });
-        payment.creditRemaining = plan.credit;
-      }
-      return usedHere;
+      return useUnitCredit(scope, unitId, session, { terms, runId, log });
     });
   }
   return used;
 };
 
-setCreditApplier(applyCredits);
+const receiptsText = (payments) => {
+  const numbers = [...new Set(payments.map((p) => p.receiptNumber).filter(Boolean))];
+  if (!numbers.length) return PAY_FIRST;
+  if (numbers.length === 1) return `${PAY_FIRST} (recibo ${numbers[0]})`;
+  return `${PAY_FIRST} (recibos ${numbers.slice(0, -1).join(', ')} y ${numbers[numbers.length - 1]})`;
+};
+
+/**
+ * Before `charges` are voided, inside `session`: what the units' credit paid on them (`fromCredit`
+ * entries, whichever month or change applied them) is taken off the charges and pulled from its
+ * payment, and that credit comes back. A charge with money paid on it (an entry that is not credit) is
+ * a 409 that names its receipts: that payment is reversed first. Each unit is locked first. Answers
+ * `[{ paymentId, receiptNumber, unitId, amount, discount, chargeIds }]`, the credit given back.
+ */
+export const takeBackCredit = async (scope, charges, session) => {
+  const ids = charges.map((c) => c._id);
+  const wanted = new Set(ids.map(idOf));
+  const onCharges = (payment) => listOf(payment.applied).filter((e) => wanted.has(idOf(e.chargeId)));
+  const paymentsOn = () => UnitPayment.find({ ...scopeOf(scope), status: 'approved', 'applied.chargeId': { $in: ids } })
+    .sort({ paidAt: 1, createdAt: 1, _id: 1 }).session(session).lean();
+  const refuseMoney = (payments) => {
+    const withMoney = payments.filter((p) => onCharges(p).some((e) => !e.fromCredit));
+    if (withMoney.length) throw new AppError(receiptsText(withMoney), 409);
+  };
+  refuseMoney(await paymentsOn());
+  for (const unitId of [...new Set(charges.map((c) => idOf(c.unitId)))].sort()) await lockUnit(scope, unitId, session);
+  // Read again after the locks: nothing changes these payments' entries meanwhile
+  const payments = await paymentsOn();
+  refuseMoney(payments);
+  const live = await Charge.find({ _id: { $in: ids }, ...scopeOf(scope) }).session(session).lean();
+  const restored = [];
+  for (const payment of payments) {
+    const entries = onCharges(payment);
+    if (!entries.length) continue;
+    await writeEntries(scope, live, entries, session, -1);
+    const amount = entries.reduce((sum, e) => sum + e.capital + e.interest, 0);
+    const { matchedCount } = await UnitPayment.updateOne(
+      {
+        _id: payment._id, ...scopeOf(scope), status: 'approved', creditRemaining: payment.creditRemaining,
+      },
+      { $pull: { applied: { fromCredit: true, chargeId: { $in: ids } } }, $inc: { creditRemaining: amount } },
+      { session },
+    );
+    if (matchedCount !== 1) throw new AppError(CHANGED, 409);
+    restored.push({
+      paymentId: idOf(payment._id),
+      receiptNumber: payment.receiptNumber || null,
+      unitId: idOf(payment.unitId),
+      amount,
+      discount: entries.reduce((sum, e) => sum + e.discount, 0),
+      chargeIds: [...new Set(entries.map((e) => idOf(e.chargeId)))],
+    });
+  }
+  // Anything still applied came from nowhere this can give back (written by hand): reverse it first
+  if (live.some((c) => c.paidAmount > 0 || c.interestPaid > 0 || c.discountApplied > 0)) throw new AppError(PAY_FIRST, 409);
+  return restored;
+};
+
+setCreditHooks({ applyCredits, applyUnitCredit, takeBackCredit });
 
 // ---------------------------------------------------------------- list
 

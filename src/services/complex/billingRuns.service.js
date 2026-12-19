@@ -129,7 +129,8 @@ export const openingBalanceChargesOf = (scope, units, contacts = new Map()) => u
 /**
  * Turns the opening balance of each unit that has one into a charge, once (openingBalanceChargesOf).
  * The unit keeps the charge's id in the same transaction; the conditional update and the Charge index
- * make it exactly once even with several runs at the same time. Answers how many it created.
+ * make it exactly once even with several runs at the same time. A unit with credit pays its new charge
+ * with it in the same transaction. Answers how many it created.
  */
 export const convertOpeningBalances = async (scope) => {
   const base = scopeOf(scope);
@@ -142,9 +143,11 @@ export const convertOpeningBalances = async (scope) => {
     const charges = openingBalanceChargesOf(scope, units, contacts);
     // Read and written in the same transaction: a concurrent conversion is a write conflict and retries
     await PropertyUnit.bulkWrite(charges.map((c) => ({
-      updateOne: { filter: { _id: c.unitId, openingBalanceChargeId: null }, update: { $set: { openingBalanceChargeId: c._id } } },
+      updateOne: { filter: { _id: c.unitId, ...base, openingBalanceChargeId: null }, update: { $set: { openingBalanceChargeId: c._id } } },
     })), { session });
     await Charge.insertMany(charges, { session });
+    // New debt: the units' credit pays it at once
+    await creditHooks.applyUnitCredit?.(scope, charges.map((c) => c.unitId), session);
     return charges.length;
   });
 };
@@ -259,9 +262,15 @@ const chargeOfLine = (run, line, actor) => ({
   createdBy: actor,
 });
 
-// Uses the units' credit on a month being issued (unitPayments.service.js, which sets it: it needs this file)
-let creditApplier = null;
-export const setCreditApplier = (fn) => { creditApplier = fn; };
+/**
+ * The units' credit (unitPayments.service.js, which sets these: it needs this file).
+ * - `applyCredits(scope, { runId, unitIds, audit })`: on a month being issued, each unit on its own.
+ * - `applyUnitCredit(scope, unitIds, session, { audit })`: on new debt of those units, in `session`.
+ * - `takeBackCredit(scope, charges, session)`: before voiding charges paid only by credit; a charge
+ *   with real money on it is a 409 that names the receipts.
+ */
+let creditHooks = {};
+export const setCreditHooks = (hooks) => { creditHooks = { ...hooks }; };
 
 export const STUCK_AFTER_MS = 10 * 60 * 1000;
 /** A run left `issuing` for longer than STUCK_AFTER_MS: the issue stopped halfway and can be retried. */
@@ -289,30 +298,39 @@ const validateCharges = async (docs) => {
  * current one, so a concept change and an issue never cross. Before the run is marked issued, the
  * units' credit pays the new charges (applyCredits, also resumable). `onIssued(run)` runs only when
  * this call is the one that issued it; `onCreditApplied(session, payment, details)` logs each use of a
- * credit.
+ * credit. `expectedRevision`, when given, is the revision of the draft the person saw: a run of another
+ * revision (drafted again after a concept changed) is a 409, so the issue confirms what was shown.
  */
-export const issueRun = async (scope, runId, { onIssued, onCreditApplied } = {}) => {
+export const issueRun = async (scope, runId, { onIssued, onCreditApplied, expectedRevision } = {}) => {
+  const expected = expectedRevision === undefined || expectedRevision === null ? null : expectedRevision;
+  if (expected !== null && (!Number.isInteger(expected) || expected < 0)) throw new AppError('Vuelve a generar el borrador antes de emitir', 400);
   const run = await findRun(scope, runId);
-  if (run.status === 'issued') return run;
   if (run.status === 'voided') throw new AppError('Este mes está anulado', 409);
+  if (expected !== null && run.revision !== expected) throw new AppError(STALE_DRAFT, 409);
+  if (run.status === 'issued') return run;
   const actor = actorOf(scope);
   const now = new Date();
   // A draft is claimed only if no concept changed since it was drafted; a run already issuing is resumed
   let claimed = run.status !== 'draft' ? null : await inTransaction(async (session) => {
     const revision = await lockBillingRevision(scope, session);
+    if (expected !== null && expected !== revision) return null;
     return BillingRun.findOneAndUpdate(
-      { _id: run._id, status: 'draft', revision },
+      { _id: run._id, ...scopeOf(scope), status: 'draft', revision },
       { $set: { status: 'issuing', issuingAt: now, issuedBy: actor } },
       { new: true, session },
     ).lean();
   });
   if (!claimed) {
-    claimed = await BillingRun.findOneAndUpdate({ _id: run._id, status: 'issuing' }, { $set: { issuingAt: now } }, { new: true }).lean();
+    claimed = await BillingRun.findOneAndUpdate(
+      { _id: run._id, ...scopeOf(scope), status: 'issuing', ...(expected !== null ? { revision: expected } : {}) },
+      { $set: { issuingAt: now } },
+      { new: true },
+    ).lean();
   }
   if (!claimed) {
     const current = await findRun(scope, runId);
-    if (current.status === 'issued') return current;
-    if (current.status === 'draft') throw new AppError(STALE_DRAFT, 409);
+    if (current.status === 'issued' && (expected === null || current.revision === expected)) return current;
+    if (current.status !== 'voided') throw new AppError(STALE_DRAFT, 409);
     throw new AppError('Este mes está anulado', 409);
   }
 
@@ -330,7 +348,7 @@ export const issueRun = async (scope, runId, { onIssued, onCreditApplied } = {})
       if (error?.validationErrors?.length || !onlyDuplicates(error)) throw error;
     }
   }
-  await creditApplier?.(scope, {
+  await creditHooks.applyCredits?.(scope, {
     runId: claimed._id, unitIds: [...new Set(claimed.lines.map((l) => idOf(l.unitId)))], audit: onCreditApplied,
   });
 
@@ -356,51 +374,82 @@ export const issueRun = async (scope, runId, { onIssued, onCreditApplied } = {})
 const hasPayments = { $or: [{ paidAmount: { $gt: 0 } }, { interestPaid: { $gt: 0 } }, { discountApplied: { $gt: 0 } }] };
 
 /**
- * Voids a run and its charges, with a reason; the month is free to be drafted again. A run with any
- * payment applied is a 409: the payment is reversed first. `audit(session, details)` logs it inside
- * the transaction.
+ * Before voiding `charges` that have something applied: what the units' credit paid on them goes back
+ * to that credit (takeBackCredit), and then the credit left pays the units' other open charges, if
+ * any. Money paid on them (a receipt) is a 409 «Primero reversa el pago» that names the receipts.
  */
-export const voidRun = async (scope, runId, { reason, audit } = {}) => {
+const releaseCredit = async (scope, charges, session) => {
+  if (!charges.length) return [];
+  if (!creditHooks.takeBackCredit) throw new AppError(PAY_FIRST, 409);
+  return creditHooks.takeBackCredit(scope, charges, session);
+};
+const reuseCredit = async (scope, restored, session, onCreditApplied) => {
+  if (!restored.length) return;
+  await creditHooks.applyUnitCredit?.(scope, restored.map((r) => r.unitId), session, { audit: onCreditApplied });
+};
+
+/**
+ * Voids a run and its charges, with a reason; the month is free to be drafted again. What the units'
+ * credit paid on its charges goes back to that credit; a charge paid with money is a 409 that names
+ * the receipts to reverse first. `audit(session, details)` logs it inside the transaction (with the
+ * credit given back, `creditRestored`); `onCreditApplied` logs any credit used again.
+ */
+export const voidRun = async (scope, runId, { reason, audit, onCreditApplied } = {}) => {
   const why = reasonOf(reason);
   return inTransaction(async (session) => {
     const run = await findRun(scope, runId, session);
     if (run.status === 'voided') throw new AppError('Este mes ya está anulado', 409);
-    if (await Charge.exists({ runId: run._id, status: { $ne: 'voided' }, ...hasPayments }).session(session)) throw new AppError(PAY_FIRST, 409);
+    const paid = await Charge.find({ runId: run._id, ...scopeOf(scope), status: { $ne: 'voided' }, ...hasPayments }).session(session).lean();
+    const restored = await releaseCredit(scope, paid, session);
     const at = new Date();
     const { modifiedCount } = await Charge.updateMany(
-      { runId: run._id, status: { $ne: 'voided' } },
+      { runId: run._id, ...scopeOf(scope), status: { $ne: 'voided' } },
       { $set: { status: 'voided', voidReason: why, voidedAt: at, voidedBy: actorOf(scope) } },
       { session },
     );
     const previous = run.status;
     run.set({ status: 'voided', voidReason: why, voidedAt: at, voidedBy: actorOf(scope), activeKey: undefined });
     await run.save({ session });
-    await audit?.(session, { period: run.period, previousStatus: previous, charges: modifiedCount, reason: why });
+    await reuseCredit(scope, restored, session, onCreditApplied);
+    await audit?.(session, {
+      period: run.period, previousStatus: previous, charges: modifiedCount, reason: why, creditRestored: restored,
+    });
     return run;
   });
 };
 
-/** Voids one charge, with a reason. A charge with a payment applied is a 409. */
-export const voidCharge = async (scope, chargeId, { reason, audit } = {}) => {
+/**
+ * Voids one charge, with a reason. What the unit's credit paid on it goes back to that credit; a
+ * charge paid with money is a 409 that names the receipts to reverse first.
+ */
+export const voidCharge = async (scope, chargeId, { reason, audit, onCreditApplied } = {}) => {
   const why = reasonOf(reason);
   if (!mongoose.isValidObjectId(chargeId)) throw new AppError(CHARGE_NOT_FOUND, 404);
   return inTransaction(async (session) => {
-    const charge = await Charge.findOne({ _id: chargeId, ...scopeOf(scope) }).session(session);
-    if (!charge) throw new AppError(CHARGE_NOT_FOUND, 404);
-    if (charge.status === 'voided') throw new AppError('Este cargo ya está anulado', 409);
-    if (charge.paidAmount > 0 || charge.interestPaid > 0 || charge.discountApplied > 0) throw new AppError(PAY_FIRST, 409);
-    charge.set({ status: 'voided', voidReason: why, voidedAt: new Date(), voidedBy: actorOf(scope) });
-    await charge.save({ session });
+    const found = await Charge.findOne({ _id: chargeId, ...scopeOf(scope) }).session(session).lean();
+    if (!found) throw new AppError(CHARGE_NOT_FOUND, 404);
+    if (found.status === 'voided') throw new AppError('Este cargo ya está anulado', 409);
+    const restored = await releaseCredit(scope, [found].filter((c) => c.paidAmount > 0 || c.interestPaid > 0 || c.discountApplied > 0), session);
+    // Voided only with nothing applied left (the credit was taken back above, in this transaction)
+    const charge = await Charge.findOneAndUpdate(
+      {
+        _id: found._id, ...scopeOf(scope), status: { $ne: 'voided' }, paidAmount: 0, interestPaid: 0, discountApplied: 0,
+      },
+      { $set: { status: 'voided', voidReason: why, voidedAt: new Date(), voidedBy: actorOf(scope) } },
+      { new: true, session },
+    );
+    if (!charge) throw new AppError(PAY_FIRST, 409);
     // A voided opening balance is not charged again, nor owed, until an import brings a new one
     if (charge.origin === 'opening_balance') {
       await PropertyUnit.updateOne(
-        { _id: charge.unitId, openingBalanceChargeId: charge._id },
+        { _id: charge.unitId, ...scopeOf(scope), openingBalanceChargeId: charge._id },
         { $set: { openingBalanceChargeId: null, 'openingBalance.voidedAt': new Date() } },
         { session },
       );
     }
+    await reuseCredit(scope, restored, session, onCreditApplied);
     await audit?.(session, {
-      unitId: String(charge.unitId), period: charge.period, amount: charge.amount, origin: charge.origin, reason: why,
+      unitId: String(charge.unitId), period: charge.period, amount: charge.amount, origin: charge.origin, reason: why, creditRestored: restored,
     });
     return charge;
   });
@@ -493,9 +542,10 @@ const readManualCharge = (body = {}) => {
 /**
  * Charges an occasional amount or a fine to one or several units, once per `requestId` (a repeated
  * request gets the first one's answer). Answers `{ charges, warnings }`; the fine warnings never stop
- * it. `audit(session, details)` logs it inside the transaction.
+ * it. A unit with credit pays its new charge with it in the same transaction (the answer shows it
+ * paid). `audit(session, details)` logs it inside the transaction; `onCreditApplied` each use of credit.
  */
-export const createManualCharge = async (scope, body, { audit } = {}) => {
+export const createManualCharge = async (scope, body, { audit, onCreditApplied } = {}) => {
   const input = readManualCharge(body);
   const base = scopeOf(scope);
   const response = await answerOnce(`complex-charge:${scope.companyId}`, input.requestId, async () => {
@@ -506,7 +556,7 @@ export const createManualCharge = async (scope, body, { audit } = {}) => {
       if (inactive) throw new AppError(`${unitLabel(inactive)} está inactivo: no se le pueden hacer cargos`, 400);
       const contacts = await contactsOf(scope, units.map((u) => u._id), session);
       const period = input.dueDate.slice(0, 7);
-      const charges = await Charge.insertMany(units.map((unit) => ({
+      const created = await Charge.insertMany(units.map((unit) => ({
         ...base,
         unitId: unit._id,
         clientId: contacts.get(idOf(unit._id)) || null,
@@ -523,10 +573,15 @@ export const createManualCharge = async (scope, body, { audit } = {}) => {
         note: input.note,
         createdBy: actorOf(scope),
       })), { session });
+      // New debt: the units' credit pays it at once
+      const used = await creditHooks.applyUnitCredit?.(scope, units.map((u) => u._id), session, { audit: onCreditApplied });
+      const charges = used
+        ? await Charge.find({ _id: { $in: created.map((c) => c._id) }, ...base }).sort({ _id: 1 }).session(session)
+        : created;
       const warnings = input.kind === 'fine' ? await fineWarnings(scope, units, input.amount, period, session) : [];
       await audit?.(session, {
         kind: input.kind, conceptName: input.conceptName, amount: input.amount, dueDate: input.dueDate, units: units.length,
-        chargeIds: charges.map((c) => String(c._id)), warnings: warnings.map((w) => w.code),
+        chargeIds: charges.map((c) => String(c._id)), warnings: warnings.map((w) => w.code), creditUsed: used || 0,
       });
       return { charges: charges.map((c) => c.toObject()), warnings };
     });

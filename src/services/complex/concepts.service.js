@@ -512,17 +512,13 @@ const nextOpenPeriod = async (user, session) => {
 const retroactiveMonths = (concept, newRate, issued, units, lines) => {
   const periods = [...new Set(lines.flatMap((l) => l.periods))].sort();
   return periods.flatMap((period) => {
+    // The month's own charges plus every retroactive charge: issuedDifferences only counts a
+    // retroactive's part for this month (retroactiveFor), so the other months' parts add nothing
     const ofMonth = listOf(issued).filter((c) => c?.sourceConceptId || c?.period === period);
     return issuedDifferences(concept, newRate, ofMonth, units).retroactive.map((l) => ({ unitId: l.unitId, period, amount: l.amount }));
   });
 };
 
-/**
- * A confirmed raise of months already issued becomes a concept of its own: kind retroactive, charged
- * once in the next month that can still be issued, per unit, with its own due day (no late interest
- * before it). It keeps the raised concept (`sourceConceptId`) and, per unit, the difference of each
- * month (`retroactiveFor`), which the charges copy. Null when no unit owes a difference.
- */
 /**
  * A new rate is not saved while a month of the complex is being issued (409): that month's charges are
  * being written with the old rate, and the retroactive could not know whether it counts. Read in the
@@ -533,6 +529,12 @@ const refuseWhileIssuing = async (user, session) => {
   if (await BillingRun.exists({ ...scopeOf(user), status: 'issuing' }).session(session || null)) throw new AppError(ISSUING_MESSAGE, 409);
 };
 
+/**
+ * A confirmed raise of months already issued becomes a concept of its own: kind retroactive, charged
+ * once in the next month that can still be issued, per unit, with its own due day (no late interest
+ * before it). It keeps the raised concept (`sourceConceptId`) and, per unit, the difference of each
+ * month (`retroactiveFor`), which the charges copy. Null when no unit owes a difference.
+ */
 const createRetroactive = async (user, source, newRate, issued, units, lines, session) => {
   if (!lines.length) return null;
   const startsOn = await nextOpenPeriod(user, session);

@@ -121,7 +121,9 @@ const withoutLogo = ({ logo, ...issuer }) => issuer;
 
 const readDay = (value, label) => {
   if (value === undefined || value === null || value === '') return null;
-  if (typeof value !== 'string' || !DAY.test(value) || Number.isNaN(new Date(`${value}T12:00:00Z`).getTime())) {
+  // A day that does not exist (2026-02-30) does not come back the same from the calendar
+  if (typeof value !== 'string' || !DAY.test(value) || Number.isNaN(new Date(`${value}T12:00:00Z`).getTime())
+    || new Date(`${value}T12:00:00Z`).toISOString().slice(0, 10) !== value) {
     throw new AppError(`${label} no es válida (AAAA-MM-DD)`, 400);
   }
   return value;
