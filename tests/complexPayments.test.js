@@ -428,6 +428,24 @@ describe('Complex payments, late interest and credit', () => {
     expect(audit.details.creditRestored).toEqual([expect.objectContaining({ paymentId: String(payment._id), amount: 300000 })]);
   });
 
+  it('the statement offers «Anular» on a charge paid only by credit, as voiding allows, and not on one paid with money', async () => {
+    const [unit, unit2] = ctx.units;
+    const res = await pay(unit, 500000, '2026-11-01');
+    const fine = await post('/charges', {
+      requestId: nextId(), unitIds: [String(unit._id)], kind: 'fine', conceptName: 'Multa por ruido', amount: 300000, dueDate: '2026-11-05',
+    });
+    const fineId = String(fine.body.data.charges[0]._id);
+    const statement = await get(`/units/${unit._id}/statement`);
+    expect(statement.body.data.charges.find((c) => c._id === fineId)).toMatchObject({ paid: 300000, status: 'paid', canVoid: true });
+    expect((await post(`/charges/${fineId}/void`, { reason: 'Se anuló en asamblea' })).statusCode).toBe(200);
+    expect((await paymentOf(res)).creditRemaining).toBe(500000);
+
+    const paidWithMoney = await charge(unit2, { due: '2026-11-10' });
+    await pay(unit2, 400000, '2026-11-05');
+    const other = await get(`/units/${unit2._id}/statement`);
+    expect(other.body.data.charges.find((c) => c._id === String(paidWithMoney._id)).canVoid).toBe(false);
+  });
+
   it('a month with one charge paid with real money is not voided: it names the receipt and changes nothing', async () => {
     const [unit, unit2] = ctx.units;
     await monthlyAdministration();

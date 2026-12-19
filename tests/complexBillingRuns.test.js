@@ -319,7 +319,7 @@ describe('Complex billing runs and charges', () => {
     expect(fines.find((c) => String(c.unitId) === String(u1._id)).clientId).toEqual(ctx.people[0]._id);
     // 250.000 is more than two administrations of 100.000
     expect(first.body.data.warnings).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: 'FINE_OVER_TWO_FEES', unitId: String(u1._id), label: 'A-101' }),
+      expect.objectContaining({ code: 'FINE_OVER_TWO_FEES', unitId: String(u1._id), label: 'A 101', message: 'La multa de A 101 pasa de dos cuotas de administración' }),
     ]));
     expect(first.body.data.warnings.some((w) => w.code === 'FINES_OVER_TEN_FEES')).toBe(false);
 

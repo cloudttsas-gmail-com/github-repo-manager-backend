@@ -15,7 +15,7 @@ import { scopeOf, textOf } from './units.service.js';
 import { inTransaction } from './residents.service.js';
 import { lockBillingRevision } from './billingRevision.service.js';
 import { amountsFor, dueDateOf, discountOf } from './chargeAmounts.service.js';
-import { setIssuedChargesSource, unitLabel } from './concepts.service.js';
+import { setIssuedChargesSource, unitLabel, unitName } from './concepts.service.js';
 
 /**
  * The monthly billing run of a residential complex and its charges. A draft keeps the lines of the
@@ -500,7 +500,7 @@ const fineWarnings = async (scope, units, amount, period, session) => {
   units.forEach((unit) => {
     const fee = monthly.get(idOf(unit._id)) || 0;
     if (!fee) return;
-    const label = unitLabel(unit);
+    const label = unitName(unit);
     if (amount > 2 * fee) {
       warnings.push({ code: 'FINE_OVER_TWO_FEES', unitId: unit._id, label, message: `La multa de ${label} pasa de dos cuotas de administración` });
     }
@@ -553,7 +553,7 @@ export const createManualCharge = async (scope, body, { audit, onCreditApplied }
       const units = await PropertyUnit.find({ ...base, _id: { $in: input.unitIds } }).select('block number status').session(session).lean();
       if (units.length !== input.unitIds.length) throw new AppError('No encontramos esa unidad', 404);
       const inactive = units.find((u) => u.status !== 'active');
-      if (inactive) throw new AppError(`${unitLabel(inactive)} está inactivo: no se le pueden hacer cargos`, 400);
+      if (inactive) throw new AppError(`${unitName(inactive)} está inactivo: no se le pueden hacer cargos`, 400);
       const contacts = await contactsOf(scope, units.map((u) => u._id), session);
       const period = input.dueDate.slice(0, 7);
       const created = await Charge.insertMany(units.map((unit) => ({

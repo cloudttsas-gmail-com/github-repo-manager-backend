@@ -15,12 +15,12 @@ import { graceRules } from '../businessCalendar.service.js';
 import { interestPolicyOf } from '../interestPolicy.service.js';
 import { findUnit, scopeOf, textOf } from './units.service.js';
 import { inTransaction } from './residents.service.js';
-import { unitLabel } from './concepts.service.js';
+import { unitLabel, unitName } from './concepts.service.js';
 import {
   PAY_FIRST, convertOpeningBalances, openingBalanceChargesOf, setCreditHooks,
 } from './billingRuns.service.js';
 import { chargeInterest, datedPayments, dayOf } from './chargeInterest.service.js';
-import { allocate, overdueOn } from './paymentAllocation.service.js';
+import { allocate, overdueOn, voidCheck } from './paymentAllocation.service.js';
 
 /**
  * Payments of the units of a residential complex. A payment is applied when it is registered
@@ -102,7 +102,7 @@ export const interestTerms = async (scope) => {
   };
 };
 
-const inactiveMessage = (unit) => `${unitLabel(unit)} está inactivo: no se le pueden registrar pagos`;
+const inactiveMessage = (unit) => `${unitName(unit)} está inactivo: no se le pueden registrar pagos`;
 
 /** First write of every transaction that changes a unit's charges: serializes them. */
 const lockUnit = async (scope, unitId, session) => {
@@ -547,6 +547,7 @@ export const takeBackCredit = async (scope, charges, session) => {
   const onCharges = (payment) => listOf(payment.applied).filter((e) => wanted.has(idOf(e.chargeId)));
   const paymentsOn = () => UnitPayment.find({ ...scopeOf(scope), status: 'approved', 'applied.chargeId': { $in: ids } })
     .sort({ paidAt: 1, createdAt: 1, _id: 1 }).session(session).lean();
+  // The rule the statement's canVoid shows (voidCheck): money on a charge names its receipts
   const refuseMoney = (payments) => {
     const withMoney = payments.filter((p) => onCharges(p).some((e) => !e.fromCredit));
     if (withMoney.length) throw new AppError(receiptsText(withMoney), 409);
@@ -557,6 +558,7 @@ export const takeBackCredit = async (scope, charges, session) => {
   const payments = await paymentsOn();
   refuseMoney(payments);
   const live = await Charge.find({ _id: { $in: ids }, ...scopeOf(scope) }).session(session).lean();
+  if (!live.every((c) => voidCheck(c, payments).voidable)) throw new AppError(PAY_FIRST, 409);
   const restored = [];
   for (const payment of payments) {
     const entries = onCharges(payment);

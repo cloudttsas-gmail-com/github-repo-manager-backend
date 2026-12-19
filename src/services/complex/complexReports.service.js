@@ -6,7 +6,7 @@ import Client from '../../models/Client.js';
 import AppError from '../../utils/AppError.js';
 import { bogotaYmd, bogotaMonth, bogotaRange } from '../../utils/dates.js';
 import { scopeOf } from './units.service.js';
-import { unitLabel } from './concepts.service.js';
+import { unitLabel, unitName } from './concepts.service.js';
 import { dayOf } from './chargeInterest.service.js';
 import { interestTerms } from './unitPayments.service.js';
 import {
@@ -146,7 +146,7 @@ export const overdueReport = async (scope, now = new Date()) => {
   const totals = emptyBuckets();
   const rows = owing.map(({ unit, figures }) => {
     const row = {
-      unitId: idOf(unit._id), unitLabel: unitLabel(unit), contactName: names.get(idOf(unit._id)) || '', ...emptyBuckets(),
+      unitId: idOf(unit._id), unitLabel: unitLabel(unit), unitName: unitName(unit), contactName: names.get(idOf(unit._id)) || '', ...emptyBuckets(),
     };
     figures.live.forEach((charge) => {
       const due = dayOf(charge.dueDate);
@@ -196,6 +196,7 @@ export const collectionsReport = async (scope, query = {}, now = new Date()) => 
     Client.find({ ...scopeOf(scope), _id: { $in: [...new Set(payments.filter((p) => p.clientId).map((p) => idOf(p.clientId)))] } }).select('name').lean(),
   ]);
   const labelOf = new Map(units.map((u) => [idOf(u._id), unitLabel(u)]));
+  const unitNameOf = new Map(units.map((u) => [idOf(u._id), unitName(u)]));
   const nameOf = new Map(people.map((p) => [idOf(p._id), p.name]));
   const rows = payments.map((p) => {
     const own = (p.applied || []).filter((e) => !e.fromCredit);
@@ -207,6 +208,7 @@ export const collectionsReport = async (scope, query = {}, now = new Date()) => 
       paidAt: dayOf(p.paidAt),
       unitId: idOf(p.unitId),
       unitLabel: labelOf.get(idOf(p.unitId)) || '',
+      unitName: unitNameOf.get(idOf(p.unitId)) || '',
       personName: p.clientId ? nameOf.get(idOf(p.clientId)) || '' : '',
       method: p.method,
       methodLabel: METHOD_LABELS[p.method] || p.method,

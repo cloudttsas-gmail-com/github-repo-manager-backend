@@ -20,7 +20,7 @@ import IdempotencyKey from '../src/models/IdempotencyKey.js';
 import UserCompany from '../src/models/UserCompany.js';
 import { generateAccessToken } from '../src/utils/jwt.js';
 import { getBusinessSummary, agingBucketOf } from '../src/services/complex/complexReports.service.js';
-import { bogotaYmd } from '../src/utils/dates.js';
+import { bogotaYmd, longDate } from '../src/utils/dates.js';
 
 const binary = (res, done) => {
   const chunks = [];
@@ -256,17 +256,19 @@ describe('Complex summary and reports', () => {
     expect(aging.headers['content-type']).toMatch(/spreadsheetml/);
     expect(aging.headers['content-disposition']).toMatch(/filename="cartera_vencida_por_edades_\d{4}_\d{2}_\d{2}\.xlsx"/);
     const agingRows = sheetRows(aging.body);
+    expect(agingRows[0]).toEqual([`Cartera vencida por edades al ${longDate(today)}`]);
     const header = agingRows.findIndex((r) => r[0] === 'Apartamento');
     expect(agingRows[header]).toEqual(['Apartamento', 'Contacto de cobro', '1 a 30 días', '31 a 60 días', '61 a 90 días', 'Más de 90 días', 'Total vencido']);
-    expect(agingRows[header + 1]).toEqual(['B-102', 'Propietaria 102', 400000, 150000, 0, 0, 550000]);
+    expect(agingRows[header + 1]).toEqual(['B 102', 'Propietaria 102', 400000, 150000, 0, 0, 550000]);
     expect(agingRows[agingRows.length - 1]).toEqual(['Total', '', 800000, 150000, 0, 200000, 1150000]);
 
     const collections = await getXlsx('/reports/collections', `&from=${month}-01&to=${today}`, ctx.contador);
     expect(collections.statusCode).toBe(200);
     expect(collections.headers['content-disposition']).toMatch(/filename="recaudo_\d{4}_\d{2}_\d{2}_a_\d{4}_\d{2}_\d{2}\.xlsx"/);
     const payRows = sheetRows(collections.body);
+    expect(payRows[0]).toEqual([`Recaudo del ${longDate(`${month}-01`)} al ${longDate(today)}`]);
     const head = payRows.findIndex((r) => r[0] === 'Recibo');
-    expect(payRows[head]).toEqual(['Recibo', 'Fecha de pago', 'Apartamento', 'Persona', 'Forma de pago', 'Valor', 'Capital', 'Interés', 'Saldo a favor']);
+    expect(payRows[head]).toEqual(['Recibo', 'Fecha de pago', 'Apartamento', 'Persona', 'Forma de pago', 'Valor', 'Cargos', 'Mora', 'Saldo a favor']);
     const body = payRows.slice(head + 1, -1);
     expect(body).toHaveLength(3);
     body.forEach((r) => r.slice(5).forEach((cell) => expect(typeof cell).toBe('number')));

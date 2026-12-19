@@ -10,6 +10,32 @@ import { dayOf, datedPayments } from './chargeInterest.service.js';
 const idOf = (value) => String(value?._id ?? value);
 const ORDINARY = 'ordinary';
 
+/**
+ * Whether a charge can be voided (pure), the one rule voidCharge, voidRun and the statement's
+ * `canVoid` share: it is not voided, no payment put money on it (`withMoney`: the live payments with an
+ * entry on it that is not credit, to name their receipts), and what it has applied (paid, interest
+ * paid, discount) is exactly what the units' credit put on it, which voiding gives back. `payments`:
+ * the unit's payments (reversed ones are left out here).
+ */
+export const voidCheck = (charge, payments = []) => {
+  const id = idOf(charge._id);
+  const credit = { capital: 0, interest: 0, discount: 0 };
+  const withMoney = [];
+  payments.filter((p) => p.status !== 'reversed').forEach((payment) => {
+    const entries = (payment.applied || []).filter((e) => idOf(e.chargeId) === id);
+    if (entries.some((e) => !e.fromCredit)) withMoney.push(payment);
+    entries.filter((e) => e.fromCredit).forEach((e) => {
+      credit.capital += e.capital || 0;
+      credit.interest += e.interest || 0;
+      credit.discount += e.discount || 0;
+    });
+  });
+  const explained = credit.capital === (charge.paidAmount || 0)
+    && credit.interest === (charge.interestPaid || 0)
+    && credit.discount === (charge.discountApplied || 0);
+  return { voidable: charge.status !== 'voided' && !withMoney.length && explained, withMoney };
+};
+
 /** Charge order: due date, then administration first, then the oldest created. */
 const byAge = (a, b) => {
   const due = new Date(a.dueDate) - new Date(b.dueDate);

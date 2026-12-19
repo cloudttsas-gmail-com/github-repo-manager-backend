@@ -75,8 +75,8 @@ describe('concept warnings', () => {
     const warning = conceptWarnings(concept(), units).find((w) => w.code === 'MISSING_UNITS');
     expect(warning.count).toBe(6);
     expect(warning.message).toMatch(/^6 apartamentos/);
-    expect(warning.message).toContain('A-102');
-    expect(warning.message).not.toContain('A-107');
+    expect(warning.message).toContain('A 102');
+    expect(warning.message).not.toContain('A 107');
   });
 
   it('checks the coefficients of the whole complex, only for the administration, and warns a narrowed scope', () => {
@@ -206,8 +206,8 @@ describe('retroactive', () => {
     const { retroactive, skipped } = issuedDifferences(towerA, newRate, charges, [...units, gone, outside]);
     expect(retroactive).toEqual([{ unitId: u1._id, amount: 50000, periods: ['2027-01'] }]);
     expect(skipped).toEqual(expect.arrayContaining([
-      { unitId: gone._id, label: 'A-103', reason: 'inactive', periods: ['2027-01'] },
-      { unitId: outside._id, label: 'B-101', reason: 'out_of_scope', periods: ['2027-01', '2027-02'] },
+      { unitId: gone._id, label: 'A 103', reason: 'inactive', periods: ['2027-01'] },
+      { unitId: outside._id, label: 'B 101', reason: 'out_of_scope', periods: ['2027-01', '2027-02'] },
     ]));
     expect(skipped).toHaveLength(2);
   });
