@@ -165,7 +165,9 @@ describe('A special quota keeps the value of the contract in every other quota',
       expect(res.statusCode).toBe(200);
       const quotas = await quotasOfLot('8');
       expect(quotas.every((q) => q.value === QUOTA && !q.special)).toBe(true);
-      expect(quotas.find((q) => q.number === PAID).amountPaid).toBe(SPECIAL + 5000);
+      // What it received above its value is a credit on the next quota, as a payment in the app
+      expect(quotas.find((q) => q.number === PAID)).toMatchObject({ amountPaid: QUOTA, status: 'pagado' });
+      expect(quotas.find((q) => q.number === PAID + 1).amountPaid).toBe(SPECIAL + 5000 - QUOTA);
     });
   });
 });

@@ -15,6 +15,7 @@ import {
 import { UPDATABLE_COLUMNS } from './columnUpdate.service.js';
 import { normalizedWorkbook } from './importNormalize.service.js';
 import { bogotaDay } from './statementSummary.service.js';
+import { paidAfterSpread } from './importOverpayment.service.js';
 
 /**
  * What changed in a project's spreadsheet since its last import, unit by unit (import wizard, step C,
@@ -456,11 +457,14 @@ export const diffUnit = (next, base, { lot, sales = [], ended }) => {
     }
     SYNC_COLUMNS.filter((col) => !(buyerIsOperix && col.group === 'buyer') && ctx[col.target]).forEach(compare);
 
-    // Payments, quota by quota
-    const slots = new Set([...next.payments.keys(), ...(base ? base.payments.keys() : [])]);
+    // Payments, quota by quota, as the importer leaves them: what a quota received above its value is
+    // a credit on the next quotas that owe something
+    const nextPaid = paidAfterSpread(next.payments, quotas);
+    const basePaid = base ? paidAfterSpread(base.payments, quotas) : null;
+    const slots = new Set([...nextPaid.keys(), ...(basePaid ? basePaid.keys() : [])]);
     slots.forEach((slot) => {
-      const r = next.payments.get(slot)?.amount || 0;
-      const b = base ? base.payments.get(slot)?.amount || 0 : null;
+      const r = nextPaid.get(slot) || 0;
+      const b = basePaid ? basePaid.get(slot) || 0 : null;
       const quota = quotas.get(slot);
       const o = quota ? paidOn(quota) : 0;
       const entry = (group, status, extra = {}) => add({
@@ -479,7 +483,7 @@ export const diffUnit = (next, base, { lot, sales = [], ended }) => {
       const open = quota && !quota.concept && ['pendiente', 'mora'].includes(quota.status);
       if (r > b && open && r - b <= (quota.value || 0) - o + 0.5) {
         entry('payments', 'clean', {
-          payment: { quotaId: quota._id, amount: r - b, expected: quota.amountPaid || 0, method: next.payments.get(slot).method, contractId: contract._id },
+          payment: { quotaId: quota._id, amount: r - b, expected: quota.amountPaid || 0, method: next.payments.get(slot)?.method || null, contractId: contract._id },
         });
         return;
       }
