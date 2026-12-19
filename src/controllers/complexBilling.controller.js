@@ -32,6 +32,8 @@ export const postConcept = catchAsync(async (req, res) => {
 export const putConcept = catchAsync(async (req, res) => {
   const data = await inTransaction(async (session) => {
     const result = await updateConcept(req.user, req.params.id, req.body, session);
+    // A change that moves amounts and was not confirmed is only a preview: nothing to log
+    if (!result.confirmed) return result;
     await logAudit(req, {
       action: 'UPDATE_CHARGE_CONCEPT', module: MODULE, targetId: String(req.params.id), session,
       details: { fields: Object.keys(req.body || {}), newRateFrom: result.newRate?.from ?? null, active: result.concept.active },
@@ -42,7 +44,8 @@ export const putConcept = catchAsync(async (req, res) => {
 });
 
 export const postConceptIncrease = catchAsync(async (req, res) => {
-  if (req.body?.dryRun === true || req.body?.dryRun === 'true') {
+  // Only a confirmed raise saves; anything else is its preview
+  if (req.body?.confirm !== true) {
     res.json({ success: true, data: await raiseConcept(req.user, req.params.id, req.body) });
     return;
   }
