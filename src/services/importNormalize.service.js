@@ -582,6 +582,8 @@ export const normalizeFile = (buffer, { catalog, profile, today = new Date() }) 
   const suggested = dates.dmy > 0 && dates.mdy === 0 ? 'dmy' : dates.mdy > 0 && dates.dmy === 0 ? 'mdy' : null;
   return {
     headers: headers.map((h) => h.header),
+    // What each output column is: the key of its field, 'paid' or 'method' for the payments, 'row' for the row number
+    columnKeys: headers.map((h) => h.field?.key || h.part || 'row'),
     rows: out,
     // The title each payment column has in the client's file: 'quotas:3' → «CUOTA #3»
     paymentTitles: Object.fromEntries(Object.entries(columns.repeated).flatMap(([key, { start, size, count, parts }]) => (
@@ -604,13 +606,16 @@ export const normalizeFile = (buffer, { catalog, profile, today = new Date() }) 
     problems: [...problems.entries()].map(([kind, rows]) => ({
       kind, ...PROBLEM_TEXTS[kind], count: rows.length, rows: rows.sort((a, b) => a.row - b.row).slice(0, LIST_ROWS),
     })),
-    preview: {
-      headers: headers.map((h) => h.header),
-      rows: out.slice(0, PREVIEW_ROWS).map(({ row, cells, original }) => ({ row, cells: cells.map((cell) => (cell === null ? '' : showCell(cell, 80))), changed: original })),
-      total: out.length,
-    },
+    preview: previewOf(headers.map((h) => h.header), out),
   };
 };
+
+/** The first rows as the step «Revisión» shows them, with what each changed cell said in the client's file */
+export const previewOf = (headers, rows) => ({
+  headers,
+  rows: rows.slice(0, PREVIEW_ROWS).map(({ row, cells, original }) => ({ row, cells: cells.map((cell) => (cell === null ? '' : showCell(cell, 80))), changed: original })),
+  total: rows.length,
+});
 
 /** The normalized rows as a workbook in the Operix template, and the row of the client's file each one comes from */
 export const normalizedWorkbook = ({ headers, rows }) => {
