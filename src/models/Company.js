@@ -175,6 +175,10 @@ const companySchema = new mongoose.Schema({
     monthGraceUntil: String,
     // Month the scheduler last drafted (claimed once per month and complex)
     lastAutoDraftPeriod: String,
+    // Concept changes so far: a draft keeps the one it was built from (billingRevision.service.js)
+    revision: Number,
+    // Written by drafts and issue claims, only to serialize them with concept changes
+    locks: Number,
   },
   // Clauses of the project's sale contract (contractClauses.service.js); missing = not applied
   contractClauses: {

@@ -25,7 +25,12 @@ const propertyUnitSchema = new mongoose.Schema({
   status: { type: String, enum: UNIT_STATUSES, default: 'active' },
   // Debt the unit brought from before Operix (filled by the import)
   openingBalance: {
-    type: new mongoose.Schema({ amount: { type: Number, required: true }, dueDate: { type: Date, required: true } }, { _id: false }),
+    type: new mongoose.Schema({
+      amount: { type: Number, required: true },
+      dueDate: { type: Date, required: true },
+      // Its charge was voided: it is not charged again until an import brings a new balance
+      voidedAt: { type: Date, default: null },
+    }, { _id: false }),
     default: null,
   },
   // The charge the opening balance became (billingRuns.service.js); from then on the balance is that charge

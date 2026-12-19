@@ -13,6 +13,7 @@ import { bogotaYmd, parseBusinessDate } from '../../utils/dates.js';
 import { payByRules } from '../businessCalendar.service.js';
 import { scopeOf, textOf } from './units.service.js';
 import { inTransaction } from './residents.service.js';
+import { lockBillingRevision } from './billingRevision.service.js';
 import { amountsFor, dueDateOf, discountOf } from './chargeAmounts.service.js';
 import { setIssuedChargesSource, unitLabel } from './concepts.service.js';
 
@@ -104,7 +105,7 @@ export const runView = (run) => {
  */
 export const convertOpeningBalances = async (scope) => {
   const base = scopeOf(scope);
-  const filter = { ...base, 'openingBalance.amount': { $gt: 0 }, openingBalanceChargeId: null };
+  const filter = { ...base, 'openingBalance.amount': { $gt: 0 }, 'openingBalance.voidedAt': null, openingBalanceChargeId: null };
   if (!(await PropertyUnit.exists(filter))) return 0;
   return inTransaction(async (session) => {
     const units = await PropertyUnit.find(filter).select('openingBalance').session(session).lean();
@@ -142,14 +143,13 @@ export const convertOpeningBalances = async (scope) => {
  * The lines of a month: every active concept's amount for each unit (chargeAmounts.service.js), with
  * its due day at 12:00 of Bogotá, its early payment discount and the unit's billing contact now.
  */
-const buildLines = async (scope, period) => {
+const buildLines = async (scope, period, session) => {
   const base = scopeOf(scope);
-  const [concepts, units] = await Promise.all([
-    ChargeConcept.find({ ...base, active: true }).sort({ createdAt: 1, _id: 1 }).lean(),
-    PropertyUnit.find(base).select('block number kind unitType coefficient monthlyAmount status').lean(),
-  ]);
+  // One after the other: a transaction's session runs one operation at a time
+  const concepts = await ChargeConcept.find({ ...base, active: true }).sort({ createdAt: 1, _id: 1 }).session(session || null).lean();
+  const units = await PropertyUnit.find(base).select('block number kind unitType coefficient monthlyAmount status').session(session || null).lean();
   const labels = new Map(units.map((u) => [idOf(u._id), unitLabel(u)]));
-  const contacts = await contactsOf(scope, units.map((u) => u._id));
+  const contacts = await contactsOf(scope, units.map((u) => u._id), session);
   const rules = payByRules(scope.companyId);
   const lines = [];
   concepts.forEach((concept) => {
@@ -189,29 +189,34 @@ const buildLines = async (scope, period) => {
 /**
  * Drafts a month, or rebuilds its draft: the lines are computed now and kept until it is issued. A
  * month already issued (or being issued) is a 409 until it is voided. Opening balances are charged
- * first. `skipEmpty` (the scheduler) creates nothing when no concept charges that month: answers null.
+ * first. The concepts are read and the run written in one transaction that also locks the complex's
+ * billing revision, so the draft keeps exactly the revision it was built from. `skipEmpty` (the
+ * scheduler) creates nothing when no concept charges that month: answers null.
  */
 export const draftRun = async (scope, period, { automatic = false, skipEmpty = false } = {}) => {
   checkPeriod(period);
   await convertOpeningBalances(scope);
-  // Taken before the concepts are read: a change made while the lines are computed makes it stale
-  const draftedAt = new Date();
-  const { lines, totals } = await buildLines(scope, period);
-  if (skipEmpty && !lines.length) return null;
   const activeKey = activeKeyOf(scope, period);
-  const fields = { lines, totals, draftedAt, draftedBy: actorOf(scope), automatic };
-  const rebuild = () => BillingRun.findOneAndUpdate({ activeKey, status: 'draft', ...scopeOf(scope) }, { $set: fields }, { new: true });
-  const existing = await rebuild();
-  if (existing) return existing;
+  const attempt = () => inTransaction(async (session) => {
+    const revision = await lockBillingRevision(scope, session);
+    const { lines, totals } = await buildLines(scope, period, session);
+    if (skipEmpty && !lines.length) return null;
+    const fields = {
+      lines, totals, revision, draftedAt: new Date(), draftedBy: actorOf(scope), automatic,
+    };
+    const existing = await BillingRun.findOneAndUpdate({ activeKey, status: 'draft', ...scopeOf(scope) }, { $set: fields }, { new: true, session });
+    if (existing) return existing;
+    if (await BillingRun.exists({ activeKey }).session(session)) throw new AppError(ALREADY_ISSUED, 409);
+    const [run] = await BillingRun.create([{ ...scopeOf(scope), period, status: 'draft', activeKey, ...fields }], { session });
+    return run;
+  });
   try {
-    return await BillingRun.create({ ...scopeOf(scope), period, status: 'draft', activeKey, ...fields });
+    return await attempt();
   } catch (error) {
-    if (error?.code !== 11000) throw error;
+    // Someone created the same month meanwhile: rebuild theirs, unless it is already being issued
+    if (error?.code === 11000) return attempt();
+    throw error;
   }
-  // Someone drafted the same month meanwhile: rebuild theirs, unless it is already being issued
-  const theirs = await rebuild();
-  if (theirs) return theirs;
-  throw new AppError(ALREADY_ISSUED, 409);
 };
 
 // ---------------------------------------------------------------- issue
@@ -264,24 +269,25 @@ const validateCharges = async (docs) => {
  * exists, voided or not, is never created again. Two issues at the same time end with one set of
  * charges. An issued run answers as it is. A draft whose concepts changed after it was drafted is a
  * 409: it must be drafted again, so nothing new (a retroactive, a new concept) is left out. The claim
- * itself checks `staleAt` (written by every concept change in its transaction), so a change and an
- * issue never cross. `onIssued(run)` runs only when this call is the one that issued it.
+ * runs in a transaction that locks the complex's billing revision and requires the draft's to be the
+ * current one, so a concept change and an issue never cross. `onIssued(run)` runs only when this call
+ * is the one that issued it.
  */
 export const issueRun = async (scope, runId, { onIssued } = {}) => {
   const run = await findRun(scope, runId);
   if (run.status === 'issued') return run;
   if (run.status === 'voided') throw new AppError('Este mes está anulado', 409);
-  if (run.status === 'draft' && await ChargeConcept.exists({ ...scopeOf(scope), updatedAt: { $gt: run.draftedAt } })) {
-    throw new AppError(STALE_DRAFT, 409);
-  }
   const actor = actorOf(scope);
   const now = new Date();
-  // A fresh draft is claimed only if no concept changed since it was drafted; a run already issuing is resumed
-  let claimed = await BillingRun.findOneAndUpdate(
-    { _id: run._id, status: 'draft', $expr: { $not: { $gt: ['$staleAt', '$draftedAt'] } } },
-    { $set: { status: 'issuing', issuingAt: now, issuedBy: actor } },
-    { new: true },
-  ).lean();
+  // A draft is claimed only if no concept changed since it was drafted; a run already issuing is resumed
+  let claimed = run.status !== 'draft' ? null : await inTransaction(async (session) => {
+    const revision = await lockBillingRevision(scope, session);
+    return BillingRun.findOneAndUpdate(
+      { _id: run._id, status: 'draft', revision },
+      { $set: { status: 'issuing', issuingAt: now, issuedBy: actor } },
+      { new: true, session },
+    ).lean();
+  });
   if (!claimed) {
     claimed = await BillingRun.findOneAndUpdate({ _id: run._id, status: 'issuing' }, { $set: { issuingAt: now } }, { new: true }).lean();
   }
@@ -364,9 +370,13 @@ export const voidCharge = async (scope, chargeId, { reason, audit } = {}) => {
     if (charge.paidAmount > 0 || charge.interestPaid > 0) throw new AppError(PAY_FIRST, 409);
     charge.set({ status: 'voided', voidReason: why, voidedAt: new Date(), voidedBy: actorOf(scope) });
     await charge.save({ session });
-    // A voided opening balance is no longer the unit's: it may be corrected (import) and charged again
+    // A voided opening balance is not charged again, nor owed, until an import brings a new one
     if (charge.origin === 'opening_balance') {
-      await PropertyUnit.updateOne({ _id: charge.unitId, openingBalanceChargeId: charge._id }, { $set: { openingBalanceChargeId: null } }, { session });
+      await PropertyUnit.updateOne(
+        { _id: charge.unitId, openingBalanceChargeId: charge._id },
+        { $set: { openingBalanceChargeId: null, 'openingBalance.voidedAt': new Date() } },
+        { session },
+      );
     }
     await audit?.(session, {
       unitId: String(charge.unitId), period: charge.period, amount: charge.amount, origin: charge.origin, reason: why,
