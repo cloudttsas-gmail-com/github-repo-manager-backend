@@ -164,15 +164,30 @@ export const withContactNames = async (scope, units) => {
   return units.map((u) => ({ ...u, contactName: names.get(String(u._id)) || '' }));
 };
 
-/** A unit for the detail: its numbers, the billing contact, the current owners and the other residents. One extra query. */
+/** The owners a unit had before: its ended owner links, the latest to leave first (with the person). */
+const pastOwnerLinks = (scope, unitId) => UnitResident.aggregate([
+  { $match: { ...scopeOf({ tenantId: oid(scope.tenantId), companyId: oid(scope.companyId) }), unitId: oid(unitId), role: 'owner', to: { $ne: null } } },
+  { $lookup: { from: Client.collection.name, localField: 'clientId', foreignField: '_id', as: 'person' } },
+  { $unwind: '$person' },
+  { $sort: { to: -1, _id: -1 } },
+]);
+
+/**
+ * A unit for the detail: its numbers, the billing contact, the current owners, the other residents and
+ * `pastOwners` ({ name, idNumber, from, to }, the latest to leave first). Two extra queries.
+ */
 export const unitWithPeople = async (scope, unit) => {
-  const links = (await currentLinks(scope, [unit._id])).map(linkView);
+  const [current, past] = await Promise.all([currentLinks(scope, [unit._id]), pastOwnerLinks(scope, unit._id)]);
+  const links = current.map(linkView);
   const view = await unitWithBalance(scope, unit);
   return {
     ...view,
     contactName: links.find((l) => l.isBillingContact)?.name || '',
     owners: links.filter((l) => l.role === 'owner'),
     residents: links.filter((l) => l.role !== 'owner'),
+    pastOwners: past.map((l) => ({
+      name: l.person.name || '', idNumber: l.person.idNumber || '', from: l.from, to: l.to,
+    })),
   };
 };
 

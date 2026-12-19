@@ -263,6 +263,8 @@ describe('Complex payments, late interest and credit', () => {
     expect(list.statusCode).toBe(200);
     expect(list.body.data).toHaveLength(1);
     expect(list.body.data[0]).toMatchObject({ amount: 400000, unitLabel: expect.stringContaining('201') });
+    // Each applied entry names the concept and month it paid, as the statement does
+    expect(list.body.data[0].applied[0]).toMatchObject({ conceptName: expect.any(String), period: expect.stringMatching(/^\d{4}-\d{2}$/), capital: 400000 });
     expect((await pay(unit, 1000, '2026-11-20', {}, ctx.viewer)).statusCode).toBe(403);
     expect((await get('/payments', '', ctx.otherAdmin)).statusCode).toBeGreaterThanOrEqual(400);
   });
@@ -274,6 +276,8 @@ describe('Complex payments, late interest and credit', () => {
     expect(preview.statusCode).toBe(200);
     expect(preview.body.data.applied).toEqual([expect.objectContaining({ capital: 250000, conceptName: 'Saldo anterior' })]);
     expect(preview.body.data.credit).toBe(50000);
+    // The opening balance says so: its id lives only in this preview
+    expect(preview.body.data.charges).toEqual([expect.objectContaining({ conceptName: 'Saldo anterior', origin: 'opening_balance' })]);
     expect(await Charge.countDocuments({ unitId: unit._id })).toBe(0);
     expect((await PropertyUnit.findById(unit._id).lean()).openingBalanceChargeId).toBeNull();
 

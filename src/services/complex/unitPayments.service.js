@@ -204,7 +204,8 @@ const checkFirst = (firstChargeIds, open) => {
 
 /**
  * How a payment would be applied, without saving anything: `applied` (with each charge's concept and
- * month), `credit`, the open charges with their interest on that day, and `missingUsury` (maxLegal
+ * month), `credit`, the open charges with their interest on that day (with their `origin`: a pending
+ * opening balance is 'opening_balance' and its id is not kept), and `missingUsury` (maxLegal
  * without a usury rate: no interest charged those days). A pending opening balance is shown as the
  * charge registering the payment would turn it into (only in memory: its id is not kept).
  */
@@ -225,7 +226,7 @@ export const previewPayment = async (scope, body) => {
     applied: plan.applied.map((e) => entryView(e, charges)),
     credit: plan.credit,
     charges: plan.open.map((c) => ({
-      _id: idOf(c._id), conceptName: c.conceptName, period: c.period, dueDate: c.dueDate, kind: c.kind, status: c.status,
+      _id: idOf(c._id), conceptName: c.conceptName, period: c.period, dueDate: c.dueDate, kind: c.kind, origin: c.origin, status: c.status,
       owed: c.amount - c.paidAmount - c.discountApplied, interest: plan.interest.get(idOf(c._id))?.owed || 0, discount: c.discount,
     })),
     missingUsury: plan.interest.missingUsury,
@@ -487,7 +488,7 @@ setCreditApplier(applyCredits);
 
 // ---------------------------------------------------------------- list
 
-/** The payments, newest first, with their unit's label. Filters: unitId, clientId, status. */
+/** The payments, newest first, with their unit's label and the concept and month of each applied entry. Filters: unitId, clientId, status. */
 export const listPayments = async (scope, query = {}) => {
   const filter = scopeOf(scope);
   ['unitId', 'clientId'].forEach((key) => {
@@ -507,8 +508,17 @@ export const listPayments = async (scope, query = {}) => {
     ? await PropertyUnit.find({ ...scopeOf(scope), _id: { $in: [...new Set(payments.map((p) => idOf(p.unitId)))] } }).select('block number').lean()
     : [];
   const labels = new Map(units.map((u) => [idOf(u._id), unitLabel(u)]));
+  // Each applied entry says the concept and month it paid, as in the statement: one query
+  const chargeIds = [...new Set(payments.flatMap((p) => listOf(p.applied).map((e) => idOf(e.chargeId))))];
+  const charges = chargeIds.length
+    ? await Charge.find({ ...scopeOf(scope), _id: { $in: chargeIds } }).select('conceptName period').lean()
+    : [];
+  const chargeById = new Map(charges.map((c) => [idOf(c._id), c]));
+  const withCharge = (entry) => ({
+    ...entry, chargeId: idOf(entry.chargeId), conceptName: chargeById.get(idOf(entry.chargeId))?.conceptName || '', period: chargeById.get(idOf(entry.chargeId))?.period || '',
+  });
   return {
-    payments: payments.map((p) => ({ ...p, unitLabel: labels.get(idOf(p.unitId)) || '' })),
+    payments: payments.map((p) => ({ ...p, unitLabel: labels.get(idOf(p.unitId)) || '', applied: listOf(p.applied).map(withCharge) })),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) },
   };
 };

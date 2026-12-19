@@ -158,6 +158,11 @@ describe('Complex owners and residents', () => {
     const bad = await post(`/units/${unit._id}/change-owner`, { from: '2026-02-01', person: { name: 'Mario Prueba' } });
     expect(bad.statusCode).toBe(400);
     expect(await UnitResident.countDocuments({ unitId: unit._id, to: null })).toBe(1);
+    // The detail keeps the owners who left, the latest first
+    const detail = await get(`/units/${unit._id}`);
+    expect(detail.body.data.owners.map((o) => o.name)).toEqual(['Lola Prueba']);
+    expect(detail.body.data.pastOwners.map((o) => o.name).sort()).toEqual(['Julia Prueba', 'Kike Prueba']);
+    expect(detail.body.data.pastOwners.find((o) => o.name === 'Julia Prueba')).toEqual({ name: 'Julia Prueba', idNumber: '2000111222', from: '2025-01-01', to: '2026-03-01' });
   });
 
   it('does not use a person, a resident or a unit of another complex', async () => {
@@ -207,6 +212,7 @@ describe('Complex owners and residents', () => {
     expect(detail.body.data.owners.find((o) => o.name === 'Rita Prueba')).toMatchObject({ phone: '3150000005', isBillingContact: true, role: 'owner' });
     expect(detail.body.data.residents.map((o) => o.name)).toEqual(['Tina Prueba']);
     expect((await get(`/units/${empty._id}`)).body.data.owners).toEqual([]);
+    expect(detail.body.data.pastOwners).toEqual([]);
   });
 
   it('lists the people with their units and filters by text', async () => {
