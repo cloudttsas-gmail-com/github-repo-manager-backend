@@ -168,20 +168,37 @@ export const createUnit = async (user, body) => {
   }
 };
 
+/**
+ * Changes a unit. One that owes keeps its charges where they are: it is not inactivated nor moved to
+ * another kind (409). The check and the write share a transaction (an opening balance being charged
+ * at the same time is a write conflict and retries); a charge created meanwhile by an issue is caught
+ * by a second look after the write, which puts the unit back.
+ */
 export const updateUnit = async (user, id, body) => {
-  const unit = await findUnit(user, id);
   const fields = readFields(body, { partial: true });
-  if (fields.parentUnitId !== undefined) await checkParent(user, fields.parentUnitId, unit._id);
-  // A unit that owes keeps its charges where they are: no inactivating it, no moving it to another kind
-  const leaving = fields.status === 'inactive' && unit.status !== 'inactive';
-  const newKind = fields.kind !== undefined && fields.kind !== unit.kind;
-  if ((leaving || newKind) && await unitOwes(unit)) throw new AppError(leaving ? OWES_TO_INACTIVATE : OWES_TO_CHANGE_KIND, 409);
-  unit.set(fields);
+  const session = await mongoose.startSession();
+  let unit;
+  let guarded = null;
   try {
-    await unit.save();
+    await session.withTransaction(async () => {
+      unit = await findUnit(user, id, session);
+      if (fields.parentUnitId !== undefined) await checkParent(user, fields.parentUnitId, unit._id);
+      const leaving = fields.status === 'inactive' && unit.status !== 'inactive';
+      const newKind = fields.kind !== undefined && fields.kind !== unit.kind;
+      guarded = leaving || newKind ? { message: leaving ? OWES_TO_INACTIVATE : OWES_TO_CHANGE_KIND, status: unit.status, kind: unit.kind } : null;
+      if (guarded && await unitOwes(unit, session)) throw new AppError(guarded.message, 409);
+      unit.set(fields);
+      await unit.save({ session });
+    });
   } catch (error) {
     if (error.code === 11000) throw new AppError(DUPLICATE, 409);
     throw error;
+  } finally {
+    await session.endSession();
+  }
+  if (guarded && await unitOwes(unit)) {
+    await PropertyUnit.updateOne({ _id: unit._id }, { $set: { status: guarded.status, kind: guarded.kind } });
+    throw new AppError(guarded.message, 409);
   }
   return unit;
 };

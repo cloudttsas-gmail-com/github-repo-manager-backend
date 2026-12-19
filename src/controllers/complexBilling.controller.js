@@ -89,8 +89,10 @@ export const postDraftRun = catchAsync(async (req, res) => {
 });
 
 export const postIssueRun = catchAsync(async (req, res) => {
-  const run = await issueRun(actorScope(req.user), req.params.id);
-  await logAudit(req, { action: 'ISSUE_BILLING_RUN', module: MODULE, targetId: String(run._id), details: runDetails(run) });
+  // Logged only by the call that issued it (a repeated or resumed request that finds it issued is not)
+  const run = await issueRun(actorScope(req.user), req.params.id, {
+    onIssued: (issued) => logAudit(req, { action: 'ISSUE_BILLING_RUN', module: MODULE, targetId: String(issued._id), details: runDetails(issued) }),
+  });
   res.json({ success: true, data: runView(run) });
 });
 

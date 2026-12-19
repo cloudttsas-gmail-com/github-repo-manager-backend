@@ -501,6 +501,18 @@ const nextOpenPeriod = async (user, session) => {
   return after > current ? after : current;
 };
 
+/**
+ * Marks the complex's drafts stale, inside the transaction that changes a concept. An issue only
+ * claims a draft whose staleAt is not after its draftedAt (billingRuns.service.js), and a draft being
+ * claimed at the same time is a write conflict here, so a change and an issue never cross: either the
+ * draft is issued first (and a retroactive moves to the next month) or it must be drafted again.
+ */
+const markDraftsStale = (user, session) => BillingRun.updateMany(
+  { ...scopeOf(user), status: 'draft' },
+  { $set: { staleAt: new Date() } },
+  { session },
+);
+
 /** The difference each unit owes for each month: `[{ unitId, period, amount }]`, adding up to the retroactive lines. */
 const retroactiveMonths = (concept, newRate, issued, units, lines) => {
   const periods = [...new Set(lines.flatMap((l) => l.periods))].sort();
@@ -620,6 +632,7 @@ export const createConcept = async (user, body, session) => {
   const units = await unitsOf(user, session);
   const concept = await validated(buildConcept(user, body || {}, units));
   await concept.save({ session });
+  await markDraftsStale(user, session);
   return { concept, warnings: await warningsOf(user, concept, units, session) };
 };
 
@@ -678,6 +691,7 @@ export const updateConcept = async (user, id, body = {}, session) => {
   const retroactiveConcept = newRate
     ? await createRetroactive(user, after, newRate, issued, units, differences.retroactive, session)
     : null;
+  await markDraftsStale(user, session);
   return { confirmed: true, concept, retroactiveConcept, ...result };
 };
 
@@ -715,5 +729,6 @@ export const raiseConcept = async (user, id, body = {}, session) => {
   await validated(concept);
   await concept.save({ session });
   const retroactiveConcept = await createRetroactive(user, current, newRate, issued, units, result.retroactive, session);
+  await markDraftsStale(user, session);
   return { confirmed: true, concept, retroactiveConcept, ...result };
 };

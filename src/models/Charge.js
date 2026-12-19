@@ -61,8 +61,15 @@ chargeSchema.index(
   { runId: 1, unitId: 1, conceptId: 1 },
   { unique: true, partialFilterExpression: { runId: { $type: 'objectId' } } },
 );
-// The opening balance of a unit becomes one charge, once
-chargeSchema.index({ unitId: 1 }, { unique: true, partialFilterExpression: { origin: 'opening_balance' } });
+// The opening balance of a unit becomes one live charge; once voided, it may be charged again
+chargeSchema.index(
+  { unitId: 1 },
+  {
+    unique: true,
+    name: 'opening_balance_once',
+    partialFilterExpression: { origin: 'opening_balance', status: { $in: ['pending', 'partial', 'paid'] } },
+  },
+);
 chargeSchema.index({ companyId: 1, unitId: 1, status: 1 });
 chargeSchema.index({ companyId: 1, period: 1 });
 chargeSchema.index({ companyId: 1, conceptId: 1, period: 1 });

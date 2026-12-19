@@ -34,8 +34,14 @@ const billingRunSchema = new mongoose.Schema({
   status: { type: String, enum: RUN_STATUSES, default: 'draft' },
   lines: [lineSchema],
   totals: { amount: { type: Number, default: 0 }, units: { type: Number, default: 0 } },
-  // When the lines were computed: a concept changed after it makes the draft stale
+  // When the lines started to be computed (before the concepts were read): a concept changed after it
+  // makes the draft stale
   draftedAt: { type: Date, default: null },
+  // Last change of a concept seen by this draft (written in the concept's transaction): the issue only
+  // claims a draft whose staleAt is not after draftedAt, so a change and an issue never cross
+  staleAt: { type: Date, default: null },
+  // When an issue last claimed the run: an `issuing` run older than a few minutes stopped halfway
+  issuingAt: { type: Date, default: null },
   draftedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'UserAccount', default: null },
   // Drafted by the monthly scheduler instead of a person
   automatic: { type: Boolean, default: false },

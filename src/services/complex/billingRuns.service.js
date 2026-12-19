@@ -91,7 +91,7 @@ export const runView = (run) => {
   const data = typeof run.toObject === 'function' ? run.toObject() : { ...run };
   const withoutContact = new Map();
   listOf(data.lines).filter((l) => !l.clientId).forEach((l) => withoutContact.set(idOf(l.unitId), { unitId: l.unitId, label: l.unitLabel }));
-  return { ...data, withoutContact: [...withoutContact.values()] };
+  return { ...data, withoutContact: [...withoutContact.values()], stuck: isStuck(data) };
 };
 
 // ---------------------------------------------------------------- opening balances
@@ -149,7 +149,7 @@ const buildLines = async (scope, period) => {
     PropertyUnit.find(base).select('block number kind unitType coefficient monthlyAmount status').lean(),
   ]);
   const labels = new Map(units.map((u) => [idOf(u._id), unitLabel(u)]));
-  const contacts = await contactsOf(scope, units.filter((u) => u.status === 'active').map((u) => u._id));
+  const contacts = await contactsOf(scope, units.map((u) => u._id));
   const rules = payByRules(scope.companyId);
   const lines = [];
   concepts.forEach((concept) => {
@@ -194,10 +194,12 @@ const buildLines = async (scope, period) => {
 export const draftRun = async (scope, period, { automatic = false, skipEmpty = false } = {}) => {
   checkPeriod(period);
   await convertOpeningBalances(scope);
+  // Taken before the concepts are read: a change made while the lines are computed makes it stale
+  const draftedAt = new Date();
   const { lines, totals } = await buildLines(scope, period);
   if (skipEmpty && !lines.length) return null;
   const activeKey = activeKeyOf(scope, period);
-  const fields = { lines, totals, draftedAt: new Date(), draftedBy: actorOf(scope), automatic };
+  const fields = { lines, totals, draftedAt, draftedBy: actorOf(scope), automatic };
   const rebuild = () => BillingRun.findOneAndUpdate({ activeKey, status: 'draft', ...scopeOf(scope) }, { $set: fields }, { new: true });
   const existing = await rebuild();
   if (existing) return existing;
@@ -240,14 +242,32 @@ const chargeOfLine = (run, line, actor) => ({
   createdBy: actor,
 });
 
+export const STUCK_AFTER_MS = 10 * 60 * 1000;
+/** A run left `issuing` for longer than STUCK_AFTER_MS: the issue stopped halfway and can be retried. */
+export const isStuck = (run, now = Date.now()) => run.status === 'issuing'
+  && (!run.issuingAt || now - new Date(run.issuingAt).getTime() > STUCK_AFTER_MS);
+
+/** Validates every charge before any is written: an invalid line fails the issue loudly. */
+const validateCharges = async (docs) => {
+  for (const doc of docs) {
+    try {
+      await new Charge(doc).validate();
+    } catch (error) {
+      throw new AppError(`No se pudo emitir el cargo de ${doc.unitLabel || 'un apartamento'}: ${error.message}`, 500);
+    }
+  }
+};
+
 /**
  * Issues a draft: one charge per line, as the draft has it. Resumable: a run left `issuing` (the
  * process stopped halfway) is issued again and only the missing charges are created; a charge that
  * exists, voided or not, is never created again. Two issues at the same time end with one set of
  * charges. An issued run answers as it is. A draft whose concepts changed after it was drafted is a
- * 409: it must be drafted again, so nothing new (a retroactive, a new concept) is left out.
+ * 409: it must be drafted again, so nothing new (a retroactive, a new concept) is left out. The claim
+ * itself checks `staleAt` (written by every concept change in its transaction), so a change and an
+ * issue never cross. `onIssued(run)` runs only when this call is the one that issued it.
  */
-export const issueRun = async (scope, runId) => {
+export const issueRun = async (scope, runId, { onIssued } = {}) => {
   const run = await findRun(scope, runId);
   if (run.status === 'issued') return run;
   if (run.status === 'voided') throw new AppError('Este mes está anulado', 409);
@@ -255,42 +275,53 @@ export const issueRun = async (scope, runId) => {
     throw new AppError(STALE_DRAFT, 409);
   }
   const actor = actorOf(scope);
-  const claimed = await BillingRun.findOneAndUpdate(
-    { _id: run._id, status: { $in: ['draft', 'issuing'] } },
-    { $set: { status: 'issuing', ...(run.issuedBy ? {} : { issuedBy: actor }) } },
+  const now = new Date();
+  // A fresh draft is claimed only if no concept changed since it was drafted; a run already issuing is resumed
+  let claimed = await BillingRun.findOneAndUpdate(
+    { _id: run._id, status: 'draft', $expr: { $not: { $gt: ['$staleAt', '$draftedAt'] } } },
+    { $set: { status: 'issuing', issuingAt: now, issuedBy: actor } },
     { new: true },
   ).lean();
   if (!claimed) {
-    const now = await findRun(scope, runId);
-    if (now.status === 'issued') return now;
+    claimed = await BillingRun.findOneAndUpdate({ _id: run._id, status: 'issuing' }, { $set: { issuingAt: now } }, { new: true }).lean();
+  }
+  if (!claimed) {
+    const current = await findRun(scope, runId);
+    if (current.status === 'issued') return current;
+    if (current.status === 'draft') throw new AppError(STALE_DRAFT, 409);
     throw new AppError('Este mes está anulado', 409);
   }
 
   await convertOpeningBalances(scope);
   const existing = await Charge.find({ runId: claimed._id }).select('unitId conceptId').lean();
   const have = new Set(existing.map(lineKey));
-  const missing = claimed.lines.filter((line) => !have.has(lineKey(line))).map((line) => chargeOfLine(claimed, line, actor));
+  const lines = claimed.lines.filter((line) => !have.has(lineKey(line)));
+  const missing = lines.map((line) => chargeOfLine(claimed, line, actor));
   if (missing.length) {
+    await validateCharges(missing.map((doc, i) => ({ ...doc, unitLabel: lines[i].unitLabel })));
     try {
-      await Charge.insertMany(missing, { ordered: false });
+      await Charge.insertMany(missing, { ordered: false, throwOnValidationError: true });
     } catch (error) {
       // Created by a concurrent issue: already there
-      if (!onlyDuplicates(error)) throw error;
+      if (error?.validationErrors?.length || !onlyDuplicates(error)) throw error;
     }
   }
 
   const done = await BillingRun.findOneAndUpdate({ _id: claimed._id, status: 'issuing' }, { $set: { status: 'issued', issuedAt: new Date() } }, { new: true });
-  if (done) return done;
-  const now = await findRun(scope, runId);
-  if (now.status === 'voided') {
+  if (done) {
+    await onIssued?.(done);
+    return done;
+  }
+  const after = await findRun(scope, runId);
+  if (after.status === 'voided') {
     // Voided while it was being issued: what this issue created goes with it
     await Charge.updateMany(
-      { runId: now._id, status: { $ne: 'voided' }, paidAmount: 0 },
-      { $set: { status: 'voided', voidReason: now.voidReason, voidedAt: new Date(), voidedBy: now.voidedBy } },
+      { runId: after._id, status: { $ne: 'voided' }, paidAmount: 0 },
+      { $set: { status: 'voided', voidReason: after.voidReason, voidedAt: new Date(), voidedBy: after.voidedBy } },
     );
     throw new AppError('Este mes se anuló mientras se emitía', 409);
   }
-  return now;
+  return after;
 };
 
 // ---------------------------------------------------------------- void
@@ -333,6 +364,10 @@ export const voidCharge = async (scope, chargeId, { reason, audit } = {}) => {
     if (charge.paidAmount > 0 || charge.interestPaid > 0) throw new AppError(PAY_FIRST, 409);
     charge.set({ status: 'voided', voidReason: why, voidedAt: new Date(), voidedBy: actorOf(scope) });
     await charge.save({ session });
+    // A voided opening balance is no longer the unit's: it may be corrected (import) and charged again
+    if (charge.origin === 'opening_balance') {
+      await PropertyUnit.updateOne({ _id: charge.unitId, openingBalanceChargeId: charge._id }, { $set: { openingBalanceChargeId: null } }, { session });
+    }
     await audit?.(session, {
       unitId: String(charge.unitId), period: charge.period, amount: charge.amount, origin: charge.origin, reason: why,
     });
@@ -471,7 +506,9 @@ export const createManualCharge = async (scope, body, { audit } = {}) => {
 
 // ---------------------------------------------------------------- lists
 
-export const listRuns = async (scope) => BillingRun.find(scopeOf(scope)).select('-lines').sort({ period: -1, createdAt: -1 }).limit(120).lean();
+/** The runs, newest first, without their lines. `stuck`: an issue stopped halfway; it can be retried. */
+export const listRuns = async (scope) => (await BillingRun.find(scopeOf(scope)).select('-lines').sort({ period: -1, createdAt: -1 }).limit(120).lean())
+  .map((run) => ({ ...run, stuck: isStuck(run) }));
 
 export const getRun = async (scope, id) => runView(await findRun(scope, id));
 
@@ -482,6 +519,9 @@ export const listCharges = async (scope, query = {}) => {
     if (!mongoose.isValidObjectId(query[key])) throw new AppError('El filtro no es válido', 400);
     filter[key] = query[key];
   });
+  // A month or a unit of another complex is a 404, not an empty list
+  if (filter.runId) await findRun(scope, filter.runId);
+  if (filter.unitId && !(await PropertyUnit.exists({ _id: filter.unitId, ...scopeOf(scope) }))) throw new AppError('No encontramos esa unidad', 404);
   if (MONTH.test(query.period || '')) filter.period = query.period;
   if (['pending', 'partial', 'paid', 'voided'].includes(query.status)) filter.status = query.status;
   if (query.status === 'open') filter.status = { $in: ['pending', 'partial'] };
@@ -557,20 +597,58 @@ const logSystem = (scope, action, run, details = {}) => AuditLog.create({
   details: { period: run.period, lines: run.lines?.length ?? 0, total: run.totals?.amount ?? 0, ...details },
 }).catch((error) => console.error('[COMPLEX BILLING] audit failed:', error.message));
 
+const scopeOfRun = (run) => ({ tenantId: run.tenantId, companyId: run.companyId, accountId: null });
+const logIssued = (run) => logSystem(scopeOfRun(run), 'ISSUE_BILLING_RUN', run, { automatic: true });
+
 /**
- * From day 25 (Bogotá) drafts next month's run of every complex whose settings allow it, once per
- * month and complex (claimed on the company, so a run voided by hand is not brought back), and issues
- * it when `autoIssue` is on. A complex without concepts for that month gets nothing. Answers how many
- * runs it drafted.
+ * Finishes what an earlier round left halfway: runs `issuing` for longer than STUCK_AFTER_MS (the
+ * process stopped) are issued again, and the automatic drafts of complexes with autoIssue that were
+ * not issued are issued (drafted again first if a concept changed since). Each one on its own.
+ */
+const resumeRuns = async (tenantIds, now) => {
+  const stuck = await BillingRun.find({
+    tenantId: { $in: tenantIds },
+    status: 'issuing',
+    $or: [{ issuingAt: null }, { issuingAt: { $lt: new Date(now.getTime() - STUCK_AFTER_MS) } }],
+  }).select('tenantId companyId period status').lean();
+  const autoIssue = await Company.find({ tenantId: { $in: tenantIds }, status: 'active', 'complexBilling.autoIssue': true }).select('_id').lean();
+  const drafts = autoIssue.length
+    ? await BillingRun.find({ companyId: { $in: autoIssue.map((c) => c._id) }, status: 'draft', automatic: true }).select('tenantId companyId period status').lean()
+    : [];
+  for (const run of [...stuck, ...drafts]) {
+    const scope = scopeOfRun(run);
+    try {
+      try {
+        await issueRun(scope, run._id, { onIssued: logIssued });
+      } catch (error) {
+        if (run.status === 'issuing' || error.message !== STALE_DRAFT) throw error;
+        const fresh = await draftRun(scope, run.period, { automatic: true });
+        await issueRun(scope, fresh._id, { onIssued: logIssued });
+      }
+    } catch (error) {
+      console.error(`[COMPLEX BILLING] resume ${run._id} ${run.period}:`, error.message);
+    }
+  }
+};
+
+/**
+ * Every round: first resumes what was left halfway (resumeRuns). Then, from day 25 (Bogotá), drafts
+ * next month's run of every complex whose settings allow it, once per month and complex (claimed on
+ * the company, so a run voided by hand is not brought back; given back if the draft fails), and issues
+ * it when `autoIssue` is on (an issue that fails is resumed by the next round). A complex without
+ * concepts for that month gets nothing. Answers how many runs it drafted.
  */
 export const draftDueRuns = async (now = new Date()) => {
+  const tenants = await Tenant.find({ businessType: 'residential_complex', status: { $ne: 'suspended' } }).select('_id').lean();
+  if (!tenants.length) return 0;
+  const tenantIds = tenants.map((t) => t._id);
+  await resumeRuns(tenantIds, now);
+
   const today = bogotaYmd(now);
   if (Number(today.slice(8, 10)) < AUTO_DRAFT_DAY) return 0;
   const period = addMonths(today.slice(0, 7), 1);
-  const tenants = await Tenant.find({ businessType: 'residential_complex', status: { $ne: 'suspended' } }).select('_id').lean();
-  if (!tenants.length) return 0;
   const due = {
-    tenantId: { $in: tenants.map((t) => t._id) },
+    tenantId: { $in: tenantIds },
     status: 'active',
     'complexBilling.autoDraft': { $ne: false },
     'complexBilling.lastAutoDraftPeriod': { $ne: period },
@@ -581,23 +659,25 @@ export const draftDueRuns = async (now = new Date()) => {
     const claim = await Company.updateOne({ _id: company._id, ...due }, { $set: { 'complexBilling.lastAutoDraftPeriod': period } });
     if (!claim.modifiedCount) continue;
     const scope = { tenantId: company.tenantId, companyId: company._id, accountId: null };
+    let run;
     try {
       if (await BillingRun.exists({ activeKey: activeKeyOf(scope, period) })) continue;
-      const run = await draftRun(scope, period, { automatic: true, skipEmpty: true });
-      if (!run) continue;
-      drafted += 1;
-      await logSystem(scope, 'DRAFT_BILLING_RUN', run, { automatic: true });
-      if (billingSettingsOf(company).autoIssue) {
-        const issued = await issueRun(scope, run._id);
-        await logSystem(scope, 'ISSUE_BILLING_RUN', issued, { automatic: true });
-      }
+      run = await draftRun(scope, period, { automatic: true, skipEmpty: true });
     } catch (error) {
-      // Given back, so the next round tries again
+      // The draft failed: given back, so the next round tries again
       await Company.updateOne(
         { _id: company._id, 'complexBilling.lastAutoDraftPeriod': period },
         { $set: { 'complexBilling.lastAutoDraftPeriod': company.complexBilling?.lastAutoDraftPeriod ?? null } },
       ).catch(() => {});
-      console.error(`[COMPLEX BILLING] ${company._id} ${period}:`, error.message);
+      console.error(`[COMPLEX BILLING] draft ${company._id} ${period}:`, error.message);
+      continue;
+    }
+    if (!run) continue;
+    drafted += 1;
+    await logSystem(scope, 'DRAFT_BILLING_RUN', run, { automatic: true });
+    if (billingSettingsOf(company).autoIssue) {
+      await issueRun(scope, run._id, { onIssued: logIssued })
+        .catch((error) => console.error(`[COMPLEX BILLING] issue ${run._id} ${period}:`, error.message));
     }
   }
   return drafted;
@@ -629,7 +709,8 @@ export const chargesForRaise = async (scope, conceptId, fromPeriod) => {
     Charge.find({ ...base, sourceConceptId: conceptId }).select('unitId conceptId sourceConceptId status retroactiveFor').lean(),
     ChargeConcept.find({ ...base, kind: 'retroactive', sourceConceptId: conceptId, active: true }).select('retroactiveFor').lean(),
   ]);
-  const charged = new Set(retroactives.map((c) => `${idOf(c.conceptId)}|${idOf(c.unitId)}`));
+  // Only a live charge answers for a decided retroactive: once voided (its month voided) it is pending again
+  const charged = new Set(retroactives.filter((c) => c.status !== 'voided').map((c) => `${idOf(c.conceptId)}|${idOf(c.unitId)}`));
   const pending = [];
   decided.forEach((concept) => {
     const byUnit = new Map();
