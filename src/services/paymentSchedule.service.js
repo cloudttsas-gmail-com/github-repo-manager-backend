@@ -6,6 +6,7 @@ import AppError from '../utils/AppError.js';
 import { assertContractOpen } from './contractTermination.service.js';
 
 const CLOSED_PLAN = 'Este contrato está terminado: su plan de pagos ya no se puede cambiar.';
+import { normalizePlanBonus, applyPlanBonus, restoreBonusDiscount } from './planBonus.service.js';
 import { toCalendarDate, fromCalendarDate, addMonthsClamped } from './paymentPlanRules.js';
 
 const MAX_QUOTAS = 600;
@@ -277,6 +278,7 @@ export async function generateContractSchedule({
   initialQuotaValue = 0,
   preserveExistingPayments = true,
   specialQuota,
+  bonus,
   reason,
   auditUser
 }) {
@@ -320,8 +322,16 @@ export async function generateContractSchedule({
     initialQuotasCount = Number(initialQuotasCount || 0);
     initialQuotaValue = Number(initialQuotaValue || 0);
 
-    // Existing quotas
+    // undefined keeps the contract's bonus, null takes it off
+    const requestedBonus = normalizePlanBonus(bonus);
+    const planBonus = requestedBonus === undefined
+      ? (contract.planBonus?.value ? normalizePlanBonus(contract.planBonus.toObject ? contract.planBonus.toObject() : contract.planBonus) : null)
+      : requestedBonus;
+
+    // Existing quotas, back at their agreed value: a seller bonus is applied again below, so it is
+    // never discounted twice. A quota the bonus alone had settled has no money and is replaced
     const existingQuotas = await Quota.find({ contract: contractId, tenantId, companyId }).session(session);
+    const restored = new Set(existingQuotas.filter((q) => restoreBonusDiscount(q, companyId)));
     const paidOrPartialQuotas = existingQuotas.filter(q => q.status === 'pagado' || (q.amountPaid && q.amountPaid > 0));
     if (paidUp && paidOrPartialQuotas.length === 0) {
       throw new AppError('Sin pagos, el plan necesita al menos una cuota', 400);
@@ -439,6 +449,13 @@ export async function generateContractSchedule({
       }
     }
 
+    // The seller bonus: a discount on the quotas it reaches, so the contract is worth that much less
+    const bonusParts = applyPlanBonus({ quotas: [...paidOrPartialQuotas, ...quotasToInsert], bonus: planBonus, companyId });
+    const bonusApplied = bonusParts.reduce((acc, p) => acc + p.amount, 0);
+    for (const quota of paidOrPartialQuotas) {
+      if ((restored.has(quota) || bonusParts.some((p) => p.quota === quota)) && !keptChanged.includes(quota)) keptChanged.push(quota);
+    }
+
     for (const quota of keptChanged) await quota.save({ session });
 
     if (quotasToInsert.length > 0) {
@@ -446,7 +463,20 @@ export async function generateContractSchedule({
     }
 
     // Update contract metadata
-    contract.totalValue = parsedTotalValue;
+    contract.totalValue = parsedTotalValue - bonusApplied;
+    if (planBonus) {
+      contract.planBonus = {
+        ...planBonus,
+        contractValue: parsedTotalValue,
+        applied: bonusParts.map((p) => ({ type: p.quota.type, number: p.quota.number, amount: p.amount })),
+        appliedAt: new Date(),
+        appliedBy: auditUser,
+      };
+      contract.bonusValue = planBonus.value;
+      if (!contract.bonus) contract.bonus = planBonus.reference;
+    } else {
+      contract.planBonus = undefined;
+    }
     contract.installmentsCount = paidUp ? paidOrPartialQuotas.filter((q) => q.type === 'normal').length : parsedInstallmentsCount;
     if (!paidUp) contract.installmentValue = parsedInstallmentValue;
     if (startDate) contract.startDate = new Date(startDate);
@@ -467,7 +497,8 @@ export async function generateContractSchedule({
     return {
       success: true,
       message: `Plan de financiación generado exitosamente con ${quotasToInsert.length} cuotas nuevas`,
-      totalValue: parsedTotalValue,
+      totalValue: parsedTotalValue - bonusApplied,
+      bonusApplied,
       quotasCreated: quotasToInsert.length
     };
   } catch (error) {

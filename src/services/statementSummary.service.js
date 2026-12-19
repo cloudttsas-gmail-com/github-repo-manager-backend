@@ -71,8 +71,10 @@ export const QUOTA_STATE_LABELS = {
 
 export const quotaLabel = (q) => {
   if (q.concept && QUOTA_CONCEPT_LABELS[q.concept]) return QUOTA_CONCEPT_LABELS[q.concept];
-  if (q.type === 'inicial') return Number(q.number) === 0 ? 'Separación' : `Cuota inicial ${q.number}`;
-  return q.special ? `Cuota ${q.number} (especial)` : `Cuota ${q.number}`;
+  // A quota the seller bonus reached says so: its value is lower than the agreed one
+  const bonus = q.bonusDiscount > 0 ? ' (con bono)' : '';
+  if (q.type === 'inicial') return Number(q.number) === 0 ? 'Separación' : `Cuota inicial ${q.number}${bonus}`;
+  return q.special ? `Cuota ${q.number} (especial)${bonus}` : `Cuota ${q.number}${bonus}`;
 };
 
 export const lotLabel = (lot) => {
