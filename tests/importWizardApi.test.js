@@ -227,6 +227,14 @@ describe('Import wizard: columns, file and profile', () => {
     expect((await save({ ...body, values: { unitState: { firmado: 'Regalado' } } })).status).toBe(400);
     expect((await save({ ...body, values: [{ field: 'unitState', key: 'x', to: 'Regalado' }] })).status).toBe(400);
     expect((await save({ ...body, values: { buyerName: { a: 'b' } } })).status).toBe(400);
+    // A value may add a note to the sale: only to the notes or the legal process, and short
+    const note = { field: 'unitState', key: 'LIBRE/VENDIDO', target: 'legal', text: '  Terminación   pendiente ' };
+    const withNote = await save({ ...body, valueNotes: [note, { ...note, key: 'n.a.', text: '' }] });
+    expect(withNote.body.profile.valueNotes).toEqual([{ field: 'unitState', key: 'libre/vendido', target: 'legal', text: 'Terminación pendiente' }]);
+    expect((await get('/profile')).body.profile.valueNotes).toHaveLength(1);
+    expect((await save({ ...body, valueNotes: [{ ...note, target: 'buyerName' }] })).status).toBe(400);
+    expect((await save({ ...body, valueNotes: [{ ...note, field: 'buyerName' }] })).status).toBe(400);
+    expect((await save({ ...body, valueNotes: [{ ...note, text: 'x'.repeat(201) }] })).status).toBe(400);
     expect((await save({ ...body, dates: { order: 'ymd' } })).status).toBe(400);
     await save(profileOf((await inspect()).body));
   });

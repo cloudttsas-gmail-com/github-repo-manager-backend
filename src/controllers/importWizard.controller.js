@@ -9,7 +9,7 @@ import { normalizeFile, normalizedWorkbook, previewOf } from '../services/import
 import { importPreparedWorkbook } from './import.controller.js';
 import { answerOnce, runAlone } from '../utils/idempotency.js';
 import {
-  currentProfile, matchProfile, missingFields, parseProfile, profileView, saveProfile, valuesOf,
+  currentProfile, matchProfile, missingFields, parseProfile, profileView, saveProfile, valueNotesOf, valuesOf,
 } from '../services/importProfile.service.js';
 import { diffImport, diffView, syncModeOf } from '../services/importSyncDiff.service.js';
 import { applySync, parseSelection, saveBaseline, syncStatus } from '../services/importSync.service.js';
@@ -78,7 +78,7 @@ export const inspectImportFile = async (req, res, next) => {
       ...result,
       profile: profile ? {
         version: profile.version, savedAt: profile.createdAt, savedBy: profile.savedBy?.name || '', sheet: profile.sheet,
-        values: valuesOf(profile), dates: { order: profile.dates?.order || 'dmy' },
+        values: valuesOf(profile), valueNotes: valueNotesOf(profile), dates: { order: profile.dates?.order || 'dmy' },
         ...(match || { matches: false, missing: [], added: [], extended: [], mapping: null }),
       } : null,
     });

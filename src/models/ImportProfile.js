@@ -35,6 +35,12 @@ const importProfileSchema = new mongoose.Schema({
   // Step «Valores»: what a word of the file's list columns means in Operix (`to` empty = left empty on purpose).
   // A list and not a map: a word of the file may hold dots or be empty, which a map key cannot
   values: { type: [{ _id: false, field: String, key: { type: String, default: '' }, to: { type: String, default: '' } }], default: [] },
+  // A note a value of a list column adds to the sale, in OBSERVACIONES or in Proceso Juridico: what the value
+  // said that its value in Operix does not («LIBRE/VENDIDO» is sold, with a termination pending)
+  valueNotes: {
+    type: [{ _id: false, field: String, key: { type: String, default: '' }, target: String, text: String }],
+    default: [],
+  },
   // How the file writes its text dates: day first ('dmy') or month first ('mdy')
   dates: { _id: false, order: { type: String, enum: ['dmy', 'mdy'], default: 'dmy' } },
   savedBy: { accountId: mongoose.Schema.Types.Mixed, name: String, email: String, role: String, ip: String },

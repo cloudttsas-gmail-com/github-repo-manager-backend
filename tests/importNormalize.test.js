@@ -235,6 +235,33 @@ describe('Import wizard: a file into the template', () => {
     expect(problem(run([sale(1), twin]), 'rowWithoutUnit')).toMatchObject({ count: 1 });
   });
 
+  test('a value can add a note to the sale, in the notes or in the legal process, once per row', () => {
+    const rows = [
+      sale(1, { ESTADO: 'LIBRE/VENDIDO', ZONA: 'Norte', OBSERVACIONES: 'Paga en efectivo' }),
+      sale(2, { ESTADO: 'Libre/Vendido', CONTRATO: 'EN FIRMA' }),
+      sale(3, { CONTRATO: 'EN FIRMA', OBSERVACIONES: 'Firma pendiente: en firma' }),
+      sale(4),
+    ];
+    const result = run(rows, {
+      values: { unitState: { 'libre/vendido': 'Vendido' }, signed: { 'en firma': 'No' } },
+      valueNotes: [
+        { field: 'unitState', key: 'libre/vendido', target: 'legal', text: 'Terminación pendiente' },
+        { field: 'signed', key: 'en firma', target: 'notes', text: 'Firma pendiente: en firma' },
+      ],
+    });
+    expect(cell(result, 4, 'ESTADO DEL LOTE')).toBe('Vendido');
+    expect(cell(result, 4, 'Proceso Juridico')).toBe('Terminación pendiente');
+    expect(cell(result, 4, 'OBSERVACIONES')).toBe('ZONA: Norte | Paga en efectivo');
+    expect(cell(result, 5, 'Proceso Juridico')).toBe('Terminación pendiente');
+    expect(cell(result, 5, 'CONTRATO FIRMADO')).toBe('No');
+    expect(cell(result, 5, 'OBSERVACIONES')).toBe('Firma pendiente: en firma');
+    // What the cell already says is not repeated
+    expect(cell(result, 6, 'OBSERVACIONES')).toBe('Firma pendiente: en firma');
+    expect(cell(result, 7, 'Proceso Juridico')).toBeNull();
+    expect(cell(result, 7, 'OBSERVACIONES')).toBeNull();
+    expect(result.rows.find((r) => r.row === 4).original[result.headers.indexOf('Proceso Juridico')]).toBe('');
+  });
+
   test('a column without a place in Operix goes to the notes with its title', () => {
     const result = run([sale(1, { ZONA: 'Norte', OBSERVACIONES: 'Paga en efectivo' }), sale(2, { ZONA: 'Sur' }), sale(3)]);
     expect(cell(result, 4, 'OBSERVACIONES')).toBe('ZONA: Norte | Paga en efectivo');

@@ -2,6 +2,7 @@ import XLSX from 'xlsx';
 import AppError from '../utils/AppError.js';
 import { parseExcelDate } from '../utils/date.js';
 import { plain } from '../utils/portfolioSheet.js';
+import { knownValue } from '../utils/importListValues.js';
 
 /**
  * First look at a client's own spreadsheet in the import wizard («Importar datos»,
@@ -23,6 +24,8 @@ const MAX_COLUMNS = 400;
 const KIND_SAMPLE = 300;
 const SAMPLE_COUNT = 3;
 const SAMPLE_LENGTH = 40;
+// A column with up to this many different values is a list: what it holds says which column of Operix it may be
+const MAX_LIST_WORDS = 40;
 
 const blank = (value) => value === null || value === undefined || String(value).trim() === '';
 const oneLine = (value) => String(value).replace(/\s+/g, ' ').trim();
@@ -109,6 +112,20 @@ export const findHeaderRow = (matrix) => {
 const hiddenRowsAfter = (sheet, firstRow) => (sheet['!rows'] || []).reduce((count, info, row) => (
   row > firstRow && info?.hidden ? count + 1 : count), 0);
 
+/** The different values of a column that looks like a list, with how many rows each: null when it has too many */
+const listWords = (values) => {
+  const words = new Map();
+  for (const value of values) {
+    if (blank(value) || typeof value !== 'string') continue;
+    const key = plain(value);
+    const entry = words.get(key) || { value, rows: 0 };
+    entry.rows += 1;
+    words.set(key, entry);
+    if (words.size > MAX_LIST_WORDS) return null;
+  }
+  return [...words.values()];
+};
+
 /**
  * The columns of the sheet from its title row: letter, title, which one it is among the columns with
  * the same title (`occurrence`), a few values and what it mostly holds.
@@ -129,6 +146,7 @@ const describeColumns = (matrix, headerRow, firstColumn) => {
     const samples = [...new Set(values.filter((v) => !blank(v)).slice(0, 50).map((v) => showCell(v)))].slice(0, SAMPLE_COUNT);
     columns.push({
       index, letter: XLSX.utils.encode_col(firstColumn + index), header, occurrence: seen.get(key), samples, filled, kind: columnKind(values),
+      words: listWords(values),
     });
   }
   return columns;
@@ -186,10 +204,19 @@ const blockColumns = (repeated) => new Set(Object.values(repeated).flatMap(({ st
 
 const EXACT = 100;
 const ALIAS = 90;
+// What a column holds when it is a list of the values of one column of Operix, like the states of a unit
+const CONTENT = 85;
+// A title one letter away from a known one («NUMERO DE CUTAS»)
+const TYPO = 75;
 const HINT = 50;
+// Of the rows with data, how many have to be values Operix understands for a column to be recognized by them
+const CONTENT_SHARE = 0.8;
+// A column of yes or no recognized only by a word of its title needs some of its values to be yes or no
+const YES_NO_SHARE = 0.3;
 const KIND_FITS = {
   date: ['date', 'text', 'empty'],
-  money: ['money', 'number', 'empty'],
+  // An amount that is not round reads like a cédula: the title decides
+  money: ['money', 'number', 'id', 'empty'],
   number: ['number', 'money', 'id', 'empty'],
   phone: ['phone', 'number', 'id', 'text', 'empty'],
   id: ['id', 'number', 'phone', 'text', 'empty'],
@@ -197,17 +224,59 @@ const KIND_FITS = {
 };
 const hasWord = (title, hint) => new RegExp(`(^|[^a-z0-9])${hint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(title);
 
+// Words that do not change what a title means: «VALOR DEL BONO» is «VALOR BONO», «TELEFONO N° 2» is «TELEFONO 2»
+const LINKING_WORDS = new Set(['de', 'del', 'la', 'el', 'los', 'las', 'en']);
+const canon = (text) => plain(text).replace(/[.,:;#°º_()/-]/g, ' ').replace(/\bn(?:o|ro)?\s*(\d)/g, '$1')
+  .split(' ').filter((word) => word && !LINKING_WORDS.has(word)).join(' ');
+
+/** Letters to change, add, remove or swap to turn one text into the other (stops counting past `limit`) */
+const distance = (a, b, limit) => {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let before = [];
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j++) {
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) current[j] = Math.min(current[j], before[j - 2] + 1);
+    }
+    if (Math.min(...current) > limit) return limit + 1;
+    [before, previous] = [previous, current];
+  }
+  return previous[b.length];
+};
+
+/** Of the rows with data of a column, the share whose value Operix understands as a value of the field */
+export const understoodShare = (field, column) => {
+  if (!column.words || !column.filled) return 0;
+  return column.words.reduce((sum, { value, rows }) => sum + (knownValue(field, value) !== undefined ? rows : 0), 0) / column.filled;
+};
+
 const matchScore = (field, column) => {
   const title = plain(column.header);
   if (!title) return 0;
   const fits = !KIND_FITS[field.type] || KIND_FITS[field.type].includes(column.kind);
-  if (title === plain(field.header)) return EXACT;
-  if ((field.aliases || []).some((alias) => plain(alias) === title)) return ALIAS;
+  const known = [field.header, ...(field.aliases || [])].map(canon);
+  if (title === plain(field.header) || canon(title) === known[0]) return EXACT;
+  if (known.slice(1).includes(canon(title))) return ALIAS;
   if (!fits) return 0;
-  const hint = (field.hints || []).map(plain).filter((h) => hasWord(title, h)).sort((a, b) => b.length - a.length)[0];
+  // A title recognized only by a word, for a column of yes or no, needs values that are yes or no
+  if (field.type === 'yesno' && understoodShare(field, column) < YES_NO_SHARE) return 0;
+  const words = canon(title);
+  // A hint that starts with «=» names only a whole title: «FECHA» is the date of the contract, «FECHA ULTIMO PAGO» is not
+  const whole = (field.hints || []).filter((h) => h.startsWith('=')).map((h) => canon(h.slice(1)));
+  const hints = (field.hints || []).filter((h) => !h.startsWith('=')).map(canon).filter(Boolean);
+  if (whole.includes(words)) return HINT + 30;
+  const hint = hints.filter((h) => hasWord(words, h)).sort((a, b) => b.length - a.length)[0];
   // The longer the hint and the closer to the whole title, the better the match
-  return hint ? HINT + Math.round((hint.length / title.length) * 30) : 0;
+  if (hint) return HINT + Math.round((hint.length / words.length) * 30);
+  if (words.length >= 8 && [...known, ...hints].some((name) => name.length >= 8 && distance(words, name, 1) <= 1)) return TYPO;
+  return 0;
 };
+
+/** A column whose values are the values of a list field, whatever its title says («Disponible» over the states) */
+const contentScore = (field, column) => (field.key === 'unitState' && column.kind === 'text'
+  && understoodShare(field, column) >= CONTENT_SHARE ? CONTENT : 0);
 
 /**
  * Which column each field of the template looks like. A title equal to the template's (or to another
@@ -219,16 +288,20 @@ export const suggestFields = (columns, catalog, repeated = {}) => {
   const free = columns.filter((c) => !inBlock.has(c.index));
   const repeatedTitle = (column) => free.filter((c) => plain(c.header) === plain(column.header)).length > 1;
   const fields = catalog.fields.filter((f) => !f.computed);
-  const pairs = fields.flatMap((field) => free.map((column) => ({ field, column, score: matchScore(field, column) })))
+  const pairs = fields.flatMap((field) => free.map((column) => {
+    const byTitle = matchScore(field, column);
+    const byContent = contentScore(field, column);
+    return { field, column, score: Math.max(byTitle, byContent), content: byContent > byTitle };
+  }))
     .filter((p) => p.score > 0)
     .sort((a, b) => b.score - a.score || a.column.index - b.column.index);
   const taken = new Set();
   const suggestion = {};
-  pairs.forEach(({ field, column, score }) => {
+  pairs.forEach(({ field, column, score, content }) => {
     if (suggestion[field.key] || taken.has(column.index)) return;
     taken.add(column.index);
     suggestion[field.key] = {
-      index: column.index, confidence: score >= ALIAS && !repeatedTitle(column) ? 'high' : 'medium', reason: 'header',
+      index: column.index, confidence: score >= ALIAS && !repeatedTitle(column) ? 'high' : 'medium', reason: content ? 'content' : 'header',
     };
   });
 
@@ -326,7 +399,8 @@ export const inspectWorkbook = (buffer, { catalog, sheet: sheetName, headerRow: 
     headerRow: headerRow + range.s.r + 1,
     firstRow: range.s.r + 1,
     preview: matrix.slice(0, PREVIEW_ROWS).map((row) => (row || []).slice(0, MAX_COLUMNS).map((v) => showCell(v, PREVIEW_CELL))),
-    columns,
+    // The values of each column stay here: what goes back are its samples
+    columns: columns.map(({ words: _words, ...column }) => column),
     rowsCount,
     hiddenRows: hiddenRowsAfter(sheet, headerRow + range.s.r),
     isOperixTemplate: looksLikeTemplate(columns, catalog, fields),

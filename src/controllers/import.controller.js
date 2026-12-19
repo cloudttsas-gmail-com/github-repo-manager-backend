@@ -838,6 +838,9 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
   };
 }
 
+/** What was collected before Operix and reported in Siigo, per year: read by the import, written by the export and the template */
+const SIIGO_HEADERS = ['RECAUDADO SIIGO 2024', 'RECAUDADO SIIGO 2025'];
+
 /**
  * The portfolio of a project as the rows of the Operix template: one per unit, with the sale in force,
  * its buyer and what was paid on each quota. `regularColumns` is how many CUOTA # columns it has ('all': every quota).
@@ -986,6 +989,8 @@ export const portfolioExportTable = async ({ tenantId, companyId }, { regularCol
       contract ? emptyIfZero(totalRecaudado) : '', // RECAUDADO
       contract ? emptyIfZero(totalPorRecaudar) : '', // POR RECAUDAR
       contract ? `${percentageRecaudo}%` : '', // % RECAUDO
+      contract ? emptyIfZero(contract.recaudadoSiigo2024) : '', // RECAUDADO SIIGO 2024
+      contract ? emptyIfZero(contract.recaudadoSiigo2025) : '', // RECAUDADO SIIGO 2025
       emptyIfEmpty(client?.behavior),
       contract ? emptyIfEmpty(contract.juridicalRequirement) : '',
       contract ? stageLabel(contract.legalFollowUp?.stage) : '', // ETAPA JURIDICA
@@ -1014,7 +1019,7 @@ export const portfolioExportTable = async ({ tenantId, companyId }, { regularCol
     headers.push(`CUOTA #${j}`, 'METODO DE PAGO');
   }
   headers.push(
-    'RECAUDADO', 'POR RECAUDAR', '% RECAUDO', 'Comportamiento Cliente', 'Proceso Juridico', 'ETAPA JURIDICA', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'OBSERVACIONES',
+    'RECAUDADO', 'POR RECAUDAR', '% RECAUDO', ...SIIGO_HEADERS, 'Comportamiento Cliente', 'Proceso Juridico', 'ETAPA JURIDICA', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'OBSERVACIONES',
   );
 
   // `lots`: the unit of each row, in the order of the rows (the state of a reserved unit is not in its row)
@@ -1081,7 +1086,7 @@ const portfolioTemplateHeaders = (identityColumns) => {
   for (let j = 1; j <= TEMPLATE_INITIAL_QUOTAS; j++) headers.push(`CUOTA INICIAL ${j}`, 'METODO DE PAGO');
   headers.push('CUOTA INICIAL CONSOLIDADA', 'METODO DE PAGO');
   for (let j = 1; j <= 30; j++) headers.push(`CUOTA #${j}`, 'METODO DE PAGO');
-  const trailing = ['RECAUDADO', 'POR RECAUDAR', '% RECAUDO', 'Comportamiento Cliente', 'Proceso Juridico', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'OBSERVACIONES'];
+  const trailing = ['RECAUDADO', 'POR RECAUDAR', '% RECAUDO', ...SIIGO_HEADERS, 'Comportamiento Cliente', 'Proceso Juridico', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'OBSERVACIONES'];
   return [...headers, ...trailing];
 };
 
