@@ -603,8 +603,23 @@ describe('Complex billing runs and charges', () => {
     await draftRun(scope(), '2027-01');
     expect(await Charge.countDocuments({ ...base(), origin: 'opening_balance' })).toBe(1);
 
+    // The same balance again does not revive it
+    const same = { Torre: 'A', 'Número': '101', 'Saldo pendiente': 500000, 'Vencimiento del saldo': '2026-12-05' };
+    const again = await importUnits(scope(), [same], { dryRun: false, inTransaction });
+    expect(again.warnings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ row: 2, column: 'Saldo pendiente', message: 'Este saldo inicial se anuló antes; no se volvió a cargar' }),
+    ]));
+    expect((await PropertyUnit.findById(unit._id).lean()).openingBalance.voidedAt).toBeInstanceOf(Date);
+    await draftRun(scope(), '2027-01');
+    expect(await Charge.countDocuments({ ...base(), origin: 'opening_balance' })).toBe(1);
+
+    // A different one is a new balance
     const row = { Torre: 'A', 'Número': '101', 'Saldo pendiente': 450000, 'Vencimiento del saldo': '2026-12-05' };
-    await importUnits(scope(), [row], { dryRun: false, inTransaction });
+    const fresh = await importUnits(scope(), [row], { dryRun: false, inTransaction });
+    expect(fresh.warnings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ row: 2, column: 'Saldo pendiente', message: 'Se cargó un saldo inicial nuevo para este apartamento' }),
+    ]));
+    expect((await PropertyUnit.findById(unit._id).lean()).openingBalance).toMatchObject({ amount: 450000, voidedAt: null });
     await draftRun(scope(), '2027-01');
     await draftRun(scope(), '2027-01');
     const all = await chargesOf({ origin: 'opening_balance' });
@@ -624,6 +639,54 @@ describe('Complex billing runs and charges', () => {
     const after = await PropertyUnit.findById(unit._id).lean();
     expect(after).toMatchObject({ status: 'active', unitType: '' });
     expect(await AuditLog.countDocuments({ tenantId: ctx.tenant._id, action: 'REVERT_UNIT_UPDATE' })).toBe(1);
+  });
+
+  it('does not put back an inactivation that someone else changed meanwhile', async () => {
+    await administration();
+    const run = await draftRun(scope(), '2027-01');
+    await issueRun(scope(), run._id);
+    const unit = ctx.units[3];
+    const exists = Charge.exists.bind(Charge);
+    jest.spyOn(Charge, 'exists')
+      .mockImplementationOnce(() => ({ session: async () => null }))
+      .mockImplementationOnce((...args) => ({
+        session: async (session) => {
+          // Another request writes the unit between this call's commit and its second look
+          await PropertyUnit.updateOne({ _id: unit._id }, { $set: { unitType: 'Otro' } });
+          return exists(...args).session(session);
+        },
+      }));
+    const res = await put(`/units/${unit._id}`, { status: 'inactive', unitType: 'Tipo B' });
+    expect(res.statusCode).toBe(409);
+    expect(await PropertyUnit.findById(unit._id).lean()).toMatchObject({ status: 'inactive', unitType: 'Otro' });
+    expect(await AuditLog.countDocuments({ tenantId: ctx.tenant._id, action: 'REVERT_UNIT_UPDATE' })).toBe(0);
+  });
+
+  it('refuses a new rate while a month is being issued, even without a retroactive', async () => {
+    const concept = await administration({ earlyPayment: null });
+    await issueMonths(['2027-01', '2027-02', '2027-03']);
+    const april = await draftRun(scope(), '2027-04');
+    const insertMany = Charge.insertMany.bind(Charge);
+    let during;
+    jest.spyOn(Charge, 'insertMany').mockImplementationOnce(async (...args) => {
+      // April is claimed (issuing) and has no charges yet
+      expect(await Charge.countDocuments({ ...base(), period: '2027-04' })).toBe(0);
+      const change = { mode: 'budget', value: 1200000 };
+      const preview = await post(`/concepts/${concept._id}/increase`, { from: '2027-04', change });
+      during = await post(`/concepts/${concept._id}/increase`, { from: '2027-04', change, confirm: true, expectedVersion: preview.body.data.version });
+      return insertMany(...args);
+    });
+    await issueRun(scope(), april._id);
+    expect(during.statusCode).toBe(409);
+    expect(during.body.message).toBe('Se está emitiendo un mes. Intenta de nuevo en un momento');
+    expect((await ChargeConcept.findById(concept._id)).rates).toHaveLength(1);
+    expect((await chargesOf({ period: '2027-04' })).every((c) => c.amount === 100000)).toBe(true);
+    // After the issue, the raise from April charges April's difference
+    await raise(concept._id, '2027-04', 1200000);
+    const retro = await ChargeConcept.findOne({ ...base(), kind: 'retroactive' }).lean();
+    expect(retro).toMatchObject({ startsOn: '2027-05' });
+    expect(retro.rates[0].unitAmounts.every((e) => e.amount === 20000)).toBe(true);
+    expect([...new Set(retro.retroactiveFor.map((e) => e.period))]).toEqual(['2027-04']);
   });
 
   it('warns when a new concept starts in a month already issued', async () => {

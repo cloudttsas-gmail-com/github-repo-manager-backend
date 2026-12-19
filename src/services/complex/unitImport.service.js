@@ -338,6 +338,8 @@ export const buildTemplate = () => {
 // ---------------------------------------------------------------- database
 
 export const OPENING_ALREADY_CHARGED = 'Este apartamento ya tiene su saldo inicial cargado; el nuevo valor no se aplicó';
+export const OPENING_VOIDED_BEFORE = 'Este saldo inicial se anuló antes; no se volvió a cargar';
+export const OPENING_NEW = 'Se cargó un saldo inicial nuevo para este apartamento';
 
 const UNIT_FIELDS = ['unitType', 'stage', 'coefficient', 'privateArea', 'monthlyAmount'];
 
@@ -387,9 +389,25 @@ const planImport = async (scope, units, session) => {
     if (unit) {
       updated += 1;
       for (const field of UNIT_FIELDS) if (row[field] !== undefined) unit.set(field, row[field]);
-      // Once the opening balance became a charge, the sheet no longer changes it
-      if (row.openingBalance && unit.openingBalanceChargeId) warnings.push({ row: row.row, column: 'Saldo pendiente', message: OPENING_ALREADY_CHARGED });
-      else if (row.openingBalance) unit.set('openingBalance', { amount: row.openingBalance.amount, dueDate: parseBusinessDate(row.openingBalance.dueDate) });
+      if (row.openingBalance) {
+        const incoming = { amount: row.openingBalance.amount, dueDate: parseBusinessDate(row.openingBalance.dueDate) };
+        const current = unit.openingBalance;
+        const warn = (message) => warnings.push({ row: row.row, column: 'Saldo pendiente', message });
+        if (unit.openingBalanceChargeId) {
+          // Once the opening balance became a charge, the sheet no longer changes it
+          warn(OPENING_ALREADY_CHARGED);
+        } else if (current?.voidedAt) {
+          // A voided balance comes back only as a different one (amount or due day): the same sheet again does not revive it
+          const same = current.amount === incoming.amount && new Date(current.dueDate).getTime() === incoming.dueDate.getTime();
+          if (same) warn(OPENING_VOIDED_BEFORE);
+          else {
+            unit.set('openingBalance', incoming);
+            warn(OPENING_NEW);
+          }
+        } else {
+          unit.set('openingBalance', incoming);
+        }
+      }
     } else {
       created += 1;
       unit = new PropertyUnit({

@@ -172,8 +172,8 @@ export const createUnit = async (user, body) => {
  * Changes a unit. One that owes keeps its charges where they are: it is not inactivated nor moved to
  * another kind (409). The check and the write share a transaction (an opening balance being charged
  * at the same time is a write conflict and retries); a charge created meanwhile by an issue is caught
- * by a second look after the write, which puts back the whole change, only if the unit still is what
- * this call wrote, and tells `onReverted(details)` (the audit).
+ * by a second look after the write, which puts back the whole change, only if every field still is
+ * what this call wrote, and tells `onReverted(details)` (the audit).
  */
 export const updateUnit = async (user, id, body, { onReverted } = {}) => {
   const fields = readFields(body, { partial: true });
@@ -205,7 +205,8 @@ export const updateUnit = async (user, id, body, { onReverted } = {}) => {
   }
   if (guarded && await unitOwes(unit)) {
     const written = Object.fromEntries(Object.keys(fields).map((key) => [key, unit.get(key) ?? null]));
-    const reverted = await PropertyUnit.updateOne({ _id: unit._id, status: unit.status, kind: unit.kind }, { $set: guarded.before });
+    // Only if nobody changed it since: every field this call wrote is still as it wrote it
+    const reverted = await PropertyUnit.updateOne({ _id: unit._id, ...written }, { $set: guarded.before });
     if (reverted.modifiedCount) await onReverted?.({ unitId: String(unit._id), before: guarded.before, written });
     throw new AppError(guarded.message, 409);
   }
