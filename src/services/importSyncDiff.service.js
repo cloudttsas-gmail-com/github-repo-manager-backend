@@ -172,6 +172,9 @@ export const SYNC_COLUMNS = [
   column({
     key: 'initialCount', label: 'Cuotas de la inicial', group: 'plan', target: 'contract', path: 'initialQuotasCount', kind: 'int', derived: true,
     headers: ['# CUOTA INICIAL', 'NO. CUOTAS INICIAL', 'NUMERO DE CUOTAS INICIALES'],
+    // Without a number of its own, the sale has the initial quotas the importer created: what the export says
+    current: ({ contract, quotas }) => contract?.initialQuotasCount
+      || [...(quotas?.values() || [])].filter((q) => q.type === 'inicial' && q.status !== QUOTA_CANCELLED).length || null,
   }),
 ];
 
@@ -355,7 +358,7 @@ export const diffUnit = (next, base, { lot, sales = [], ended }) => {
     return out;
   }
   const sale = sales.length > 1 ? sales.find((s) => realId(s.client?.idNumber) === next.cedula) : sales[0];
-  const ctx = { lot, contract: sale?.contract, client: sale?.client };
+  const ctx = { lot, contract: sale?.contract, client: sale?.client, quotas: sale?.quotas };
   // The importer finds the sale of a row by its buyer: with another cédula (or none where Operix has one) it would
   // create a second buyer and a second contract on the unit, so that row never goes through it
   const rowFindsSale = !sale || importerIdOf(next) === String(sale.client?.idNumber || '');

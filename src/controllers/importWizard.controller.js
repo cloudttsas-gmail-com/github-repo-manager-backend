@@ -17,6 +17,9 @@ import {
   ANONYMIZE_OPTIONS, anonymizeNormalized, anonymizeStatus, parseChoices, projectKey, rememberProjectData,
 } from '../services/importAnonymize.service.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
+import { compareTodo, todoOf, todoWorkbook } from '../services/importTodo.service.js';
+import { renderTodoPdf } from '../utils/importTodoPdf.js';
+import { clientFormatWorkbook } from '../services/importClientExport.service.js';
 
 /**
  * The import wizard of «Importar datos»: reading a client's own spreadsheet and matching its columns
@@ -175,6 +178,39 @@ const rowMessage = (text) => {
   return match ? { row: Number(match[1]), detail: match[2] } : { row: 0, detail: String(text) };
 };
 
+/** What the importer of always says of the normalized rows, without saving anything, and the rows it refuses */
+const importerCheck = async (req, normalized) => {
+  if (normalized.rows.length === 0) return { check: { ok: true, summary: null, errors: [], warnings: [] }, refused: [] };
+  const { workbook, rowNumbers } = normalizedWorkbook(normalized);
+  const unitOf = new Map(normalized.rows.map(({ row, unit }) => [row, unit]));
+  const { status, body } = await importPreparedWorkbook(req, { workbook, rowNumbers, fileName: req.file.originalname, dryRun: true });
+  if (status !== 200) throw new AppError(body.message || 'No se pudo validar el archivo', status);
+  return {
+    check: { ok: body.errors.length === 0, summary: body.summary, errors: body.errors.slice(0, MAX_MESSAGES), warnings: body.warnings.slice(0, MAX_MESSAGES) },
+    refused: body.errors.map(rowMessage).map(({ row, detail }) => ({ row, unit: unitOf.get(row) || '', detail })),
+  };
+};
+
+/** «ALICANTE-PRUEBA-18dic.xlsx»: every file the wizard gives is named by its project, its use and the day */
+const fileNameOf = async (req, use, extension = 'xlsx') => {
+  const company = await Company.findOne({ _id: req.user.companyId, tenantId: req.user.tenantId }).select('name').lean();
+  const project = String(company?.name || 'PROYECTO').normalize('NFD').replace(/[^A-Za-z0-9 ]/g, '').trim().replace(/\s+/g, '-').toUpperCase().slice(0, 40) || 'PROYECTO';
+  const today = new Date(Date.now() - 5 * 3600 * 1000);
+  return { project: company?.name || 'Proyecto', name: `${project}-${use}-${today.getUTCDate()}${MONTHS[today.getUTCMonth()]}.${extension}` };
+};
+// «18 dic 2026», in Bogotá
+const longDay = (date) => {
+  const day = new Date(new Date(date).getTime() - 5 * 3600 * 1000);
+  return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]} ${day.getUTCFullYear()}`;
+};
+const sendFile = (res, name, type, buffer) => {
+  res.setHeader('Content-Type', type);
+  res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+  res.send(buffer);
+};
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
 const diffOf = (req, { catalog, normalized }) => diffImport({
   tenantId: req.user.tenantId, companyId: req.user.companyId, propertyType: catalog.propertyType, normalized,
 });
@@ -202,23 +238,15 @@ export const prepareImport = async (req, res, next) => {
   try {
     if (req.query.only === 'values') return res.json({ success: true, values: (await normalizedOf(req)).normalized.values });
     const { catalog, profile, normalized, data, status, copy } = await sourceOf(req, { strict: false });
-    const { workbook, rowNumbers } = normalizedWorkbook(normalized);
-    const unitOf = new Map(normalized.rows.map(({ row, unit }) => [row, unit]));
-    let check = { ok: true, summary: null, errors: [], warnings: [] };
-    if (normalized.rows.length > 0) {
-      const { status, body } = await importPreparedWorkbook(req, { workbook, rowNumbers, fileName: req.file.originalname, dryRun: true });
-      if (status !== 200) throw new AppError(body.message || 'No se pudo validar el archivo', status);
-      check = { ok: body.errors.length === 0, summary: body.summary, errors: body.errors.slice(0, MAX_MESSAGES), warnings: body.warnings.slice(0, MAX_MESSAGES) };
-      if (body.errors.length) {
-        const rows = body.errors.map(rowMessage);
-        normalized.problems.unshift({
-          kind: 'importerError', level: 'reject', title: 'Filas que Operix rechaza',
-          what: 'El importador no puede guardar estas filas como vienen. Las demás sí entran.',
-          todo: 'Corrige lo que dice cada fila en tu archivo y vuelve a subirlo.',
-          count: rows.length,
-          rows: rows.slice(0, 200).map(({ row, detail }) => ({ row, unit: unitOf.get(row) || '', column: '', detail })),
-        });
-      }
+    const { check, refused } = await importerCheck(req, normalized);
+    if (refused.length) {
+      normalized.problems.unshift({
+        kind: 'importerError', level: 'reject', title: 'Filas que Operix rechaza',
+        what: 'El importador no puede guardar estas filas como vienen. Las demás sí entran.',
+        todo: 'Corrige lo que dice cada fila en tu archivo y vuelve a subirlo.',
+        count: refused.length,
+        rows: refused.slice(0, 200).map(({ row, unit, detail }) => ({ row, unit, column: '', detail })),
+      });
     }
     const { values, result, cuadre, problems, preview } = normalized;
     // A project that already has data: what changed since its last import, instead of everything again
@@ -300,10 +328,7 @@ export const downloadPrepared = async (req, res, next) => {
         : 'Descargar el archivo con datos reales necesita el permiso de exportar clientes. Puedes descargar la copia anonimizada.', 403);
     }
     const { workbook } = normalizedWorkbook(normalized);
-    const company = await Company.findOne({ _id: req.user.companyId, tenantId: req.user.tenantId }).select('name').lean();
-    const project = String(company?.name || 'PROYECTO').normalize('NFD').replace(/[^A-Za-z0-9 ]/g, '').trim().replace(/\s+/g, '-').toUpperCase().slice(0, 40) || 'PROYECTO';
-    const today = new Date(Date.now() - 5 * 3600 * 1000);
-    const name = `${project}-${anonymized ? 'PRUEBA' : 'NORMALIZADO'}-${today.getUTCDate()}${MONTHS[today.getUTCMonth()]}.xlsx`;
+    const { name } = await fileNameOf(req, anonymized ? 'PRUEBA' : 'NORMALIZADO');
     await logAudit(req, {
       action: 'IMPORT_FILE_DOWNLOAD',
       module: 'IMPORT',
@@ -313,10 +338,62 @@ export const downloadPrepared = async (req, res, next) => {
         ...(copy ? { keptReal: copy.kept, searched: copy.verification.checked } : {}),
       },
     });
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
-    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
-    res.send(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
+    sendFile(res, name, XLSX_TYPE, XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ---------------------------------------------------------------- step E: what the client gets back
+
+/**
+ * POST /api/import/prepared/todo: «Datos por completar», what to correct in the client's own file, as a
+ * PDF to hand over (`?format=xlsx` for a spreadsheet). It has rows, units, columns, amounts and dates,
+ * never a buyer's name or ID. Each list is remembered to tell the next one how much was corrected.
+ */
+export const downloadTodo = async (req, res, next) => {
+  try {
+    const format = req.query.format === 'xlsx' ? 'xlsx' : 'pdf';
+    const { normalized } = await normalizedOf(req);
+    const { refused } = await importerCheck(req, normalized);
+    const todo = todoOf(normalized, refused);
+    const file = req.file.originalname;
+    const { project, name } = await fileNameOf(req, 'DATOS-POR-COMPLETAR', format);
+    const compared = await compareTodo(req.user, { buffer: req.file.buffer, file, keys: todo.keys });
+    const about = {
+      project, file, sheet: normalized.sheet.name, date: longDay(new Date()), compared: compared && { ...compared, date: longDay(compared.at) },
+    };
+    await logAudit(req, {
+      action: 'IMPORT_FILE_DOWNLOAD', module: 'IMPORT', targetId: req.user.companyId, details: { source: file, file: name, data: 'todo', points: todo.points },
+    });
+    if (format === 'xlsx') return sendFile(res, name, XLSX_TYPE, XLSX.write(todoWorkbook(todo, about), { type: 'buffer', bookType: 'xlsx' }));
+    return sendFile(res, name, 'application/pdf', await renderTodoPdf(todo, about));
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * POST /api/import/export/client: the portfolio of Operix in the client's own spreadsheet — its sheet,
+ * its titles and its columns — read with the file and the profile of the request. An export of personal
+ * data: it needs the export permission and is written to the audit log.
+ */
+export const exportClientFormat = async (req, res, next) => {
+  try {
+    if (!hasPermission(req.user.role, PERMISSIONS.CLIENTES_EXPORT, req.user.businessType)) {
+      throw new AppError('Descargar la cartera necesita el permiso de exportar clientes.', 403);
+    }
+    const source = await normalizedOf(req);
+    const { workbook, units, sales, leftOut } = await clientFormatWorkbook(req.user, source);
+    if (units === 0) throw new AppError('Este proyecto todavía no tiene unidades en Operix.', 409);
+    const { name } = await fileNameOf(req, 'OPERIX-EN-TU-FORMATO');
+    await logAudit(req, {
+      action: 'IMPORT_FILE_DOWNLOAD',
+      module: 'IMPORT',
+      targetId: req.user.companyId,
+      details: { source: req.file.originalname, file: name, data: 'export', units, sales, paymentsLeftOut: leftOut.payments, fieldsLeftOut: leftOut.fields.map((item) => item.field) },
+    });
+    sendFile(res, name, XLSX_TYPE, XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
   } catch (error) {
     next(error);
   }

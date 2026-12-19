@@ -113,7 +113,7 @@ export const readDate = (raw, order = 'dmy') => {
 };
 
 /** What Operix already understands of a list value, as one of the options of its column; undefined when it has no rule */
-const knownValue = (field, raw) => {
+export const knownValue = (field, raw) => {
   const text = plain(raw);
   if (!text) return undefined;
   const option = field.values.find((value) => plain(value) === text);
@@ -606,6 +606,13 @@ export const normalizeFile = (buffer, { catalog, profile, today = new Date() }) 
     problems: [...problems.entries()].map(([kind, rows]) => ({
       kind, ...PROBLEM_TEXTS[kind], count: rows.length, rows: rows.sort((a, b) => a.row - b.row).slice(0, LIST_ROWS),
     })),
+    // Every row of every problem, for the list of data to complete (importTodo.service.js)
+    problemRows: new Map([...problems.entries()].map(([kind, rows]) => [kind, rows])),
+    // The sheet as the client keeps it: its name, the rows down to its titles and how wide it is
+    sheet: {
+      name: profile.sheet.name, firstRow: source.firstRow, titleRow: rowNumber(headerIndex), top: matrix.slice(0, headerIndex + 1),
+      width: Math.max(0, ...matrix.slice(0, headerIndex + 1).map((row) => row.length)), letter,
+    },
     preview: previewOf(headers.map((h) => h.header), out),
   };
 };
