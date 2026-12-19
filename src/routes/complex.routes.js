@@ -12,6 +12,7 @@ import { MAX_IMPORT_BYTES } from '../services/complex/unitImport.service.js';
 import AppError from '../utils/AppError.js';
 import {
   getConcepts, postConcept, postConceptPreview, putConcept, postConceptIncrease,
+  getRuns, getRunDetail, postDraftRun, postIssueRun, postVoidRun, getCharges, postCharge, postVoidCharge, getSettings, putSettings,
 } from '../controllers/complexBilling.controller.js';
 import { getPeople, postResident, putResident, postEndResident, postChangeOwner } from '../controllers/complexResidents.controller.js';
 
@@ -57,5 +58,15 @@ router.post('/concepts/preview', checkPermission(PERMISSIONS.COBROS_VIEW), postC
 router.post('/concepts', checkPermission(PERMISSIONS.COBROS_MANAGE), postConcept);
 router.put('/concepts/:id', checkPermission(PERMISSIONS.COBROS_MANAGE), putConcept);
 router.post('/concepts/:id/increase', checkPermission(PERMISSIONS.COBROS_MANAGE), postConceptIncrease);
+router.get('/runs', checkPermission(PERMISSIONS.COBROS_VIEW), getRuns);
+router.post('/runs/draft', checkPermission(PERMISSIONS.COBROS_MANAGE), postDraftRun);
+router.get('/runs/:id', checkPermission(PERMISSIONS.COBROS_VIEW), getRunDetail);
+router.post('/runs/:id/issue', checkPermission(PERMISSIONS.COBROS_MANAGE), postIssueRun);
+router.post('/runs/:id/void', checkPermission(PERMISSIONS.COBROS_MANAGE), postVoidRun);
+router.get('/charges', checkPermission(PERMISSIONS.COBROS_VIEW), getCharges);
+router.post('/charges', checkPermission(PERMISSIONS.COBROS_MANAGE), postCharge);
+router.post('/charges/:id/void', checkPermission(PERMISSIONS.COBROS_MANAGE), postVoidCharge);
+router.get('/settings', checkPermission(PERMISSIONS.COBROS_VIEW), getSettings);
+router.put('/settings', checkPermission(PERMISSIONS.COBROS_MANAGE), putSettings);
 
 export default router;

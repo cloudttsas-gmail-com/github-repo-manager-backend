@@ -337,6 +337,8 @@ export const buildTemplate = () => {
 
 // ---------------------------------------------------------------- database
 
+export const OPENING_ALREADY_CHARGED = 'Este apartamento ya tiene su saldo inicial cargado; el nuevo valor no se aplicó';
+
 const UNIT_FIELDS = ['unitType', 'stage', 'coefficient', 'privateArea', 'monthlyAmount'];
 
 /**
@@ -385,7 +387,9 @@ const planImport = async (scope, units, session) => {
     if (unit) {
       updated += 1;
       for (const field of UNIT_FIELDS) if (row[field] !== undefined) unit.set(field, row[field]);
-      if (row.openingBalance) unit.set('openingBalance', { amount: row.openingBalance.amount, dueDate: parseBusinessDate(row.openingBalance.dueDate) });
+      // Once the opening balance became a charge, the sheet no longer changes it
+      if (row.openingBalance && unit.openingBalanceChargeId) warnings.push({ row: row.row, column: 'Saldo pendiente', message: OPENING_ALREADY_CHARGED });
+      else if (row.openingBalance) unit.set('openingBalance', { amount: row.openingBalance.amount, dueDate: parseBusinessDate(row.openingBalance.dueDate) });
     } else {
       created += 1;
       unit = new PropertyUnit({

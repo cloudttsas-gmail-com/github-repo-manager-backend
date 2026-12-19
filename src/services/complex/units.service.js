@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import PropertyUnit, { UNIT_KINDS, UNIT_STATUSES, UNIT_COLLATION } from '../../models/PropertyUnit.js';
+import Charge, { OPEN_CHARGE_STATUSES } from '../../models/Charge.js';
 import AppError from '../../utils/AppError.js';
 
 // Kinds that count as units of the complex (plan and billing); parking lots and storage rooms do not
@@ -89,11 +90,51 @@ const checkParent = async (user, parentUnitId, selfId) => {
   await findUnit(user, parentUnitId);
 };
 
-/** What the screens show for a unit. Balance: for now the opening balance (pending charges come later). */
-export const unitView = (unit) => {
-  const data = typeof unit.toObject === 'function' ? unit.toObject() : { ...unit };
-  return { ...data, balance: data.openingBalance?.amount || 0 };
+const oid = (value) => new mongoose.Types.ObjectId(String(value));
+
+/**
+ * What each unit still owes on its charges: Σ (amount − paid − discount) of its pending and partial
+ * charges, as a Map unitId → pesos. One aggregate for any number of units.
+ */
+export const chargeBalances = async (scope, unitIds, session) => {
+  if (!unitIds.length) return new Map();
+  const rows = await Charge.aggregate([
+    {
+      $match: {
+        tenantId: oid(scope.tenantId), companyId: oid(scope.companyId), unitId: { $in: unitIds.map(oid) }, status: { $in: OPEN_CHARGE_STATUSES },
+      },
+    },
+    { $group: { _id: '$unitId', balance: { $sum: { $subtract: ['$amount', { $add: ['$paidAmount', '$discountApplied'] }] } } } },
+  ]).session(session || null);
+  return new Map(rows.map((r) => [String(r._id), r.balance]));
 };
+
+/**
+ * What the screens show for a unit. `balance` is what it owes on its charges (`owed`, from
+ * chargeBalances) plus its opening balance while that has not become a charge.
+ */
+export const unitView = (unit, owed = 0) => {
+  const data = typeof unit.toObject === 'function' ? unit.toObject() : { ...unit };
+  const opening = data.openingBalanceChargeId ? 0 : (data.openingBalance?.amount || 0);
+  return { ...data, balance: owed + opening };
+};
+
+/** The views of several units with their balances: one aggregate. */
+export const unitViews = async (scope, units, session) => {
+  const balances = await chargeBalances(scope, units.map((u) => u._id), session);
+  return units.map((u) => unitView(u, balances.get(String(u._id)) || 0));
+};
+
+export const unitWithBalance = async (scope, unit, session) => (await unitViews(scope, [unit], session))[0];
+
+/** Whether a unit owes anything: a pending or partial charge, or an opening balance not charged yet. */
+export const unitOwes = async (unit, session) => {
+  if (!unit.openingBalanceChargeId && unit.openingBalance?.amount > 0) return true;
+  return !!(await Charge.exists({ unitId: unit._id, status: { $in: OPEN_CHARGE_STATUSES } }).session(session || null));
+};
+
+export const OWES_TO_INACTIVATE = 'Este apartamento tiene cargos pendientes. Recibe el pago o anúlalos antes de inactivarlo';
+export const OWES_TO_CHANGE_KIND = 'Este apartamento tiene cargos pendientes. Recibe el pago o anúlalos antes de cambiar su clase';
 
 const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -113,7 +154,7 @@ export const listUnits = async (user, query = {}) => {
     PropertyUnit.find(filter).collation(LIST_COLLATION).sort({ block: 1, number: 1 }).skip((page - 1) * limit).limit(limit).lean(),
     PropertyUnit.countDocuments(filter).collation(UNIT_COLLATION),
   ]);
-  return { units: units.map(unitView), pagination: { page, limit, total, pages: Math.ceil(total / limit) } };
+  return { units: await unitViews(user, units), pagination: { page, limit, total, pages: Math.ceil(total / limit) } };
 };
 
 export const createUnit = async (user, body) => {
@@ -131,6 +172,10 @@ export const updateUnit = async (user, id, body) => {
   const unit = await findUnit(user, id);
   const fields = readFields(body, { partial: true });
   if (fields.parentUnitId !== undefined) await checkParent(user, fields.parentUnitId, unit._id);
+  // A unit that owes keeps its charges where they are: no inactivating it, no moving it to another kind
+  const leaving = fields.status === 'inactive' && unit.status !== 'inactive';
+  const newKind = fields.kind !== undefined && fields.kind !== unit.kind;
+  if ((leaving || newKind) && await unitOwes(unit)) throw new AppError(leaving ? OWES_TO_INACTIVATE : OWES_TO_CHANGE_KIND, 409);
   unit.set(fields);
   try {
     await unit.save();

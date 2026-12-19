@@ -28,6 +28,8 @@ const propertyUnitSchema = new mongoose.Schema({
     type: new mongoose.Schema({ amount: { type: Number, required: true }, dueDate: { type: Date, required: true } }, { _id: false }),
     default: null,
   },
+  // The charge the opening balance became (billingRuns.service.js); from then on the balance is that charge
+  openingBalanceChargeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Charge', default: null },
   // Amount of a payment currently being applied to the unit (used to avoid double payments)
   paymentLock: { type: Number, default: 0 },
 }, { timestamps: true });

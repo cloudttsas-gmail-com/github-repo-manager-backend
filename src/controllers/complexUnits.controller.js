@@ -1,7 +1,7 @@
 import { catchAsync } from '../utils/catchAsync.js';
 import { logAudit } from '../utils/auditLogger.js';
 import {
-  listUnits, findUnit, createUnit, updateUnit, generateComplexUnits, unitView,
+  listUnits, findUnit, createUnit, updateUnit, generateComplexUnits, unitView, unitWithBalance,
 } from '../services/complex/units.service.js';
 import { withContactNames, unitWithPeople, inTransaction } from '../services/complex/residents.service.js';
 import { buildTemplate, readUnitFile, importUnits } from '../services/complex/unitImport.service.js';
@@ -32,7 +32,7 @@ export const postGenerateUnits = catchAsync(async (req, res) => {
 export const putUnit = catchAsync(async (req, res) => {
   const unit = await updateUnit(req.user, req.params.id, req.body);
   await logAudit(req, { action: 'UPDATE_UNIT', module: 'COMPLEX_UNITS', targetId: String(unit._id), details: { fields: Object.keys(req.body) } });
-  res.json({ success: true, data: unitView(unit) });
+  res.json({ success: true, data: await unitWithBalance(req.user, unit) });
 });
 
 export const getImportTemplate = (req, res) => {

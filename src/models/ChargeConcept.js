@@ -118,6 +118,13 @@ const chargeConceptSchema = new mongoose.Schema({
     note: { type: String, trim: true, default: '', maxlength: 500 },
   },
   active: { type: Boolean, default: true },
+  // A retroactive (created by a raise): the concept that was raised and, per unit, the difference it
+  // charges for each month already issued
+  sourceConceptId: { type: mongoose.Schema.Types.ObjectId, ref: 'ChargeConcept', default: undefined },
+  retroactiveFor: {
+    type: [new mongoose.Schema({ unitId: id, period: { ...monthField, required: true }, amount: { ...pesos, required: true } }, { _id: false })],
+    default: undefined,
+  },
 }, { timestamps: true });
 
 // The discount day never goes after the due day (an n-th business day is never before calendar day n).
