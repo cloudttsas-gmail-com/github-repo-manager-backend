@@ -18,6 +18,7 @@ import { getPeople, postResident, putResident, postEndResident, postChangeOwner 
 import {
   getPayments, getPaymentReceipt, postPaymentPreview, postPayment, postReversePayment,
 } from '../controllers/complexPayments.controller.js';
+import { getSummary, getOverdueReport, getCollectionsReport } from '../controllers/complexReports.controller.js';
 
 // Residential complex: apartments, charges and payments. Only a residential_complex tenant can use it.
 const router = express.Router();
@@ -77,5 +78,10 @@ router.get('/payments/:id/receipt', checkPermission(PERMISSIONS.RECAUDOS_VIEW), 
 router.post('/payments/preview', checkPermission(PERMISSIONS.RECAUDOS_VIEW), postPaymentPreview);
 router.post('/payments', checkPermission(PERMISSIONS.RECAUDOS_MANAGE), postPayment);
 router.post('/payments/:id/reverse', checkPermission(PERMISSIONS.RECAUDOS_MANAGE), postReversePayment);
+// Summary and reports: whoever sees the charges or the payments (the contador included)
+const REPORT_VIEW = checkAnyPermission([PERMISSIONS.COBROS_VIEW, PERMISSIONS.RECAUDOS_VIEW]);
+router.get('/summary', REPORT_VIEW, getSummary);
+router.get('/reports/overdue', REPORT_VIEW, getOverdueReport);
+router.get('/reports/collections', REPORT_VIEW, getCollectionsReport);
 
 export default router;

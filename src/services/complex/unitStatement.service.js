@@ -26,7 +26,7 @@ export const METHOD_LABELS = {
 };
 
 const idOf = (value) => String(value?._id ?? value);
-const owedOf = (c) => Math.max(0, c.amount - c.paidAmount - c.discountApplied);
+export const owedOf = (c) => Math.max(0, c.amount - c.paidAmount - c.discountApplied);
 const sum = (rows, pick) => rows.reduce((total, row) => total + pick(row), 0);
 const plain = (doc) => (typeof doc?.toObject === 'function' ? doc.toObject() : doc);
 
@@ -44,7 +44,7 @@ const ledgerOf = async (scope, unitId) => {
  * live charges (with the pending opening balance as a charge of its own) and `interest` their
  * chargeInterest on `today`.
  */
-const figuresOf = ({
+export const figuresOf = ({
   scope, unit, charges, payments, terms, today,
 }) => {
   const live = [...charges.filter((c) => c.status !== 'voided'), ...openingBalanceChargesOf(scope, [plain(unit)]).map((c) => ({ ...c, pending: true }))];
@@ -67,7 +67,7 @@ const figuresOf = ({
   };
 };
 
-const standingOf = ({
+export const standingOf = ({
   balance, overdue, interestOwed, credit, missingUsury, staleUsury,
 }) => ({
   balance, overdue, interestOwed, credit, missingUsury, staleUsury,
