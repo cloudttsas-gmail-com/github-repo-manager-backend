@@ -195,8 +195,9 @@ describe('Review of imported data by levels', () => {
       const twice = [[1, '2026-10-10', 100000, 200000], [2, '2027-01-10', 100000], [3, '2027-02-10', 100000]];
       const first = await sale(project, { quotas: twice });
       const second = await sale(project, { quotas: twice, buyer: first.client });
-      expect(await problems(project, first)).toEqual(['same_payment']);
-      expect(await problems(project, second)).toEqual(['same_payment']);
+      // Quota 1 holds twice its value: it is also a quota paid above its value
+      expect(await problems(project, first)).toEqual(['over_paid', 'same_payment']);
+      expect(await problems(project, second)).toEqual(['over_paid', 'same_payment']);
       // Two equal lots paid each their own quota
       const plain = [[1, '2026-10-10', 100000, 100000], [2, '2027-01-10', 100000], [3, '2027-02-10', 100000]];
       const third = await sale(project, { quotas: plain });

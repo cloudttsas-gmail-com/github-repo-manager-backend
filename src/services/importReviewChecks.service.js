@@ -41,6 +41,7 @@ export const PROBLEMS = {
   future_date: { level: 'confirm', scope: 'contract', label: 'Contrato con fecha futura' },
   paid_ahead: { level: 'confirm', scope: 'contract', label: 'Cuotas pagadas por adelantado' },
   big_quota: { level: 'confirm', scope: 'contract', label: 'Posible dígito de más en una cuota' },
+  over_paid: { level: 'confirm', scope: 'contract', label: 'Cuota pagada por encima de su valor' },
   same_payment: { level: 'confirm', scope: 'contract', label: 'El mismo pago en varios lotes' },
   price_gap: { level: 'confirm', scope: 'contract', label: 'Contrato muy distinto del precio de lista' },
   no_advisor: { level: 'complete', scope: 'contract', label: 'Sin asesor' },
@@ -187,6 +188,19 @@ const contractProblems = (contract, { quotas, importedQuotas, importedPaid, repe
       add('big_quota', `${big.length === 1 ? `Cuota ${first.number}` : `${big.length} cuotas; la ${first.number}`} de ${money(sizeOf(first))}; lo usual es ${money(middle)}`,
         big.map((q) => `${q.type}${q.number}:${sizeOf(q)}`).sort());
     }
+  }
+  // What a quota holds above its value belongs to the next quotas (an import before the excess was
+  // carried, or a correction by hand): «Llevar el excedente a las siguientes cuotas» in the contract
+  const over = live.filter((q) => !q.concept && (q.amountPaid || 0) - (q.value || 0) >= 1)
+    .sort((a, b) => (a.type === b.type ? a.number - b.number : a.type === 'inicial' ? -1 : 1));
+  if (over.length) {
+    const [first] = over;
+    const name = (q) => `Cuota ${q.type === 'inicial' ? 'inicial ' : ''}${q.number}`;
+    const extra = (q) => money(q.amountPaid - q.value);
+    add('over_paid', over.length === 1
+      ? `${name(first)}: pagado ${money(first.amountPaid)}, vale ${money(first.value)} (${extra(first)} de más)`
+      : `${over.length} cuotas; la ${first.number} con ${extra(first)} de más`,
+    over.map((q) => `${q.type}${q.number}:${q.amountPaid}`).sort());
   }
   if (repeated?.length) {
     add('same_payment', repeated.length === 1 ? `${money(repeated[0].amount)} del ${shortDate(repeated[0].date)}` : `${repeated.length} pagos iguales en otro lote del comprador`,
