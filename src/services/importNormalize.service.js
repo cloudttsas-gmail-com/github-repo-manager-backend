@@ -1,7 +1,8 @@
 import XLSX from 'xlsx';
 import AppError from '../utils/AppError.js';
 import { METHOD_HEADER, ROW_NUMBER_HEADER } from '../data/portfolioFields.js';
-import { plain, yesNo, parseBehavior } from '../utils/portfolioSheet.js';
+import { plain } from '../utils/portfolioSheet.js';
+import { knownValue } from '../utils/importListValues.js';
 import { readWorkbook, showCell } from './importInspect.service.js';
 import { PROBLEM_TEXTS, CLEANING_LABELS } from '../data/importProblems.js';
 
@@ -35,8 +36,6 @@ const NAME_SIMILARITY = 0.8;
 const IDENTITY = ['stage', 'block', 'tower', 'floor', 'unit'];
 const COUNTS = ['quotaCount', 'initialCount', 'paymentDay'];
 const SALE_STATES = ['Vendido', 'Apartado'];
-// Older words for the state of a sale, read as the importer reads its CONTRATOS column
-const STATE_WORDS = { firmado: 'Vendido', 'firmado solo rl': 'Vendido', 'sin registro': 'Disponible' };
 
 const blank = (value) => value === null || value === undefined || String(value).trim() === '';
 const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
@@ -112,21 +111,6 @@ export const readDate = (raw, order = 'dmy') => {
   return { ...read, text: true, evidence, ambiguous: first <= 12 && second <= 12 && first !== second, ...(read.value && { cleaned: 'dateText' }) };
 };
 
-/** What Operix already understands of a list value, as one of the options of its column; undefined when it has no rule */
-export const knownValue = (field, raw) => {
-  const text = plain(raw);
-  if (!text) return undefined;
-  const option = field.values.find((value) => plain(value) === text);
-  if (option) return option;
-  if (field.key === 'unitState') return STATE_WORDS[text];
-  if (field.key === 'behavior') {
-    const word = parseBehavior(raw);
-    return field.values.find((value) => plain(value).startsWith(String(word).toLowerCase()));
-  }
-  if (field.key === 'clearance' && text.includes('paz y salvo')) return 'Si';
-  const answer = yesNo(raw);
-  return answer === undefined ? undefined : answer ? 'Si' : 'No';
-};
 
 /** Distance between two names as a share of the longer one (1 = the same) */
 const similarity = (a, b) => {
@@ -213,6 +197,12 @@ export const normalizeFile = (buffer, { catalog, profile, today = new Date() }) 
   const columns = resolveColumns(profile, source);
   const order = profile.dates?.order === 'mdy' ? 'mdy' : 'dmy';
   const chosen = profile.values || {};
+  // The note a value adds to the sale (profile.valueNotes): field → word of the file → { target, text }
+  const notesOfValues = new Map();
+  (profile.valueNotes || []).forEach(({ field, key, target, text }) => {
+    if (!notesOfValues.has(field)) notesOfValues.set(field, new Map());
+    notesOfValues.get(field).set(key, { target, text });
+  });
   const fieldOf = new Map(catalog.fields.map((field) => [field.key, field]));
   const headers = outputHeaders(catalog, columns.repeated);
   const position = new Map(headers.map((h, i) => [h.field?.key || `${h.block}:${h.group}:${h.part}`, i]));
@@ -424,11 +414,16 @@ export const normalizeFile = (buffer, { catalog, profile, today = new Date() }) 
       const after = value === null ? '' : showCell(value, 80);
       if (before !== after) original[at] = before;
     };
+    const ruleNotes = [];
     Object.entries(columns.fields).forEach(([key, column]) => {
       const field = fieldOf.get(key);
       const raw = rawAt(index, column, field);
       const ctx = { row, unit: unitLabel, column: columnName(column), errorCell: isError(index, column) };
       if (['choice', 'yesno'].includes(field.type)) ctx.listValue = ctx.errorCell ? null : listValue(field, raw, row, unitLabel, ctx.column);
+      if (['choice', 'yesno'].includes(field.type) && !ctx.errorCell) {
+        const note = notesOfValues.get(key)?.get(blank(raw) ? '' : plain(raw));
+        if (note) ruleNotes.push(note);
+      }
       const value = IDENTITY.includes(key) ? identity.find(([k]) => k === key)[1] || null
         : ['choice', 'yesno'].includes(field.type) ? ctx.listValue : convert(field, raw, ctx);
       write(position.get(key), value, raw);
@@ -455,6 +450,15 @@ export const normalizeFile = (buffer, { catalog, profile, today = new Date() }) 
       cells[notesAt] = [...extra, before].filter(Boolean).join(' | ');
       original[notesAt] = before || '';
     }
+    // The notes of the values of this row, after what the cell already says and only once
+    ruleNotes.forEach(({ target, text }) => {
+      const at = position.get(target);
+      if (at === undefined) return;
+      const before = cells[at];
+      if (plain(before).includes(plain(text))) return;
+      cells[at] = [before, text].filter(Boolean).join(' | ');
+      if (original[at] === undefined) original[at] = before || '';
+    });
     out.push({ row, unit: unitLabel, cells, original });
   }
 

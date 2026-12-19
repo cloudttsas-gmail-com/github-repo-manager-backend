@@ -137,6 +137,8 @@ export const SYNC_COLUMNS = [
   column({ key: 'appendix', label: 'Otrosí', group: 'contract', target: 'contract', path: 'appendix', headers: ['OTRO SI'] }),
   column({ key: 'bonus', label: 'Bono', group: 'contract', target: 'contract', path: 'bonus', headers: ['BONO'] }),
   column({ key: 'bonusValue', label: 'Valor del bono', group: 'contract', target: 'contract', path: 'bonusValue', kind: 'money', headers: ['VALOR BONO'] }),
+  column({ key: 'siigo2024', label: 'Recaudado Siigo 2024', group: 'contract', target: 'contract', path: 'recaudadoSiigo2024', kind: 'money', headers: ['RECAUDO REPORTADO EN SIIGO 2024', 'RECAUDADO SIIGO 2024'] }),
+  column({ key: 'siigo2025', label: 'Recaudado Siigo 2025', group: 'contract', target: 'contract', path: 'recaudadoSiigo2025', kind: 'money', headers: ['RECAUDO REPORTADO EN SIIGO 2025', 'RECAUDADO SIIGO 2025'] }),
   column({ key: 'advisorName', label: 'Asesor', group: 'contract', target: 'contract', path: 'commercial', headers: ['COMERCIAL', 'ASESOR'] }),
   adopted('legalStatus', { key: 'signed', group: 'contract' }),
   adopted('pazYSalvo', { key: 'clearance', group: 'contract' }),
@@ -265,7 +267,7 @@ export const loadOperix = async ({ tenantId, companyId, propertyType }) => {
     Lot.find({ tenantId, companyId }).select('stage manzana tower floor lotNumber reference nomenclature propertyType unitKey status area price isDeleted')
       .sort({ isDeleted: -1 }).lean(),
     Contract.find({ tenantId, companyId })
-      .select('lot client status contractDate negotiation appendix totalValue initialQuotasCount installmentsCount installmentValue paymentDay startDate bonus bonusValue '
+      .select('lot client status contractDate negotiation appendix totalValue initialQuotasCount installmentsCount installmentValue paymentDay startDate bonus bonusValue recaudadoSiigo2024 recaudadoSiigo2025 '
         + 'commercial juridicalRequirement observations importedAt legalStatus pazYSalvo planHistory.kind lotTransfers.date')
       .populate('client', 'name idNumber phone phones email address expeditionPlace behavior')
       .lean(),
