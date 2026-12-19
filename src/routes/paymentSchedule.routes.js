@@ -93,6 +93,7 @@ router.post('/generate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
       initialQuotasCount,
       initialQuotaValue,
       preserveExistingPayments,
+      specialQuota,
       reason
     } = req.body;
 
@@ -124,6 +125,9 @@ router.post('/generate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
       initialQuotasCount,
       initialQuotaValue,
       preserveExistingPayments,
+      specialQuota: specialQuota && typeof specialQuota === 'object'
+        ? { type: specialQuota.type === 'inicial' ? 'inicial' : 'normal', number: Number(specialQuota.number) }
+        : undefined,
       reason: reason.trim(),
       auditUser: userId
     });

@@ -276,6 +276,7 @@ export async function generateContractSchedule({
   initialQuotasCount = 0,
   initialQuotaValue = 0,
   preserveExistingPayments = true,
+  specialQuota,
   reason,
   auditUser
 }) {
@@ -396,24 +397,49 @@ export async function generateContractSchedule({
       });
     }
 
-    // The kept quotas (with payments) keep their value, so the new ones must cover the rest:
-    // the plan has to add up to the contract value. A rounding difference goes to the last new quota
+    // The kept quotas (with payments) keep their value, so the new ones must cover the rest: the plan
+    // has to add up to the contract value. The contract fixes the value of its quotas, so a difference
+    // is never spread among them: it goes whole to the one special quota the user chose (e.g. the
+    // last one). Without that choice only a rounding difference goes to the last new quota
     const keptTotal = paidOrPartialQuotas.reduce((acc, q) => acc + (Number(q.value) || 0), 0);
     const newTotal = quotasToInsert.reduce((acc, q) => acc + q.value, 0);
     const difference = keptTotal + newTotal - parsedTotalValue;
-    const roundingTolerance = Math.max(100, quotasToInsert.length);
-    const lastNew = [...quotasToInsert].reverse().find((q) => q.value - difference > 0);
-    if (Math.abs(difference) >= 1) {
+    const money = (v) => `$${Math.round(v).toLocaleString('es-CO')}`;
+    const keptChanged = [];
+    if (specialQuota) {
+      const type = specialQuota.type || 'normal';
+      const number = Number(specialQuota.number);
+      const target = quotasToInsert.find((q) => q.type === type && q.number === number)
+        || paidOrPartialQuotas.find((q) => q.type === type && q.number === number);
+      if (!target) {
+        throw new AppError(`La cuota especial (#${specialQuota.number ?? '?'}) no está en el plan`, 400);
+      }
+      if (Math.abs(difference) >= 1) {
+        const value = (Number(target.value) || 0) - difference;
+        if (!(value > 0) || value < (target.amountPaid || 0)) {
+          throw new AppError(`La cuota especial #${number} quedaría en ${money(value)}, menos de lo que ya recibió (${money(target.amountPaid || 0)}) o sin valor: elige otra cuota especial o revisa los valores`, 400);
+        }
+        target.value = value;
+        target.special = true;
+        target.specialNote = `Cuota especial: el contrato vale ${money(parsedTotalValue)} y las demás cuotas conservan su valor`;
+        if (target._id) keptChanged.push(target);
+      }
+    } else if (Math.abs(difference) >= 1) {
+      const roundingTolerance = Math.max(100, quotasToInsert.length);
+      const lastNew = [...quotasToInsert].reverse().find((q) => q.value - difference > 0);
       if (Math.abs(difference) <= roundingTolerance && lastNew) {
         lastNew.value -= difference;
+        lastNew.special = true;
+        lastNew.specialNote = 'Cuota especial: ajuste de redondeo';
       } else {
-        const money = (v) => `$${Math.round(v).toLocaleString('es-CO')}`;
         const kept = paidOrPartialQuotas.length > 0
           ? ` (${paidOrPartialQuotas.length} ${paidOrPartialQuotas.length === 1 ? 'cuota con pagos conserva' : 'cuotas con pagos conservan'} su valor: ${money(keptTotal)})`
           : '';
-        throw new AppError(`El plan suma ${money(keptTotal + newTotal)}${kept} y el contrato vale ${money(parsedTotalValue)}: ajusta el valor de las cuotas hasta que cuadre`, 400);
+        throw new AppError(`El plan suma ${money(keptTotal + newTotal)}${kept} y el contrato vale ${money(parsedTotalValue)}: la diferencia de ${money(Math.abs(difference))} no se reparte entre las cuotas. Elige la cuota especial que tiene otro valor o ajusta el valor de las cuotas hasta que cuadre`, 400);
       }
     }
+
+    for (const quota of keptChanged) await quota.save({ session });
 
     if (quotasToInsert.length > 0) {
       await Quota.insertMany(quotasToInsert, { session });
