@@ -94,6 +94,7 @@ router.post('/generate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
       initialQuotaValue,
       preserveExistingPayments,
       specialQuota,
+      bonus,
       reason
     } = req.body;
 
@@ -128,15 +129,26 @@ router.post('/generate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
       specialQuota: specialQuota && typeof specialQuota === 'object'
         ? { type: specialQuota.type === 'inicial' ? 'inicial' : 'normal', number: Number(specialQuota.number) }
         : undefined,
+      bonus,
       reason: reason.trim(),
       auditUser: userId
     });
+
+    // A seller bonus can complete the initial quota or a quota a commission milestone waits for
+    if (result.bonusApplied > 0) {
+      try {
+        const { evaluateCommissionMilestones } = await import('../services/commission.service.js');
+        await evaluateCommissionMilestones({ contractId, tenantId, companyId });
+      } catch (commissionError) {
+        console.error('[PAYMENT_SCHEDULE] Error evaluando hitos de comisión tras el bono:', stackForLog(commissionError));
+      }
+    }
 
     await logAudit(req, {
       action: 'GENERATE_PLAN_PAGOS',
       module: 'CONTRACTS',
       targetId: contractId,
-      details: { totalValue, installmentsCount, installmentValue, balloonInterval, balloonValue, reason: reason.trim() }
+      details: { totalValue, installmentsCount, installmentValue, balloonInterval, balloonValue, bonus, bonusApplied: result.bonusApplied, reason: reason.trim() }
     });
 
     return res.json({ success: true, message: result.message, data: result });

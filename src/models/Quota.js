@@ -56,6 +56,9 @@ const quotaSchema = new mongoose.Schema({
   // contract's value: a difference is never spread among them
   special: { type: Boolean, default: undefined },
   specialNote: { type: String, trim: true },
+  // Part of the seller bonus this quota took: its agreed value is value + bonusDiscount (planBonus.service)
+  bonusDiscount: { type: Number, default: undefined },
+  bonusNote: { type: String, trim: true },
   // «Corregir valor pagado»: each hand correction of amountPaid, with who made it and why
   paidAmountCorrections: [{
     _id: false,

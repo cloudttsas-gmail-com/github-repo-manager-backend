@@ -287,6 +287,22 @@ const signatureSchema = new mongoose.Schema({
   },
 }, { _id: false });
 
+const planBonusQuotaSchema = new mongoose.Schema({
+  type: { type: String, enum: ['inicial', 'normal'] },
+  number: Number,
+}, { _id: false });
+
+const planBonusSchema = new mongoose.Schema({
+  value: Number,
+  target: { type: String, enum: ['firstQuota', 'initialBalance', 'quota', 'lastQuotas', 'other'] },
+  quota: { type: planBonusQuotaSchema, default: undefined },
+  reference: { type: String, trim: true },
+  contractValue: Number,
+  applied: [new mongoose.Schema({ type: { type: String }, number: Number, amount: Number }, { _id: false })],
+  appliedAt: Date,
+  appliedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+}, { _id: false });
+
 const contractSchema = new mongoose.Schema({
   tenantId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -328,6 +344,9 @@ const contractSchema = new mongoose.Schema({
   bonus: String,
   bonusValue: Number,
   bonusId: { type: mongoose.Schema.Types.ObjectId, ref: 'Bonus', required: false },
+  // The seller bonus applied as a discount on the financing plan («Estructurar plan»): what it reaches,
+  // the clause or campaign it comes from, and the contract value before the discount
+  planBonus: { type: planBonusSchema, default: undefined },
   commercial: String,
   recaudadoSiigo2024: { type: Number, default: 0 },
   recaudadoSiigo2025: { type: Number, default: 0 },
