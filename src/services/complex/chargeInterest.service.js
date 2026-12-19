@@ -33,17 +33,19 @@ const lateFrom = (charge, monthGraceUntil) => {
 };
 
 /**
- * The capital each approved payment put on each charge, by date: Map chargeId → [{ date, amount }].
- * A discount counts as paid with the payment that got it. An entry's `at` is when it was applied (the
- * payment's date, or the issue that used its credit).
+ * What each approved payment put on each charge, by date: Map chargeId → [{ date, amount, interest }],
+ * `amount` being the capital (a discount counts as paid with the payment that got it) and `interest`
+ * the interest. An entry's `at` is when it was applied (the payment's date, or the issue that used its
+ * credit).
  */
 export const datedPayments = (payments = []) => {
   const byCharge = new Map();
   payments.filter((p) => p.status !== 'reversed').forEach((payment) => listOf(payment.applied).forEach((entry) => {
     const amount = (Number(entry.capital) || 0) + (Number(entry.discount) || 0);
-    if (!amount) return;
+    const interest = Number(entry.interest) || 0;
+    if (!amount && !interest) return;
     const key = idOf(entry.chargeId);
-    byCharge.set(key, [...(byCharge.get(key) || []), { date: dayOf(entry.at || payment.paidAt), amount }]);
+    byCharge.set(key, [...(byCharge.get(key) || []), { date: dayOf(entry.at || payment.paidAt), amount, interest }]);
   }));
   return byCharge;
 };
@@ -66,7 +68,7 @@ export const chargeInterest = ({
   const quotas = charges
     .filter((c) => c.status !== 'voided' && c.causesLateInterest !== false)
     .map((charge) => {
-      const own = dated.get(idOf(charge._id)) || [];
+      const own = (dated.get(idOf(charge._id)) || []).filter((p) => p.amount > 0);
       const fromToday = own.filter((p) => p.date >= today).reduce((sum, p) => sum + p.amount, 0);
       const paid = (Number(charge.paidAmount) || 0) + (Number(charge.discountApplied) || 0);
       return {
@@ -74,7 +76,7 @@ export const chargeInterest = ({
         value: Number(charge.amount) || 0,
         amountPaid: Math.max(0, paid - fromToday),
         dueDate: lateFrom(charge, monthGraceUntil),
-        payments: own.filter((p) => p.date < today),
+        payments: own.filter((p) => p.date < today).map(({ date, amount }) => ({ date, amount })),
       };
     });
   const result = computeLateInterest({ quotas, late, today, usuryRates, rules });
