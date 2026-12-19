@@ -517,14 +517,20 @@ const retroactiveMonths = (concept, newRate, issued, units, lines) => {
  * A confirmed raise of months already issued becomes a concept of its own: kind retroactive, charged
  * once in the next month that can still be issued, per unit, with its own due day (no late interest
  * before it). It keeps the raised concept (`sourceConceptId`) and, per unit, the difference of each
- * month (`retroactiveFor`), which the charges copy. Null when no unit owes a difference. While a month
- * of the complex is being issued it is a 409: the retroactive could not know whether that month counts.
+ * month (`retroactiveFor`), which the charges copy. Null when no unit owes a difference.
  */
+/**
+ * A new rate is not saved while a month of the complex is being issued (409): that month's charges are
+ * being written with the old rate, and the retroactive could not know whether it counts. Read in the
+ * change's transaction, which also writes the revision: an issue claiming a month at the same time is
+ * a write conflict, so the month is either seen issuing here or claimed after this change.
+ */
+const refuseWhileIssuing = async (user, session) => {
+  if (await BillingRun.exists({ ...scopeOf(user), status: 'issuing' }).session(session || null)) throw new AppError(ISSUING_MESSAGE, 409);
+};
+
 const createRetroactive = async (user, source, newRate, issued, units, lines, session) => {
   if (!lines.length) return null;
-  // Read in the change's transaction, which also writes the revision: an issue claiming a month at the
-  // same time is a write conflict, so the month is either seen issuing here or claimed after this
-  if (await BillingRun.exists({ ...scopeOf(user), status: 'issuing' }).session(session || null)) throw new AppError(ISSUING_MESSAGE, 409);
   const startsOn = await nextOpenPeriod(user, session);
   const [retroactive] = await ChargeConcept.create([{
     ...scopeOf(user),
@@ -687,6 +693,7 @@ export const updateConcept = async (user, id, body = {}, session) => {
   };
   if (movesAmounts && body.confirm !== true) return { confirmed: false, concept: after, ...result };
   if (movesAmounts) checkUnchanged(version, body.expectedVersion);
+  if (newRate) await refuseWhileIssuing(user, session);
   await concept.save({ session });
   const retroactiveConcept = newRate
     ? await createRetroactive(user, after, newRate, issued, units, differences.retroactive, session)
@@ -725,6 +732,7 @@ export const raiseConcept = async (user, id, body = {}, session) => {
   };
   if (body.confirm !== true) return { confirmed: false, concept: null, ...result };
   checkUnchanged(version, body.expectedVersion);
+  await refuseWhileIssuing(user, session);
   concept.rates.push(newRate);
   await validated(concept);
   await concept.save({ session });
