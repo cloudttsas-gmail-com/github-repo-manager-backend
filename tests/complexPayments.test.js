@@ -181,7 +181,7 @@ describe('Complex payments, late interest and credit', () => {
     const res = await pay(unit, 1000000, '2026-11-20');
     expect(res.statusCode).toBe(201);
     expect(res.body.data.payment.creditRemaining).toBe(600000);
-    expect(res.body.data.payment.receiptNumber).toBeNull();
+    expect(res.body.data.payment.receiptNumber).toMatch(/^\d+$/);
 
     const dec = await draftRun(scope(), '2026-12');
     const issued = await post(`/runs/${dec._id}/issue`, {});

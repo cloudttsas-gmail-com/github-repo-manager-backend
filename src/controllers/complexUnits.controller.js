@@ -6,15 +6,35 @@ import {
 import { withContactNames, unitWithPeople, inTransaction } from '../services/complex/residents.service.js';
 import { buildTemplate, readUnitFile, importUnits } from '../services/complex/unitImport.service.js';
 import AppError from '../utils/AppError.js';
+import { unitStanding, unitCredits, unitStatement } from '../services/complex/unitStatement.service.js';
+import { buildUnitStatementPdf } from '../utils/unitReceipt.js';
 
 export const getUnits = catchAsync(async (req, res) => {
   const { units, pagination } = await listUnits(req.user, req.query);
-  res.json({ success: true, data: await withContactNames(req.user, units), pagination });
+  const credits = await unitCredits(req.user, units.map((u) => u._id));
+  const withCredit = units.map((u) => ({ ...u, credit: credits.get(String(u._id)) || 0 }));
+  res.json({ success: true, data: await withContactNames(req.user, withCredit), pagination });
 });
 
 export const getUnit = catchAsync(async (req, res) => {
   const unit = await findUnit(req.user, req.params.id);
-  res.json({ success: true, data: await unitWithPeople(req.user, unit) });
+  const [view, standing] = await Promise.all([unitWithPeople(req.user, unit), unitStanding(req.user, unit)]);
+  res.json({
+    success: true,
+    data: {
+      ...view, overdue: standing.overdue, interestOwed: standing.interestOwed, credit: standing.credit,
+    },
+  });
+});
+
+/** The account statement of a unit: its data, or a PDF with `?format=pdf`. `from`/`to` optional. */
+export const getUnitStatement = catchAsync(async (req, res) => {
+  const { logo, ...data } = await unitStatement(req.user, req.params.id, req.query);
+  if (req.query.format !== 'pdf') return res.json({ success: true, data });
+  const pdf = await buildUnitStatementPdf({ ...data, logo });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename=estado-de-cuenta-${data.unitLabel.replace(/[^\w-]+/g, '_')}.pdf`);
+  return res.send(pdf);
 });
 
 export const postUnit = catchAsync(async (req, res) => {

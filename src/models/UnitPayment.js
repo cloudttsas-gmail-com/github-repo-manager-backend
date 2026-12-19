@@ -41,7 +41,8 @@ const unitPaymentSchema = new mongoose.Schema({
   note: { type: String, trim: true, default: '', maxlength: 500 },
   source: { type: String, enum: ['manual'], default: 'manual' },
   status: { type: String, enum: UNIT_PAYMENT_STATUSES, default: 'approved' },
-  // Assigned by the receipts (task 9)
+  // Consecutive of the company's receipts (Counter 'RECEIPT'), taken in the transaction that registers
+  // it; kept when the payment is reversed
   receiptNumber: { type: String, default: null },
   // Charges the owner asked to pay first (Código Civil, art. 1654)
   firstChargeIds: { type: [mongoose.Schema.Types.ObjectId], default: undefined },
@@ -58,5 +59,7 @@ unitPaymentSchema.index({ companyId: 1, paidAt: -1 });
 // The credit of a unit: approved payments with something left
 unitPaymentSchema.index({ unitId: 1, creditRemaining: 1 }, { partialFilterExpression: { status: 'approved', creditRemaining: { $gt: 0 } } });
 unitPaymentSchema.index({ 'applied.chargeId': 1 });
+// A receipt number is never given twice in a complex
+unitPaymentSchema.index({ companyId: 1, receiptNumber: 1 }, { unique: true, partialFilterExpression: { receiptNumber: { $type: 'string' } } });
 
 export default mongoose.model('UnitPayment', unitPaymentSchema);
