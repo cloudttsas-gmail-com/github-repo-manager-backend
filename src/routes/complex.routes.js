@@ -15,6 +15,9 @@ import {
   getRuns, getRunDetail, postDraftRun, postIssueRun, postVoidRun, getCharges, postCharge, postVoidCharge, getSettings, putSettings,
 } from '../controllers/complexBilling.controller.js';
 import { getPeople, postResident, putResident, postEndResident, postChangeOwner } from '../controllers/complexResidents.controller.js';
+import {
+  getPayments, postPaymentPreview, postPayment, postReversePayment,
+} from '../controllers/complexPayments.controller.js';
 
 // Residential complex: apartments, charges and payments. Only a residential_complex tenant can use it.
 const router = express.Router();
@@ -68,5 +71,9 @@ router.post('/charges', checkPermission(PERMISSIONS.COBROS_MANAGE), postCharge);
 router.post('/charges/:id/void', checkPermission(PERMISSIONS.COBROS_MANAGE), postVoidCharge);
 router.get('/settings', checkPermission(PERMISSIONS.COBROS_VIEW), getSettings);
 router.put('/settings', checkPermission(PERMISSIONS.COBROS_MANAGE), putSettings);
+router.get('/payments', checkPermission(PERMISSIONS.RECAUDOS_VIEW), getPayments);
+router.post('/payments/preview', checkPermission(PERMISSIONS.RECAUDOS_VIEW), postPaymentPreview);
+router.post('/payments', checkPermission(PERMISSIONS.RECAUDOS_MANAGE), postPayment);
+router.post('/payments/:id/reverse', checkPermission(PERMISSIONS.RECAUDOS_MANAGE), postReversePayment);
 
 export default router;

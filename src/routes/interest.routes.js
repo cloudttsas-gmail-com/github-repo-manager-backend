@@ -4,6 +4,7 @@ import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
+import { businessTypeOf } from '../config/businessTypes.js';
 import Tenant from '../models/Tenant.js';
 import Company from '../models/Company.js';
 import UsuryRate from '../models/UsuryRate.js';
@@ -55,7 +56,15 @@ router.post('/usury', restrictTo('superadmin'), async (req, res) => {
 });
 
 const AGENCY_EDITORS = ['tenant_admin', 'superadmin'];
-const projectScope = [tenantMiddleware, requireBusinessType('real_estate'), companyMiddleware];
+// A residential complex uses the same policy for its late interest (Ley 675, art. 30)
+const projectScope = [tenantMiddleware, requireBusinessType('real_estate', 'residential_complex'), companyMiddleware];
+const isComplex = (req) => businessTypeOf(req.user) === 'residential_complex';
+// Who reads the policy: a complex's team that sees its charges or payments, as well as who configures it
+const POLICY_READERS = {
+  real_estate: [PERMISSIONS.CONFIG_TENANT, PERMISSIONS.LOTES_VIEW],
+  residential_complex: [PERMISSIONS.CONFIG_TENANT, PERMISSIONS.COBROS_VIEW, PERMISSIONS.RECAUDOS_VIEW],
+};
+const canReadPolicy = (req, res, next) => checkAnyPermission(POLICY_READERS[isComplex(req) ? 'residential_complex' : 'real_estate'])(req, res, next);
 
 const policyAnswer = (tenant, company) => ({
   tenant: tenant?.interestPolicy || {},
@@ -64,7 +73,7 @@ const policyAnswer = (tenant, company) => ({
 });
 
 /** GET /api/interest/policy?companyId=: the agency values, the project's own and the result. */
-router.get('/policy', ...projectScope, checkAnyPermission([PERMISSIONS.CONFIG_TENANT, PERMISSIONS.LOTES_VIEW]), async (req, res, next) => {
+router.get('/policy', ...projectScope, canReadPolicy, async (req, res, next) => {
   try {
     const [tenant, company, usury] = await Promise.all([
       Tenant.findById(req.user.tenantId).select('interestPolicy').lean(),
@@ -80,17 +89,19 @@ router.get('/policy', ...projectScope, checkAnyPermission([PERMISSIONS.CONFIG_TE
 /**
  * PUT /api/interest/policy?companyId= { scope, policy }: `tenant` changes the agency defaults (its
  * owner only); `project` changes the active project (CONFIG_TENANT, on a project assigned to them).
+ * A residential complex always changes its own (its only Company): the scope it sends is ignored.
  * A null field goes back to inheriting.
  */
 router.put('/policy', ...projectScope, async (req, res, next) => {
   try {
-    const { scope, policy: input } = req.body || {};
+    const { policy: input } = req.body || {};
+    const scope = isComplex(req) ? 'project' : req.body?.scope;
     if (!['tenant', 'project'].includes(scope)) return res.status(400).json({ success: false, message: 'Indica si cambias los valores de la inmobiliaria o los del proyecto.' });
     if (scope === 'tenant' && !AGENCY_EDITORS.includes(req.user.role)) {
       return res.status(403).json({ success: false, message: 'Solo el dueño de la inmobiliaria cambia sus valores por defecto.' });
     }
     if (scope === 'project' && !hasPermission(req.user.role, PERMISSIONS.CONFIG_TENANT, req.user.businessType)) {
-      return res.status(403).json({ success: false, message: 'No tienes permiso para configurar el proyecto.' });
+      return res.status(403).json({ success: false, message: isComplex(req) ? 'No tienes permiso para configurar el conjunto.' : 'No tienes permiso para configurar el proyecto.' });
     }
     const [tenant, company, usury] = await Promise.all([
       Tenant.findById(req.user.tenantId),

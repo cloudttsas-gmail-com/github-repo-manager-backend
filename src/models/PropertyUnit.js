@@ -35,7 +35,8 @@ const propertyUnitSchema = new mongoose.Schema({
   },
   // The charge the opening balance became (billingRuns.service.js); from then on the balance is that charge
   openingBalanceChargeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Charge', default: null },
-  // Amount of a payment currently being applied to the unit (used to avoid double payments)
+  // Bumped first by every transaction that pays the unit's charges (unitPayments.service.js): two of
+  // them conflict and run one after the other, so a charge is never paid twice
   paymentLock: { type: Number, default: 0 },
 }, { timestamps: true });
 

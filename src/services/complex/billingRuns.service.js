@@ -247,6 +247,10 @@ const chargeOfLine = (run, line, actor) => ({
   createdBy: actor,
 });
 
+// Uses the units' credit on a month being issued (unitPayments.service.js, which sets it: it needs this file)
+let creditApplier = null;
+export const setCreditApplier = (fn) => { creditApplier = fn; };
+
 export const STUCK_AFTER_MS = 10 * 60 * 1000;
 /** A run left `issuing` for longer than STUCK_AFTER_MS: the issue stopped halfway and can be retried. */
 export const isStuck = (run, now = Date.now()) => run.status === 'issuing'
@@ -270,10 +274,12 @@ const validateCharges = async (docs) => {
  * charges. An issued run answers as it is. A draft whose concepts changed after it was drafted is a
  * 409: it must be drafted again, so nothing new (a retroactive, a new concept) is left out. The claim
  * runs in a transaction that locks the complex's billing revision and requires the draft's to be the
- * current one, so a concept change and an issue never cross. `onIssued(run)` runs only when this call
- * is the one that issued it.
+ * current one, so a concept change and an issue never cross. Before the run is marked issued, the
+ * units' credit pays the new charges (applyCredits, also resumable). `onIssued(run)` runs only when
+ * this call is the one that issued it; `onCreditApplied(session, payment, details)` logs each use of a
+ * credit.
  */
-export const issueRun = async (scope, runId, { onIssued } = {}) => {
+export const issueRun = async (scope, runId, { onIssued, onCreditApplied } = {}) => {
   const run = await findRun(scope, runId);
   if (run.status === 'issued') return run;
   if (run.status === 'voided') throw new AppError('Este mes está anulado', 409);
@@ -312,6 +318,9 @@ export const issueRun = async (scope, runId, { onIssued } = {}) => {
       if (error?.validationErrors?.length || !onlyDuplicates(error)) throw error;
     }
   }
+  await creditApplier?.(scope, {
+    runId: claimed._id, unitIds: [...new Set(claimed.lines.map((l) => idOf(l.unitId)))], audit: onCreditApplied,
+  });
 
   const done = await BillingRun.findOneAndUpdate({ _id: claimed._id, status: 'issuing' }, { $set: { status: 'issued', issuedAt: new Date() } }, { new: true });
   if (done) {

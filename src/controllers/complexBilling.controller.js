@@ -1,6 +1,7 @@
 import { catchAsync } from '../utils/catchAsync.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { inTransaction } from '../services/complex/residents.service.js';
+import { paymentAudit } from './complexPayments.controller.js';
 import {
   listConcepts, previewConcept, createConcept, updateConcept, raiseConcept,
 } from '../services/complex/concepts.service.js';
@@ -92,6 +93,7 @@ export const postIssueRun = catchAsync(async (req, res) => {
   // Logged only by the call that issued it (a repeated or resumed request that finds it issued is not)
   const run = await issueRun(actorScope(req.user), req.params.id, {
     onIssued: (issued) => logAudit(req, { action: 'ISSUE_BILLING_RUN', module: MODULE, targetId: String(issued._id), details: runDetails(issued) }),
+    onCreditApplied: paymentAudit(req, 'APPLY_UNIT_CREDIT'),
   });
   res.json({ success: true, data: runView(run) });
 });
