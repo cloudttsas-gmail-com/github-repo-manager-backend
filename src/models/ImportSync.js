@@ -23,6 +23,8 @@ const importSyncSchema = new mongoose.Schema({
   companyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Company', required: true },
   // sync: only what changed · all: every row again · baseline: the photo alone, nothing written in the project
   mode: { type: String, enum: ['sync', 'all', 'baseline'], required: true },
+  // What went in: the rows of the file (real) or their anonymized copy
+  data: { type: String, enum: ['real', 'anonymized'], default: 'real' },
   file: String,
   at: { type: Date, required: true },
   by: { accountId: mongoose.Schema.Types.Mixed, name: String },

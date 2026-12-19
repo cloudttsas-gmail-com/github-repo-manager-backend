@@ -14,6 +14,7 @@ import { stageLabel } from '../services/legalFollowUp.service.js';
 import { pauseForImport } from '../services/importReview.service.js';
 import { recordImportIssues } from '../services/importIssues.service.js';
 import { saveImportSnapshot } from '../services/importSnapshot.service.js';
+import { rememberProjectData } from '../services/importAnonymize.service.js';
 import { ISSUE_KINDS } from '../models/ImportIssue.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
@@ -356,6 +357,8 @@ export const importExcel = async (req, res) => {
         await logAudit(req, {
           action: 'IMPORT_PORTFOLIO', module: 'IMPORT', targetId: req.user.companyId, details: { file: fileName, rowsProcessed, clientsCreated, lotsCreated, contractsCreated },
         });
+        // A file imported as it comes is real data: the wizard no longer takes this project for one of tests
+        await rememberProjectData(req.user, { data: 'real' });
       }
       return answer;
     };
@@ -1447,6 +1450,7 @@ export const updateColumnsFromFile = async (req, res, next) => {
     const result = await applyColumnUpdate({
       plan, tenantId, companyId, columns: options.columns, clearEmpty: options.clearEmpty, fileName: req.file.originalname, req,
     });
+    if (result.contractsChanged) await rememberProjectData(req.user, { data: 'real' });
     return res.status(200).json({
       success: true,
       message: result.contractsChanged ? `Se actualizaron ${result.contractsChanged} contratos` : 'No había cambios para guardar',

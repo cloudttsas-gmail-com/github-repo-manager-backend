@@ -167,7 +167,7 @@ const afterPayments = async (req, contractIds) => {
  *  - all («Todo otra vez»): every row through the importer again, except the units Operix protects.
  * Returns { status, body } like the importer.
  */
-export const applySync = async ({ req, normalized, propertyType, selection, fileName }) => {
+export const applySync = async ({ req, normalized, propertyType, selection, fileName, data = 'real' }) => {
   const { tenantId, companyId } = req.user;
   const diff = await diffImport({ tenantId, companyId, propertyType, normalized });
   if (diff.mode === 'first') throw new AppError('Este proyecto todavía no tiene datos con los cuales comparar: súbelo desde el paso Subir.', 409);
@@ -279,10 +279,10 @@ export const applySync = async ({ req, normalized, propertyType, selection, file
   const mode = selection.mode === 'all' ? 'all' : 'sync';
   const totals = { ...counts, skipped: skipped.length, same: diff.same || 0, gone: diff.gone.length, behind: diff.behind.length };
   const sync = await ImportSync.create({
-    tenantId, companyId, mode, file: fileName, at, by: { accountId: actor.accountId, name: actor.name }, counts: totals,
+    tenantId, companyId, mode, data, file: fileName, at, by: { accountId: actor.accountId, name: actor.name }, counts: totals,
     changes: log.slice(0, MAX_LOGGED_CHANGES), cut: log.length > MAX_LOGGED_CHANGES,
   });
-  await logAudit(req, { action: 'IMPORT_SYNC', module: 'IMPORT', targetId: companyId, details: { file: fileName, mode, syncId: sync._id, ...totals } });
+  await logAudit(req, { action: 'IMPORT_SYNC', module: 'IMPORT', targetId: companyId, details: { file: fileName, mode, data, syncId: sync._id, ...totals } });
 
   const applied = counts.fields + counts.payments + counts.rows;
   return {

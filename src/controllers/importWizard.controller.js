@@ -5,7 +5,7 @@ import { logAudit } from '../utils/auditLogger.js';
 import { portfolioFieldCatalog } from '../data/portfolioFields.js';
 import XLSX from 'xlsx';
 import { inspectWorkbook } from '../services/importInspect.service.js';
-import { normalizeFile, normalizedWorkbook } from '../services/importNormalize.service.js';
+import { normalizeFile, normalizedWorkbook, previewOf } from '../services/importNormalize.service.js';
 import { importPreparedWorkbook } from './import.controller.js';
 import { answerOnce, runAlone } from '../utils/idempotency.js';
 import {
@@ -13,6 +13,10 @@ import {
 } from '../services/importProfile.service.js';
 import { diffImport, diffView, syncModeOf } from '../services/importSyncDiff.service.js';
 import { applySync, parseSelection, saveBaseline, syncStatus } from '../services/importSync.service.js';
+import {
+  ANONYMIZE_OPTIONS, anonymizeNormalized, anonymizeStatus, parseChoices, projectKey, rememberProjectData,
+} from '../services/importAnonymize.service.js';
+import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 
 /**
  * The import wizard of «Importar datos»: reading a client's own spreadsheet and matching its columns
@@ -133,6 +137,38 @@ const normalizedOf = async (req) => {
   return { catalog, profile, normalized: normalizeFile(req.file.buffer, { catalog, profile }) };
 };
 
+const LEAK_MESSAGE = 'La copia anonimizada todavía trae datos reales. No se entregó ni se subió nada.';
+const TEST_PROJECT = 'Este proyecto es de pruebas: solo recibe datos anonimizados. Para cargar los datos reales usa un proyecto vacío.';
+
+const anonymizedCopy = async (req, { catalog, normalized }, choices) => (
+  anonymizeNormalized(normalized, { catalog, key: await projectKey(req.user), choices })
+);
+
+/**
+ * The rows a request of the wizard works with: the ones of the file or, when anonymized data goes into
+ * the project (`?data=anonymized`, or a project that only holds anonymized data), their anonymized
+ * copy (step D). Everything after it — the importer, the comparison, the photo — sees only those rows.
+ * `strict` refuses a copy that still carries real data; the review reports it instead.
+ */
+const sourceOf = async (req, { strict = true } = {}) => {
+  const base = await normalizedOf(req);
+  const { mode } = await syncModeOf(req.user);
+  const status = await anonymizeStatus(req.user, mode);
+  const asked = ['real', 'anonymized'].includes(req.query.data) ? req.query.data : null;
+  if (asked === 'real' && status.locked) throw new AppError(TEST_PROJECT, 409);
+  const data = status.locked ? 'anonymized' : asked || 'real';
+  if (data === 'real') return { ...base, data, status };
+  if (!status.canUploadAnonymized) throw new AppError(status.reason, 409);
+  const choices = status.locked ? status.choices : parseChoices(req.body?.anonymize);
+  const copy = await anonymizedCopy(req, base, choices);
+  if (strict && !copy.verification.ok) throw new AppError(LEAK_MESSAGE, 422, { verification: copy.verification });
+  const normalized = { ...base.normalized, rows: copy.rows, preview: previewOf(base.normalized.preview.headers, copy.rows) };
+  return { ...base, normalized, data, status, choices, copy };
+};
+
+/** What the app needs to say about a copy: how much was replaced, what stays real and whether real data is left */
+const copyView = (copy) => ({ counts: copy.counts, people: copy.people, kept: copy.kept, verification: copy.verification });
+
 // «Fila 12: …» → { row: 12, detail: '…' }
 const rowMessage = (text) => {
   const match = String(text).match(/^Fila (\d+):\s*(.*)$/s);
@@ -164,8 +200,8 @@ const titlesOf = (profile, normalized) => {
  */
 export const prepareImport = async (req, res, next) => {
   try {
-    const { catalog, profile, normalized } = await normalizedOf(req);
-    if (req.query.only === 'values') return res.json({ success: true, values: normalized.values });
+    if (req.query.only === 'values') return res.json({ success: true, values: (await normalizedOf(req)).normalized.values });
+    const { catalog, profile, normalized, data, status, copy } = await sourceOf(req, { strict: false });
     const { workbook, rowNumbers } = normalizedWorkbook(normalized);
     const unitOf = new Map(normalized.rows.map(({ row, unit }) => [row, unit]));
     let check = { ok: true, summary: null, errors: [], warnings: [] };
@@ -187,7 +223,12 @@ export const prepareImport = async (req, res, next) => {
     const { values, result, cuadre, problems, preview } = normalized;
     // A project that already has data: what changed since its last import, instead of everything again
     const sync = diffView(await diffOf(req, { catalog, normalized }), { titles: titlesOf(profile, normalized) });
-    return res.json({ success: true, values, result, cuadre, problems, preview, import: check, sync });
+    // What the project holds and whether this review was made with the anonymized copy of the file
+    const anonymize = {
+      project: status.data, canUploadAnonymized: status.canUploadAnonymized, reason: status.reason, locked: status.locked,
+      applied: data === 'anonymized', ...(copy ? copyView(copy) : {}),
+    };
+    return res.json({ success: true, values, result, cuadre, problems, preview, import: check, sync, anonymize });
   } catch (error) {
     return next(error);
   }
@@ -199,7 +240,7 @@ export const prepareImport = async (req, res, next) => {
  */
 export const importPrepared = async (req, res, next) => {
   try {
-    const { profile, normalized } = await normalizedOf(req);
+    const { profile, normalized, data, choices, copy } = await sourceOf(req);
     if (normalized.rows.length === 0) throw new AppError('Ninguna fila del archivo se puede importar. Revisa el paso Revisión.', 400);
     const { workbook, rowNumbers } = normalizedWorkbook(normalized);
     const fileName = req.file.originalname;
@@ -216,10 +257,12 @@ export const importPrepared = async (req, res, next) => {
           action: 'IMPORT_PORTFOLIO',
           module: 'IMPORT',
           targetId: req.user.companyId,
-          details: { file: fileName, wizard: true, sheet: profile.sheet.name, rowsRead: rows.read, rowsLeftOut: rows.leftOut, rowsProcessed, clientsCreated, lotsCreated, contractsCreated },
+          details: { file: fileName, wizard: true, data, sheet: profile.sheet.name, rowsRead: rows.read, rowsLeftOut: rows.leftOut, rowsProcessed, clientsCreated, lotsCreated, contractsCreated },
         });
+        // From here on the project is of real data or of tests, and stays so while it has sales
+        await rememberProjectData(req.user, { data, choices });
       }
-      return { status: answer.status, body: { ...answer.body, rows } };
+      return { status: answer.status, body: { ...answer.body, rows, data, ...(copy ? { anonymized: copyView(copy) } : {}) } };
     };
     const { companyId } = req.user;
     const { status, body } = await answerOnce(`import:${companyId}`, req.query.requestId, () => (
@@ -231,19 +274,82 @@ export const importPrepared = async (req, res, next) => {
   }
 };
 
-/** POST /api/import/prepared/download: the normalized file, in the Operix template, named by project, use and day. */
+/**
+ * POST /api/import/prepared/download: the file in the Operix template, named by project, use and day.
+ * `?data=anonymized` gives its anonymized copy (`…-PRUEBA-…`), only once no real datum is found in it;
+ * without it, the normalized file with the real data, which is an export of personal data.
+ */
 export const downloadPrepared = async (req, res, next) => {
   try {
-    const { normalized } = await normalizedOf(req);
+    const anonymized = req.query.data === 'anonymized';
+    const base = await normalizedOf(req);
+    let { normalized } = base;
+    let copy = null;
+    if (anonymized) {
+      const choices = parseChoices(req.body?.anonymize);
+      copy = await anonymizedCopy(req, base, choices);
+      if (!copy.verification.ok) throw new AppError(LEAK_MESSAGE, 422, { verification: copy.verification });
+      normalized = { ...normalized, rows: copy.rows };
+      // The choices are remembered for the next copy; a project of tests keeps the ones its data was made with
+      const { mode } = await syncModeOf(req.user);
+      if (!(await anonymizeStatus(req.user, mode)).locked) await rememberProjectData(req.user, { choices });
+    }
+    if ((!anonymized || copy.kept.length) && !hasPermission(req.user.role, PERMISSIONS.CLIENTES_EXPORT, req.user.businessType)) {
+      throw new AppError(anonymized
+        ? `Esta copia conserva datos reales (${copy.kept.join(', ').toLowerCase()}): descargarla necesita el permiso de exportar clientes.`
+        : 'Descargar el archivo con datos reales necesita el permiso de exportar clientes. Puedes descargar la copia anonimizada.', 403);
+    }
     const { workbook } = normalizedWorkbook(normalized);
     const company = await Company.findOne({ _id: req.user.companyId, tenantId: req.user.tenantId }).select('name').lean();
     const project = String(company?.name || 'PROYECTO').normalize('NFD').replace(/[^A-Za-z0-9 ]/g, '').trim().replace(/\s+/g, '-').toUpperCase().slice(0, 40) || 'PROYECTO';
     const today = new Date(Date.now() - 5 * 3600 * 1000);
-    const name = `${project}-NORMALIZADO-${today.getUTCDate()}${MONTHS[today.getUTCMonth()]}.xlsx`;
+    const name = `${project}-${anonymized ? 'PRUEBA' : 'NORMALIZADO'}-${today.getUTCDate()}${MONTHS[today.getUTCMonth()]}.xlsx`;
+    await logAudit(req, {
+      action: 'IMPORT_FILE_DOWNLOAD',
+      module: 'IMPORT',
+      targetId: req.user.companyId,
+      details: {
+        source: req.file.originalname, file: name, data: anonymized ? 'anonymized' : 'real', rows: normalized.rows.length,
+        ...(copy ? { keptReal: copy.kept, searched: copy.verification.checked } : {}),
+      },
+    });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
     res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
     res.send(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ---------------------------------------------------------------- step D: the anonymized copy
+
+/** GET /api/import/anonymize: what can be chosen, the choices of the last copy and what this project takes. */
+export const getAnonymizeOptions = async (req, res, next) => {
+  try {
+    const { mode } = await syncModeOf(req.user);
+    const { data, canUploadAnonymized, reason, locked, choices } = await anonymizeStatus(req.user, mode);
+    res.json({
+      success: true,
+      options: ANONYMIZE_OPTIONS,
+      choices,
+      project: { data, canUploadAnonymized, reason, locked },
+      canDownloadReal: hasPermission(req.user.role, PERMISSIONS.CLIENTES_EXPORT, req.user.businessType),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/import/anonymize/preview: how the copy of this file would be with these choices — a few
+ * rows before and after, how much is replaced and whether any real datum is left. Saves nothing.
+ */
+export const previewAnonymized = async (req, res, next) => {
+  try {
+    const base = await normalizedOf(req);
+    const copy = await anonymizedCopy(req, base, parseChoices(req.body?.anonymize));
+    res.json({ success: true, rows: copy.rows.length, sample: copy.sample, ...copyView(copy) });
   } catch (error) {
     next(error);
   }
@@ -267,9 +373,9 @@ export const getSyncStatus = async (req, res, next) => {
 export const syncPrepared = async (req, res, next) => {
   try {
     const selection = parseSelection(req.body?.selection);
-    const { catalog, normalized } = await normalizedOf(req);
+    const { catalog, normalized, data } = await sourceOf(req);
     const { companyId } = req.user;
-    const run = () => applySync({ req, normalized, propertyType: catalog.propertyType, selection, fileName: req.file.originalname });
+    const run = () => applySync({ req, normalized, propertyType: catalog.propertyType, selection, fileName: req.file.originalname, data });
     const { status, body } = await answerOnce(`import:${companyId}`, req.query.requestId, () => (
       runAlone(`import-running:${companyId}`, run, { message: 'Ya se está importando un archivo en este proyecto. Espera a que termine.' })
     ));
@@ -299,7 +405,7 @@ export const saveSyncBaseline = async (req, res, next) => {
 /** POST /api/import/sync/behind: «Lo que le falta a tu Excel», what Operix has and the file does not, as a spreadsheet. */
 export const downloadBehind = async (req, res, next) => {
   try {
-    const { catalog, profile, normalized } = await normalizedOf(req);
+    const { catalog, profile, normalized } = await sourceOf(req);
     const diff = await diffOf(req, { catalog, normalized });
     if (diff.mode !== 'sync') throw new AppError('Este proyecto todavía no tiene una importación con la cual comparar.', 409);
     const titles = titlesOf(profile, normalized);
