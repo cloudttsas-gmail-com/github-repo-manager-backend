@@ -2,7 +2,8 @@ import mongoose from 'mongoose';
 import ChargeConcept, {
   CONCEPT_KINDS, AMOUNT_MODES, GROUP_BY, RECURRENCES, ROUND_TO,
 } from '../../models/ChargeConcept.js';
-import PropertyUnit from '../../models/PropertyUnit.js';
+import PropertyUnit, { UNIT_KINDS } from '../../models/PropertyUnit.js';
+import BillingRun from '../../models/BillingRun.js';
 import AppError from '../../utils/AppError.js';
 import { bogotaYmd } from '../../utils/dates.js';
 import { scopeOf, textOf } from './units.service.js';
@@ -488,6 +489,55 @@ let issuedChargesSource = null;
 export const setIssuedChargesSource = (fn) => { issuedChargesSource = fn; };
 export const issuedChargesOf = async (scope, conceptId, fromPeriod) => (issuedChargesSource ? issuedChargesSource(scope, conceptId, fromPeriod) : []);
 
+/**
+ * The first month a retroactive can still be charged in: after the last month already issued (or
+ * being issued), and never before the current one.
+ */
+const nextOpenPeriod = async (user, session) => {
+  const last = await BillingRun.findOne({ ...scopeOf(user), status: { $in: ['issuing', 'issued'] } })
+    .sort({ period: -1 }).select('period').session(session || null).lean();
+  const current = currentMonth();
+  const after = last ? addMonths(last.period, 1) : current;
+  return after > current ? after : current;
+};
+
+/** The difference each unit owes for each month: `[{ unitId, period, amount }]`, adding up to the retroactive lines. */
+const retroactiveMonths = (concept, newRate, issued, units, lines) => {
+  const periods = [...new Set(lines.flatMap((l) => l.periods))].sort();
+  return periods.flatMap((period) => {
+    const ofMonth = listOf(issued).filter((c) => c?.sourceConceptId || c?.period === period);
+    return issuedDifferences(concept, newRate, ofMonth, units).retroactive.map((l) => ({ unitId: l.unitId, period, amount: l.amount }));
+  });
+};
+
+/**
+ * A confirmed raise of months already issued becomes a concept of its own: kind retroactive, charged
+ * once in the next month that can still be issued, per unit, with its own due day (no late interest
+ * before it). It keeps the raised concept (`sourceConceptId`) and, per unit, the difference of each
+ * month (`retroactiveFor`), which the charges copy. Null when no unit owes a difference.
+ */
+const createRetroactive = async (user, source, newRate, issued, units, lines, session) => {
+  if (!lines.length) return null;
+  const startsOn = await nextOpenPeriod(user, session);
+  const [retroactive] = await ChargeConcept.create([{
+    ...scopeOf(user),
+    name: `Retroactivo ${source.name}`.slice(0, 80),
+    kind: 'retroactive',
+    rates: [{ from: startsOn, amountMode: 'per_unit', unitAmounts: lines.map((l) => ({ unitId: l.unitId, amount: l.amount })) }],
+    scope: { unitIds: lines.map((l) => l.unitId), kinds: [...UNIT_KINDS] },
+    recurrence: 'once',
+    startsOn,
+    roundTo: 1,
+    dueDay: source.dueDay,
+    earlyPayment: null,
+    causesLateInterest: source.causesLateInterest !== false,
+    approval: { date: source.approval?.date ?? null, note: source.approval?.note ?? '' },
+    sourceConceptId: source._id,
+    retroactiveFor: retroactiveMonths(plain(source), newRate, issued, units, lines),
+  }], { session });
+  return retroactive;
+};
+
 const warningsOf = async (user, concept, units, session, period = concept.startsOn) => conceptWarnings(concept, units, {
   period,
   ordinaryMonthlyTotal: concept.kind === 'extraordinary' ? await ordinaryMonthlyTotal(user, period, units, session) : 0,
@@ -610,8 +660,9 @@ export const updateConcept = async (user, id, body = {}, session) => {
   const movesAmounts = ratesChange || AMOUNT_CHANGE_KEYS.some((key) => has(body, key));
   const after = plain(concept);
   const period = newRate?.from ?? (currentMonth() > concept.startsOn ? currentMonth() : concept.startsOn);
+  const issued = newRate ? await issuedChargesOf(scopeOf(user), concept._id, newRate.from) : [];
   const differences = newRate
-    ? issuedDifferences(after, newRate, await issuedChargesOf(scopeOf(user), concept._id, newRate.from), units)
+    ? issuedDifferences(after, newRate, issued, units)
     : { retroactive: [], decreases: [], skipped: [] };
   const result = {
     newRate,
@@ -624,14 +675,18 @@ export const updateConcept = async (user, id, body = {}, session) => {
   if (movesAmounts && body.confirm !== true) return { confirmed: false, concept: after, ...result };
   if (movesAmounts) checkUnchanged(version, body.expectedVersion);
   await concept.save({ session });
-  return { confirmed: true, concept, ...result };
+  const retroactiveConcept = newRate
+    ? await createRetroactive(user, after, newRate, issued, units, differences.retroactive, session)
+    : null;
+  return { confirmed: true, concept, retroactiveConcept, ...result };
 };
 
 /**
  * Raises a concept from a month (`{ from, change, confirm, expectedVersion }`): the new rate, what
  * each unit pays before and after, the retroactive of the months already issued, the units that would
  * pay less and the charged units left out. It is only a preview (`confirmed: false`) unless it comes
- * with `confirm: true` and the `expectedVersion` of that preview (`version`); then the rate is added.
+ * with `confirm: true` and the `expectedVersion` of that preview (`version`); then the rate is added
+ * and the retroactive, if any, becomes its own concept (`retroactiveConcept`, see createRetroactive).
  */
 export const raiseConcept = async (user, id, body = {}, session) => {
   const concept = await findConcept(user, id, session);
@@ -659,5 +714,6 @@ export const raiseConcept = async (user, id, body = {}, session) => {
   concept.rates.push(newRate);
   await validated(concept);
   await concept.save({ session });
-  return { confirmed: true, concept, ...result };
+  const retroactiveConcept = await createRetroactive(user, current, newRate, issued, units, result.retroactive, session);
+  return { confirmed: true, concept, retroactiveConcept, ...result };
 };

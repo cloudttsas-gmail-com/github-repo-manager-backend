@@ -166,6 +166,16 @@ const companySchema = new mongoose.Schema({
   },
   // Bogotá day of the last daily round of the alarm (claimed once per day and project)
   legalRequirementRunDay: String,
+  // Residential complex: monthly billing (billingRuns.service.js). Missing fields use the defaults there
+  // (draft on day 25, not issued without review, no month of grace)
+  complexBilling: {
+    autoDraft: Boolean,
+    autoIssue: Boolean,
+    // 'YYYY-MM-DD': no late interest inside the month until this day (Decreto 1423)
+    monthGraceUntil: String,
+    // Month the scheduler last drafted (claimed once per month and complex)
+    lastAutoDraftPeriod: String,
+  },
   // Clauses of the project's sale contract (contractClauses.service.js); missing = not applied
   contractClauses: {
     // Kept on a desistimiento or retracto: percentage of the contract value

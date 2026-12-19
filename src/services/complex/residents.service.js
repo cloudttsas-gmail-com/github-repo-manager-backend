@@ -5,7 +5,7 @@ import PropertyUnit from '../../models/PropertyUnit.js';
 import AppError from '../../utils/AppError.js';
 import { bogotaYmd, parseBusinessDate } from '../../utils/dates.js';
 import { phoneKey } from '../../utils/sharedAccount.js';
-import { findUnit, scopeOf, unitView } from './units.service.js';
+import { findUnit, scopeOf, unitWithBalance } from './units.service.js';
 
 const PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 200;
@@ -167,7 +167,7 @@ export const withContactNames = async (scope, units) => {
 /** A unit for the detail: its numbers, the billing contact, the current owners and the other residents. One extra query. */
 export const unitWithPeople = async (scope, unit) => {
   const links = (await currentLinks(scope, [unit._id])).map(linkView);
-  const view = unitView(unit);
+  const view = await unitWithBalance(scope, unit);
   return {
     ...view,
     contactName: links.find((l) => l.isBillingContact)?.name || '',
@@ -330,6 +330,6 @@ export const changeOwner = async (scope, unitId, { person, from, isBillingContac
   if (contact && hasContact) await clearContact(unit._id, session);
   const resident = await createLink(scope, unit, client, { role: 'owner', from: day, contact }, session);
   return {
-    resident, person: client, missing: missingOf(client), closed: owners.length, closedContactId, pendingBalance: unitView(unit).balance,
+    resident, person: client, missing: missingOf(client), closed: owners.length, closedContactId, pendingBalance: (await unitWithBalance(scope, unit, session)).balance,
   };
 };
