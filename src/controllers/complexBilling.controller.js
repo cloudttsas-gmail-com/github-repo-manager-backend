@@ -94,6 +94,7 @@ export const postIssueRun = catchAsync(async (req, res) => {
   const run = await issueRun(actorScope(req.user), req.params.id, {
     onIssued: (issued) => logAudit(req, { action: 'ISSUE_BILLING_RUN', module: MODULE, targetId: String(issued._id), details: runDetails(issued) }),
     onCreditApplied: paymentAudit(req, 'APPLY_UNIT_CREDIT'),
+    expectedRevision: req.body?.expectedRevision,
   });
   res.json({ success: true, data: runView(run) });
 });
@@ -102,6 +103,7 @@ export const postVoidRun = catchAsync(async (req, res) => {
   const run = await voidRun(actorScope(req.user), req.params.id, {
     reason: req.body?.reason,
     audit: (session, details) => logAudit(req, { action: 'VOID_BILLING_RUN', module: MODULE, targetId: String(req.params.id), session, details }),
+    onCreditApplied: paymentAudit(req, 'APPLY_UNIT_CREDIT'),
   });
   res.json({ success: true, data: runView(run) });
 });
@@ -114,6 +116,7 @@ export const getCharges = catchAsync(async (req, res) => {
 export const postCharge = catchAsync(async (req, res) => {
   const data = await createManualCharge(actorScope(req.user), req.body, {
     audit: (session, details) => logAudit(req, { action: 'CREATE_MANUAL_CHARGE', module: MODULE, session, details }),
+    onCreditApplied: paymentAudit(req, 'APPLY_UNIT_CREDIT'),
   });
   res.status(201).json({ success: true, data });
 });
@@ -122,6 +125,7 @@ export const postVoidCharge = catchAsync(async (req, res) => {
   const charge = await voidCharge(actorScope(req.user), req.params.id, {
     reason: req.body?.reason,
     audit: (session, details) => logAudit(req, { action: 'VOID_CHARGE', module: MODULE, targetId: String(req.params.id), session, details }),
+    onCreditApplied: paymentAudit(req, 'APPLY_UNIT_CREDIT'),
   });
   res.json({ success: true, data: charge });
 });

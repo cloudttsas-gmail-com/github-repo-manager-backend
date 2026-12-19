@@ -32,7 +32,7 @@ export const postPayment = catchAsync(async (req, res) => {
 
 export const postReversePayment = catchAsync(async (req, res) => {
   const data = await reversePayment(actorScope(req.user), req.params.id, {
-    reason: req.body?.reason, audit: paymentAudit(req, 'REVERSE_UNIT_PAYMENT'),
+    reason: req.body?.reason, audit: paymentAudit(req, 'REVERSE_UNIT_PAYMENT'), onCreditApplied: paymentAudit(req, 'APPLY_UNIT_CREDIT'),
   });
   res.json({ success: true, data });
 });

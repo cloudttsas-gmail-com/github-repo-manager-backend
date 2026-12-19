@@ -187,6 +187,38 @@ describe('Complex billing runs and charges', () => {
     expect((await post(`/runs/${body.data._id}/issue`, {})).statusCode).toBe(200);
   });
 
+  it('issues only the draft that was shown: another revision is a 409', async () => {
+    const concept = await administration();
+    const shown = (await post('/runs/draft', { period: '2027-01' })).body.data;
+    expect(shown.revision).toEqual(expect.any(Number));
+    // A concept changes and someone drafts the month again: the shown revision is no longer the one
+    expect((await put(`/concepts/${concept._id}`, { name: 'Administración ordinaria' })).statusCode).toBe(200);
+    const redrafted = (await post('/runs/draft', { period: '2027-01' })).body.data;
+    expect(redrafted.revision).not.toBe(shown.revision);
+    const stale = await post(`/runs/${shown._id}/issue`, { expectedRevision: shown.revision });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.body.message).toBe(STALE_DRAFT);
+    expect((await BillingRun.findById(shown._id)).status).toBe('draft');
+    expect(await Charge.countDocuments(base())).toBe(0);
+    expect((await post(`/runs/${shown._id}/issue`, { expectedRevision: 'x' })).statusCode).toBe(400);
+    const ok = await post(`/runs/${shown._id}/issue`, { expectedRevision: redrafted.revision });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.body.data.status).toBe('issued');
+  });
+
+  it('a second raise asks each month only for its own difference, over the first retroactive', async () => {
+    const concept = await administration({ earlyPayment: null });
+    await issueMonths(['2027-01', '2027-02', '2027-03']);
+    await raise(concept._id, '2027-02', 1200000);
+    await issueMonths(['2027-04']);
+    await raise(concept._id, '2027-02', 1500000);
+    const second = await ChargeConcept.findOne({ ...base(), kind: 'retroactive', startsOn: '2027-05' }).lean();
+    const mine = second.retroactiveFor.filter((e) => String(e.unitId) === String(ctx.units[0]._id)).map(({ period, amount }) => ({ period, amount }));
+    // February and March were 100.000 + 20.000 of the first retroactive; April already 120.000
+    expect(mine).toEqual([{ period: '2027-02', amount: 30000 }, { period: '2027-03', amount: 30000 }, { period: '2027-04', amount: 30000 }]);
+    expect(second.rates[0].unitAmounts.find((e) => String(e.unitId) === String(ctx.units[0]._id)).amount).toBe(90000);
+  });
+
   it('two issues at the same time leave one charge per unit and concept', async () => {
     await administration();
     await administration({ name: 'Fondo de imprevistos', kind: 'contingency_fund', earlyPayment: null, rates: [{ from: '2027-01', amountMode: 'coefficient', totalBudget: 10000 }] });
