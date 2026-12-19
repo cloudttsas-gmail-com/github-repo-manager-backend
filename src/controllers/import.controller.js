@@ -13,6 +13,8 @@ import UserCompany from '../models/UserCompany.js';
 import { stageLabel } from '../services/legalFollowUp.service.js';
 import { pauseForImport } from '../services/importReview.service.js';
 import { recordImportIssues } from '../services/importIssues.service.js';
+import { saveImportSnapshot } from '../services/importSnapshot.service.js';
+import { rememberProjectData } from '../services/importAnonymize.service.js';
 import { ISSUE_KINDS } from '../models/ImportIssue.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
@@ -164,7 +166,7 @@ const NO_CONTRACT_STATUSES = ['DISPONIBLE', 'SIN REGISTRO'];
  * sale (FIRMADO), as before. CONTRATO (singular) is not a state: it is often a Si/No column.
  * @returns {{ lotStatus, contractStatus: string|null, error?: string }}
  */
-const parseSaleState = (row) => {
+export const parseSaleState = (row) => {
   const legacy = getValMulti(row, 'CONTRATOS', 'ESTADO CONTRATO', 'ESTADO')?.toString().trim();
   const lotState = getVal(row, 'ESTADO DEL LOTE');
   if (!isBlank(lotState)) {
@@ -188,7 +190,7 @@ const parseSaleState = (row) => {
 };
 
 /** The buyer's data of a row (phones N1, N2 or the general one). */
-const clientDataOf = (row) => {
+export const clientDataOf = (row) => {
   const phoneN1 = getValMulti(row, 'TELEFONO N1', 'Teléfono N1', 'Telefono N1')?.toString().trim();
   const phoneN2 = getValMulti(row, 'TELEFONO N2', 'Teléfono N2', 'Telefono N2')?.toString().trim();
   const phoneGeneral = getValMulti(row, 'TELEFONO', 'Teléfono', 'Telefono')?.toString().trim();
@@ -210,7 +212,7 @@ const clientDataOf = (row) => {
  * The contract's data of a row. Values are exact (never rounded). Columns that older templates do not
  * have are only written when present, so they don't overwrite what the contract already has.
  */
-const contractDataOf = (row) => {
+export const contractDataOf = (row) => {
   const siigo2024Raw = getValMulti(row, 'RECAUDO REPORTADO EN SIIGO 2024', 'RECAUDADO SIIGO 2024');
   const siigo2025Raw = getValMulti(row, 'RECAUDO REPORTADO EN SIIGO 2025', 'RECAUDADO SIIGO 2025');
   const revisadoPorRaw = getValMulti(row, 'REVISADO POR');
@@ -355,6 +357,8 @@ export const importExcel = async (req, res) => {
         await logAudit(req, {
           action: 'IMPORT_PORTFOLIO', module: 'IMPORT', targetId: req.user.companyId, details: { file: fileName, rowsProcessed, clientsCreated, lotsCreated, contractsCreated },
         });
+        // A file imported as it comes is real data: the wizard no longer takes this project for one of tests
+        await rememberProjectData(req.user, { data: 'real' });
       }
       return answer;
     };
@@ -388,10 +392,19 @@ export const importCorrectedRow = (req, { rowData, rowNumber, fileName }) => {
 };
 
 /**
- * Imports a workbook into the active project (see importExcel). `firstRow` is the number of the first
- * data row in the original file. Returns { status, body }: the answer of the request.
+ * Imports the workbook the import wizard built from a client's own file (importNormalize.service.js).
+ * `rowNumbers` says which row of that file each row of the workbook comes from, so every message
+ * names the row the person sees in their spreadsheet.
  */
-async function importWorkbook(req, { workbook, fileName, dryRun = false, createClientsWithoutName = true, pauseNotices = true, firstRow = 2 }) {
+export const importPreparedWorkbook = (req, { workbook, rowNumbers, fileName, dryRun = false, pauseNotices = true }) => (
+  importWorkbook(req, { workbook, rowNumbers, fileName, dryRun, pauseNotices }));
+
+/**
+ * Imports a workbook into the active project (see importExcel). `firstRow` is the number of the first
+ * data row in the original file; `rowNumbers`, when the rows are not consecutive there, the number of
+ * each one. Returns { status, body }: the answer of the request.
+ */
+async function importWorkbook(req, { workbook, fileName, dryRun = false, createClientsWithoutName = true, pauseNotices = true, firstRow = 2, rowNumbers }) {
   const { tenantId, companyId } = req.user;
   const company = await Company.findById(companyId).select('name propertyType');
   if (!company) {
@@ -511,7 +524,11 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
   // For the review of the import: the lot of each row, who the file says bought it, and the rows left out
   const readRows = new Map();
   // The row as [header, value] pairs, to finish it in «Revisión de datos» without going back to the file
-  const rowDataOf = (rowNum) => Object.entries(data[rowNum - firstRow] || {}).filter(([, value]) => !isBlank(value));
+  const rowNumberOf = (i) => rowNumbers?.[i] ?? firstRow + i;
+  const rowIndex = new Map(data.map((_, i) => [rowNumberOf(i), i]));
+  const rowDataOf = (rowNum) => Object.entries(data[rowIndex.get(rowNum)] || {}).filter(([, value]) => !isBlank(value));
+  // The rows that get in, by unit: the photo the next file of the project is compared with
+  const importedRows = [];
   const fileBuyers = [];
   const specialIssues = [];
   const leaveOut = (kind, rowNum, message, extra = {}) => {
@@ -524,7 +541,7 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
   // Process each row of the Excel file
   for (let i = 0; i < data.length; i++) {
     const row = data[i];
-    const rowNum = firstRow + i;
+    const rowNum = rowNumberOf(i);
     const excelRowId = getValMulti(row, 'No.', '#') || rowNum;
 
     try {
@@ -619,6 +636,7 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
             'el lote quedó Vendido, pero sin comprador ni contrato: no traía cédula ni pagos');
         }
         summary.rowsProcessed++;
+        importedRows.push({ row: rowNum, unitKey: unitKey || lotKey });
         continue;
       }
 
@@ -707,6 +725,7 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
       }
 
       summary.rowsProcessed++;
+      importedRows.push({ row: rowNum, unitKey: unitKey || lotKey });
     } catch (err) {
       console.error(`Error processing row ${rowNum}:`, stackForLog(err));
       errors.push(`Fila ${rowNum}: ${err.message}`);
@@ -796,6 +815,15 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
     console.error('[IMPORT] The issues of the file were not saved:', errorForLog(issuesError));
   }
 
+  // The photo of what got in, for the next file of the project. The import is already saved: a failure here only loses the photo
+  try {
+    await saveImportSnapshot({
+      tenantId, companyId, file: fileName, importedAt, actor: actorOf(req), rows: importedRows.map((r) => ({ ...r, cells: rowDataOf(r.row) })),
+    });
+  } catch (snapshotError) {
+    console.error('[IMPORT] The photo of the imported rows was not saved:', errorForLog(snapshotError));
+  }
+
   return {
     status: 200,
     body: {
@@ -810,6 +838,194 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
   };
 }
 
+/** What was collected before Operix and reported in Siigo, per year: read by the import, written by the export and the template */
+const SIIGO_HEADERS = ['RECAUDADO SIIGO 2024', 'RECAUDADO SIIGO 2025'];
+
+/**
+ * The portfolio of a project as the rows of the Operix template: one per unit, with the sale in force,
+ * its buyer and what was paid on each quota. `regularColumns` is how many CUOTA # columns it has ('all': every quota).
+ * Used by the export and by the export in the client's own format (importClientExport.service.js).
+ */
+export const portfolioExportTable = async ({ tenantId, companyId }, { regularColumns = 30 } = {}) => {
+  const company = await Company.findById(companyId).select('propertyType');
+  const companyPropertyType = normalizePropertyType(company?.propertyType);
+  const identityColumns = {
+    lotes: ['', 'ETAPA', 'MANZANA', 'LOTE'],
+    casas: ['', 'ETAPA', 'MANZANA', 'CASA'],
+    apartamentos: ['', 'ETAPA', 'TORRE', 'PISO', 'APARTAMENTO'],
+    locales: ['', 'ETAPA', 'LOCAL'],
+  }[companyPropertyType] || ['', 'ETAPA', 'MANZANA', 'LOTE'];
+  const identityValuesOf = (lot) => {
+    if (companyPropertyType === 'apartamentos') return ['', emptyIfEmpty(lot.stage), emptyIfEmpty(lot.tower), emptyIfEmpty(lot.floor), emptyIfEmpty(lot.lotNumber)];
+    if (companyPropertyType === 'locales') return ['', emptyIfEmpty(lot.stage), emptyIfEmpty(lot.lotNumber)];
+    return ['', emptyIfEmpty(lot.stage), emptyIfEmpty(lot.manzana), emptyIfEmpty(lot.lotNumber)];
+  };
+
+  // 1. Fetch all Lots
+  const lots = await Lot.find({ tenantId, companyId, isDeleted: { $ne: true } })
+    .populate({
+      path: 'reservationBy',
+      select: 'name idNumber phone phones email address expeditionPlace behavior excelRowId'
+    })
+    .lean();
+  
+
+  // 2. Fetch all Contracts to map to lots
+  // The sale in force of each lot; terminated contracts are not exported as its buyer
+  const contracts = await Contract.find({ tenantId, companyId, status: { $ne: 'TERMINADO' } })
+    .populate('client')
+    .lean();
+  
+  const contractMap = {};
+  contracts.forEach(c => {
+    if (c.lot) contractMap[c.lot.toString()] = c;
+  });
+  // CEDULA ASESOR: the cédula of the team member the contract is linked to (never stored on the contract)
+  const sellerIds = [...new Set(contracts.map((c) => c.sellerId && String(c.sellerId)).filter(Boolean))];
+  const sellerDocuments = new Map((await User.find({ _id: { $in: sellerIds }, tenantId }).select('documentNumber').lean())
+    .map((u) => [String(u._id), u.documentNumber || '']));
+
+  // 3. Fetch all Quotas to map to contracts
+  const contractIds = contracts.map(c => c._id);
+  const allQuotas = await Quota.find({ contract: { $in: contractIds } })
+    .sort({ type: 1, number: 1 })
+    .lean();
+  
+  const quotaMap = {};
+  allQuotas.forEach(q => {
+    const cid = q.contract.toString();
+    if (!quotaMap[cid]) quotaMap[cid] = [];
+    quotaMap[cid].push(q);
+  });
+  // As many CUOTA INICIAL columns as the contract with the most (at least 3, as before)
+  const initialColumns = Math.max(3, ...allQuotas.filter((q) => q.type === 'inicial').map((q) => q.number || 0));
+  // 'all': as many CUOTA # columns as the contract with the most quotas
+  const regularCount = regularColumns === 'all' ? Math.max(30, ...allQuotas.filter((q) => q.type === 'normal').map((q) => q.number || 0)) : regularColumns;
+  // What was paid on a quota, exact: the import reads these columns as paid amounts
+  const paidOf = (q) => (q ? (q.amountPaid > 0 ? q.amountPaid : (q.status === 'pagado' ? q.value || 0 : 0)) : 0);
+
+  // 4. Prepare data for Excel
+  const exportData = [];
+  const lotOfRow = new Map();
+  
+  // Helpers
+  const emptyIfZero = (val) => (val === 0 || val === null || val === undefined ? '' : val);
+  const emptyIfEmpty = (val) => (val === null || val === undefined ? '' : val);
+  // Real date cells (day first in Excel), so the file imports back to the same days
+  const formatDate = (date) => excelDateSerial(date) ?? '';
+
+  for (const lot of lots) {
+    const contract = contractMap[lot._id.toString()];
+    const quotas = contract ? (quotaMap[contract._id.toString()] || []) : [];
+    const client = contract?.client || lot.reservationBy;
+    
+    const initialQuotas = quotas.filter((q) => q.type === 'inicial');
+    const regularQuotas = quotas.filter((q) => q.type === 'normal');
+    
+    const totalRecaudado = quotas.reduce((sum, q) => sum + paidOf(q), 0);
+      
+    const totalPorRecaudar = contract 
+      ? Math.max(0, (contract.totalValue || 0) - totalRecaudado)
+      : 0;
+      
+    const percentageRecaudo = (contract && contract.totalValue > 0)
+      ? ((totalRecaudado / contract.totalValue) * 100).toFixed(2)
+      : 0;
+      
+    const valorM2 = (lot.area && lot.area > 0)
+      ? Math.round(((contract?.totalValue || lot.price || 0) / lot.area) * 100) / 100
+      : '';
+
+    // Create row as an array for AOA (Array of Arrays)
+    const rowArr = [
+      ...identityValuesOf(lot),
+      contract ? formatDate(contract.contractDate) : '',
+      emptyIfZero(lot.area),
+      contract ? (contract.status || 'FIRMADO') : 'DISPONIBLE', // CONTRATOS
+      contract ? ({ firmado: 'Si', sin_firmar: 'No' }[contract.legalStatus] || '') : '', // CONTRATO FIRMADO
+      contract ? emptyIfEmpty(contract.appendix) : '',
+      contract ? emptyIfEmpty(contract.negotiation) : '',
+      emptyIfZero(lot.price), // PRECIO LOTE
+      contract ? emptyIfZero(contract.totalValue) : emptyIfZero(lot.price),
+      valorM2,
+      contract ? emptyIfEmpty(contract.commercial) : '',
+      contract?.sellerId ? sellerDocuments.get(String(contract.sellerId)) || '' : '', // CEDULA ASESOR
+      emptyIfEmpty(client?.idNumber),
+      emptyIfEmpty(client?.expeditionPlace),
+      emptyIfEmpty(client?.name),
+      emptyIfEmpty(client?.address),
+      emptyIfEmpty(client?.email),
+      client?.phones?.[0] || emptyIfEmpty(client?.phone),
+      client?.phones?.[1] || '',
+      contract ? emptyIfZero(contract.installmentsCount) : '', // NUMERO DE CUOTAS 
+      contract ? formatDate(contract.startDate) : '',
+      contract ? emptyIfZero(contract.installmentValue) : '',
+      contract ? emptyIfZero(contract.paymentDay) : '',
+      contract ? emptyIfEmpty(contract.bonus) : '',
+      contract ? emptyIfZero(contract.bonusValue) : '',
+      contract ? emptyIfZero(contract.initialQuotasCount || initialQuotas.length) : '', // # CUOTA INICIAL
+    ];
+
+    // Add Initial Quotas (1 to N) with METODO DE PAGO: what was paid on each
+    for (let j = 1; j <= initialColumns; j++) {
+      const q = initialQuotas.find((iq) => iq.number === j);
+      rowArr.push(emptyIfZero(paidOf(q)));
+      rowArr.push(paidOf(q) ? q?.paymentMethod || '' : '');
+    }
+
+    const totalInitialPaid = initialQuotas.reduce((sum, q) => sum + paidOf(q), 0);
+    rowArr.push(emptyIfZero(totalInitialPaid)); // CUOTA INICIAL CONSOLIDADA
+    rowArr.push(''); // METODO DE PAGO (Consolidado)
+
+    // Add Regular Quotas (#1 to #30) with METODO DE PAGO
+    for (let j = 1; j <= regularCount; j++) {
+      const q = regularQuotas.find((rq) => rq.number === j);
+      rowArr.push(emptyIfZero(paidOf(q)));
+      rowArr.push(paidOf(q) ? q?.paymentMethod || '' : '');
+    }
+
+    // Add trailing fields
+    rowArr.push(
+      contract ? emptyIfZero(totalRecaudado) : '', // RECAUDADO
+      contract ? emptyIfZero(totalPorRecaudar) : '', // POR RECAUDAR
+      contract ? `${percentageRecaudo}%` : '', // % RECAUDO
+      contract ? emptyIfZero(contract.recaudadoSiigo2024) : '', // RECAUDADO SIIGO 2024
+      contract ? emptyIfZero(contract.recaudadoSiigo2025) : '', // RECAUDADO SIIGO 2025
+      emptyIfEmpty(client?.behavior),
+      contract ? emptyIfEmpty(contract.juridicalRequirement) : '',
+      contract ? stageLabel(contract.legalFollowUp?.stage) : '', // ETAPA JURIDICA
+      contract?.pazYSalvo ? (contract.pazYSalvo.issued ? 'PAZ Y SALVO' : 'No') : '', // PAZ Y SALVO
+      contract?.pazYSalvo?.issued && contract.pazYSalvo.date ? formatDate(contract.pazYSalvo.date) : '', // FECHA PAZ Y SALVO
+      contract ? emptyIfEmpty(contract.observations) : (lot.status !== 'disponible' ? emptyIfEmpty(lot.reservationDetails) : ''),
+    );
+
+    exportData.push(rowArr);
+    lotOfRow.set(rowArr, lot);
+  }
+  
+  // Sort by Etapa, Manzana, Torre/Piso y Unidad
+  const sortKeyOf = (row) => row.slice(1, identityColumns.length).map((x) => String(x === undefined || x === null ? '' : x)).join('|');
+  exportData.sort((a, b) => sortKeyOf(a).localeCompare(sortKeyOf(b), undefined, { numeric: true }));
+
+  // Define the headers exactly as requested
+  const headers = [
+    ...identityColumns, 'FECHA CONTRATO (SELECCIONAR)', 'AREA TOTAL', 'CONTRATOS', 'CONTRATO FIRMADO', 'OTRO SI', 'NEGOCIACIÓN', 'PRECIO LOTE', 'VALOR TOTAL', 'VALOR M2', 'ASESOR', 'CEDULA ASESOR', 'CEDULA', 'LUGAR DE EXPEDICIÓN', 'NOMBRE', 'DIRECCIÓN', 'CORREO ELECTRONICO', 'TELEFONO N1', 'TELEFONO N2', 'NUMERO DE CUOTAS ', 'FECHA INICIO CUOTAS', 'VALOR CUOTA', 'DIA DE PAGO', 'BONO', 'VALOR BONO', '# CUOTA INICIAL',
+  ];
+  for (let j = 1; j <= initialColumns; j++) {
+    headers.push(`CUOTA INICIAL ${j}`, 'METODO DE PAGO');
+  }
+  headers.push('CUOTA INICIAL CONSOLIDADA', 'METODO DE PAGO');
+  for (let j = 1; j <= regularCount; j++) {
+    headers.push(`CUOTA #${j}`, 'METODO DE PAGO');
+  }
+  headers.push(
+    'RECAUDADO', 'POR RECAUDAR', '% RECAUDO', ...SIIGO_HEADERS, 'Comportamiento Cliente', 'Proceso Juridico', 'ETAPA JURIDICA', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'OBSERVACIONES',
+  );
+
+  // `lots`: the unit of each row, in the order of the rows (the state of a reserved unit is not in its row)
+  return { headers, rows: exportData, lots: exportData.map((row) => lotOfRow.get(row)) };
+};
+
 /**
  * Exports all data from the database to an Excel file
  * @param {Object} req - Express request
@@ -819,176 +1035,7 @@ export const exportExcel = async (req, res) => {
   try {
     const { tenantId, companyId } = req.user;
     console.log(`--- Iniciando Exportación Excel (Todos los lotes): Tenant ${tenantId}, Company ${companyId} ---`);
-
-    const company = await Company.findById(companyId).select('propertyType');
-    const companyPropertyType = normalizePropertyType(company?.propertyType);
-    const identityColumns = {
-      lotes: ['', 'ETAPA', 'MANZANA', 'LOTE'],
-      casas: ['', 'ETAPA', 'MANZANA', 'CASA'],
-      apartamentos: ['', 'ETAPA', 'TORRE', 'PISO', 'APARTAMENTO'],
-      locales: ['', 'ETAPA', 'LOCAL'],
-    }[companyPropertyType] || ['', 'ETAPA', 'MANZANA', 'LOTE'];
-    const identityValuesOf = (lot) => {
-      if (companyPropertyType === 'apartamentos') return ['', emptyIfEmpty(lot.stage), emptyIfEmpty(lot.tower), emptyIfEmpty(lot.floor), emptyIfEmpty(lot.lotNumber)];
-      if (companyPropertyType === 'locales') return ['', emptyIfEmpty(lot.stage), emptyIfEmpty(lot.lotNumber)];
-      return ['', emptyIfEmpty(lot.stage), emptyIfEmpty(lot.manzana), emptyIfEmpty(lot.lotNumber)];
-    };
-
-    // 1. Fetch all Lots
-    const lots = await Lot.find({ tenantId, companyId, isDeleted: { $ne: true } })
-      .populate({
-        path: 'reservationBy',
-        select: 'name idNumber phone phones email address expeditionPlace behavior excelRowId'
-      })
-      .lean();
-    
-    console.log(`Lotes encontrados: ${lots.length}`);
-
-    // 2. Fetch all Contracts to map to lots
-    // The sale in force of each lot; terminated contracts are not exported as its buyer
-    const contracts = await Contract.find({ tenantId, companyId, status: { $ne: 'TERMINADO' } })
-      .populate('client')
-      .lean();
-    
-    const contractMap = {};
-    contracts.forEach(c => {
-      if (c.lot) contractMap[c.lot.toString()] = c;
-    });
-    // CEDULA ASESOR: the cédula of the team member the contract is linked to (never stored on the contract)
-    const sellerIds = [...new Set(contracts.map((c) => c.sellerId && String(c.sellerId)).filter(Boolean))];
-    const sellerDocuments = new Map((await User.find({ _id: { $in: sellerIds }, tenantId }).select('documentNumber').lean())
-      .map((u) => [String(u._id), u.documentNumber || '']));
-
-    // 3. Fetch all Quotas to map to contracts
-    const contractIds = contracts.map(c => c._id);
-    const allQuotas = await Quota.find({ contract: { $in: contractIds } })
-      .sort({ type: 1, number: 1 })
-      .lean();
-    
-    const quotaMap = {};
-    allQuotas.forEach(q => {
-      const cid = q.contract.toString();
-      if (!quotaMap[cid]) quotaMap[cid] = [];
-      quotaMap[cid].push(q);
-    });
-    // As many CUOTA INICIAL columns as the contract with the most (at least 3, as before)
-    const initialColumns = Math.max(3, ...allQuotas.filter((q) => q.type === 'inicial').map((q) => q.number || 0));
-    // What was paid on a quota, exact: the import reads these columns as paid amounts
-    const paidOf = (q) => (q ? (q.amountPaid > 0 ? q.amountPaid : (q.status === 'pagado' ? q.value || 0 : 0)) : 0);
-
-    // 4. Prepare data for Excel
-    const exportData = [];
-    
-    // Helpers
-    const emptyIfZero = (val) => (val === 0 || val === null || val === undefined ? '' : val);
-    const emptyIfEmpty = (val) => (val === null || val === undefined ? '' : val);
-    // Real date cells (day first in Excel), so the file imports back to the same days
-    const formatDate = (date) => excelDateSerial(date) ?? '';
-
-    for (const lot of lots) {
-      const contract = contractMap[lot._id.toString()];
-      const quotas = contract ? (quotaMap[contract._id.toString()] || []) : [];
-      const client = contract?.client || lot.reservationBy;
-      
-      const initialQuotas = quotas.filter((q) => q.type === 'inicial');
-      const regularQuotas = quotas.filter((q) => q.type === 'normal');
-      
-      const totalRecaudado = quotas.reduce((sum, q) => sum + paidOf(q), 0);
-        
-      const totalPorRecaudar = contract 
-        ? Math.max(0, (contract.totalValue || 0) - totalRecaudado)
-        : 0;
-        
-      const percentageRecaudo = (contract && contract.totalValue > 0)
-        ? ((totalRecaudado / contract.totalValue) * 100).toFixed(2)
-        : 0;
-        
-      const valorM2 = (lot.area && lot.area > 0)
-        ? Math.round(((contract?.totalValue || lot.price || 0) / lot.area) * 100) / 100
-        : '';
-
-      // Create row as an array for AOA (Array of Arrays)
-      const rowArr = [
-        ...identityValuesOf(lot),
-        contract ? formatDate(contract.contractDate) : '',
-        emptyIfZero(lot.area),
-        contract ? (contract.status || 'FIRMADO') : 'DISPONIBLE', // CONTRATOS
-        contract ? ({ firmado: 'Si', sin_firmar: 'No' }[contract.legalStatus] || '') : '', // CONTRATO FIRMADO
-        contract ? emptyIfEmpty(contract.appendix) : '',
-        contract ? emptyIfEmpty(contract.negotiation) : '',
-        emptyIfZero(lot.price), // PRECIO LOTE
-        contract ? emptyIfZero(contract.totalValue) : emptyIfZero(lot.price),
-        valorM2,
-        contract ? emptyIfEmpty(contract.commercial) : '',
-        contract?.sellerId ? sellerDocuments.get(String(contract.sellerId)) || '' : '', // CEDULA ASESOR
-        emptyIfEmpty(client?.idNumber),
-        emptyIfEmpty(client?.expeditionPlace),
-        emptyIfEmpty(client?.name),
-        emptyIfEmpty(client?.address),
-        emptyIfEmpty(client?.email),
-        client?.phones?.[0] || emptyIfEmpty(client?.phone),
-        client?.phones?.[1] || '',
-        contract ? emptyIfZero(contract.installmentsCount) : '', // NUMERO DE CUOTAS 
-        contract ? formatDate(contract.startDate) : '',
-        contract ? emptyIfZero(contract.installmentValue) : '',
-        contract ? emptyIfZero(contract.paymentDay) : '',
-        contract ? emptyIfEmpty(contract.bonus) : '',
-        contract ? emptyIfZero(contract.bonusValue) : '',
-        contract ? emptyIfZero(contract.initialQuotasCount || initialQuotas.length) : '', // # CUOTA INICIAL
-      ];
-
-      // Add Initial Quotas (1 to N) with METODO DE PAGO: what was paid on each
-      for (let j = 1; j <= initialColumns; j++) {
-        const q = initialQuotas.find((iq) => iq.number === j);
-        rowArr.push(emptyIfZero(paidOf(q)));
-        rowArr.push(paidOf(q) ? q?.paymentMethod || '' : '');
-      }
-
-      const totalInitialPaid = initialQuotas.reduce((sum, q) => sum + paidOf(q), 0);
-      rowArr.push(emptyIfZero(totalInitialPaid)); // CUOTA INICIAL CONSOLIDADA
-      rowArr.push(''); // METODO DE PAGO (Consolidado)
-
-      // Add Regular Quotas (#1 to #30) with METODO DE PAGO
-      for (let j = 1; j <= 30; j++) {
-        const q = regularQuotas.find((rq) => rq.number === j);
-        rowArr.push(emptyIfZero(paidOf(q)));
-        rowArr.push(paidOf(q) ? q?.paymentMethod || '' : '');
-      }
-
-      // Add trailing fields
-      rowArr.push(
-        contract ? emptyIfZero(totalRecaudado) : '', // RECAUDADO
-        contract ? emptyIfZero(totalPorRecaudar) : '', // POR RECAUDAR
-        contract ? `${percentageRecaudo}%` : '', // % RECAUDO
-        emptyIfEmpty(client?.behavior),
-        contract ? emptyIfEmpty(contract.juridicalRequirement) : '',
-        contract ? stageLabel(contract.legalFollowUp?.stage) : '', // ETAPA JURIDICA
-        contract?.pazYSalvo ? (contract.pazYSalvo.issued ? 'PAZ Y SALVO' : 'No') : '', // PAZ Y SALVO
-        contract?.pazYSalvo?.issued && contract.pazYSalvo.date ? formatDate(contract.pazYSalvo.date) : '', // FECHA PAZ Y SALVO
-        contract ? emptyIfEmpty(contract.observations) : (lot.status !== 'disponible' ? emptyIfEmpty(lot.reservationDetails) : ''),
-      );
-
-      exportData.push(rowArr);
-    }
-    
-    // Sort by Etapa, Manzana, Torre/Piso y Unidad
-    const sortKeyOf = (row) => row.slice(1, identityColumns.length).map((x) => String(x === undefined || x === null ? '' : x)).join('|');
-    exportData.sort((a, b) => sortKeyOf(a).localeCompare(sortKeyOf(b), undefined, { numeric: true }));
-
-    // Define the headers exactly as requested
-    const headers = [
-      ...identityColumns, 'FECHA CONTRATO (SELECCIONAR)', 'AREA TOTAL', 'CONTRATOS', 'CONTRATO FIRMADO', 'OTRO SI', 'NEGOCIACIÓN', 'PRECIO LOTE', 'VALOR TOTAL', 'VALOR M2', 'ASESOR', 'CEDULA ASESOR', 'CEDULA', 'LUGAR DE EXPEDICIÓN', 'NOMBRE', 'DIRECCIÓN', 'CORREO ELECTRONICO', 'TELEFONO N1', 'TELEFONO N2', 'NUMERO DE CUOTAS ', 'FECHA INICIO CUOTAS', 'VALOR CUOTA', 'DIA DE PAGO', 'BONO', 'VALOR BONO', '# CUOTA INICIAL',
-    ];
-    for (let j = 1; j <= initialColumns; j++) {
-      headers.push(`CUOTA INICIAL ${j}`, 'METODO DE PAGO');
-    }
-    headers.push('CUOTA INICIAL CONSOLIDADA', 'METODO DE PAGO');
-    for (let j = 1; j <= 30; j++) {
-      headers.push(`CUOTA #${j}`, 'METODO DE PAGO');
-    }
-    headers.push(
-      'RECAUDADO', 'POR RECAUDAR', '% RECAUDO', 'Comportamiento Cliente', 'Proceso Juridico', 'ETAPA JURIDICA', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'OBSERVACIONES',
-    );
+    const { headers, rows: exportData } = await portfolioExportTable({ tenantId, companyId });
 
     // 3. Create workbook and sheet
     console.log('Generando archivo XLSX con todos los lotes...');
@@ -1039,7 +1086,7 @@ const portfolioTemplateHeaders = (identityColumns) => {
   for (let j = 1; j <= TEMPLATE_INITIAL_QUOTAS; j++) headers.push(`CUOTA INICIAL ${j}`, 'METODO DE PAGO');
   headers.push('CUOTA INICIAL CONSOLIDADA', 'METODO DE PAGO');
   for (let j = 1; j <= 30; j++) headers.push(`CUOTA #${j}`, 'METODO DE PAGO');
-  const trailing = ['RECAUDADO', 'POR RECAUDAR', '% RECAUDO', 'Comportamiento Cliente', 'Proceso Juridico', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'OBSERVACIONES'];
+  const trailing = ['RECAUDADO', 'POR RECAUDAR', '% RECAUDO', ...SIIGO_HEADERS, 'Comportamiento Cliente', 'Proceso Juridico', 'PAZ Y SALVO', 'FECHA PAZ Y SALVO', 'OBSERVACIONES'];
   return [...headers, ...trailing];
 };
 
@@ -1422,6 +1469,7 @@ export const updateColumnsFromFile = async (req, res, next) => {
     const result = await applyColumnUpdate({
       plan, tenantId, companyId, columns: options.columns, clearEmpty: options.clearEmpty, fileName: req.file.originalname, req,
     });
+    if (result.contractsChanged) await rememberProjectData(req.user, { data: 'real' });
     return res.status(200).json({
       success: true,
       message: result.contractsChanged ? `Se actualizaron ${result.contractsChanged} contratos` : 'No había cambios para guardar',
