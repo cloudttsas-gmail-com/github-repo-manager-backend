@@ -382,7 +382,7 @@ describe('Complex charge concepts', () => {
     expect(preview.body.data.lines.find((l) => l.unitId === String(ctx.u1._id))).toMatchObject({ before: 400000, after: 0 });
     expect(preview.body.data.warnings.map((w) => w.code)).toContain('SCOPE_NARROWED');
     expect((await ChargeConcept.findById(created._id).lean()).scope.excludedUnitIds).toHaveLength(0);
-    const done = await put(`/concepts/${created._id}`, { ...change, confirm: true, expectedLastFrom: '2027-01' });
+    const done = await put(`/concepts/${created._id}`, { ...change, confirm: true, expectedVersion: preview.body.data.version });
     expect(done.body.data.confirmed).toBe(true);
     expect((await ChargeConcept.findById(created._id).lean()).scope.excludedUnitIds).toHaveLength(1);
     // A name alone saves at once
@@ -397,6 +397,23 @@ describe('Complex charge concepts', () => {
     expect(raise.body.data.warnings.map((w) => w.code)).toContain('EXTRAORDINARY_70');
   });
 
+  it('refuses a confirmation when the concept changed in any way after the preview', async () => {
+    const created = (await post('/concepts', admin())).body.data.concept;
+    const raise = { from: '2027-02', change: { mode: 'percent', value: 10 } };
+    const preview = await post(`/concepts/${created._id}/increase`, raise);
+    // Someone else excludes a unit meanwhile: the last rate is the same, the concept is not
+    const otherPreview = await put(`/concepts/${created._id}`, { scope: { excludedUnitIds: [String(ctx.u1._id)] } });
+    const other = await put(`/concepts/${created._id}`, { scope: { excludedUnitIds: [String(ctx.u1._id)] }, confirm: true, expectedVersion: otherPreview.body.data.version });
+    expect(other.body.data.confirmed).toBe(true);
+    const stale = await post(`/concepts/${created._id}/increase`, { ...raise, confirm: true, expectedVersion: preview.body.data.version });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.body.message).toBe('El cobro cambió mientras lo revisabas. Vuelve a revisar');
+    expect((await ChargeConcept.findById(created._id).lean()).rates).toHaveLength(1);
+    // A second confirm of the same PUT preview is stale too
+    const again = await put(`/concepts/${created._id}`, { scope: {}, confirm: true, expectedVersion: otherPreview.body.data.version });
+    expect(again.statusCode).toBe(409);
+  });
+
   it('keeps the amounts of an extraordinary in installments and of a one-time concept', async () => {
     const extra = (await post('/concepts', admin({ name: 'Fachada', kind: 'extraordinary', recurrence: 'installments', installments: 6 }))).body.data.concept;
     const res = await put(`/concepts/${extra._id}`, { totalBudget: 2000000, from: '2027-03' });
@@ -404,6 +421,9 @@ describe('Complex charge concepts', () => {
     expect(res.body.message).toBe('Una cuota extraordinaria no se aumenta; crea otra');
     const once = (await post('/concepts', admin({ name: 'Pintura', kind: 'other', recurrence: 'once' }))).body.data.concept;
     expect((await post(`/concepts/${once._id}/increase`, { from: '2027-03', change: { mode: 'percent', value: 10 } })).statusCode).toBe(400);
+    const put400 = await put(`/concepts/${once._id}`, { totalBudget: 2000000, from: '2027-03' });
+    expect(put400.statusCode).toBe(400);
+    expect(put400.body.message).toBe('Un cobro de una sola vez no se aumenta; crea otro');
   });
 
   it('warns EXTRAORDINARY_70 against the ordinary month', async () => {
@@ -421,10 +441,10 @@ describe('Complex charge concepts', () => {
     const change = { totalBudget: 1200000, from: '2027-04', name: 'Administración 2027' };
     const preview = await put(`/concepts/${created._id}`, change);
     expect(preview.statusCode).toBe(200);
-    expect(preview.body.data).toMatchObject({ confirmed: false, lastFrom: '2027-01', total: { before: 1000000, after: 1200000 } });
+    expect(preview.body.data).toMatchObject({ confirmed: false, version: created.updatedAt, total: { before: 1000000, after: 1200000 } });
     expect((await ChargeConcept.findById(created._id).lean()).rates).toHaveLength(1);
     expect((await put(`/concepts/${created._id}`, { ...change, confirm: true })).statusCode).toBe(409);
-    const res = await put(`/concepts/${created._id}`, { ...change, confirm: true, expectedLastFrom: '2027-01' });
+    const res = await put(`/concepts/${created._id}`, { ...change, confirm: true, expectedVersion: preview.body.data.version });
     expect(res.statusCode).toBe(200);
     expect(res.body.data.confirmed).toBe(true);
     expect(res.body.data.concept.name).toBe('Administración 2027');
@@ -461,16 +481,16 @@ describe('Complex charge concepts', () => {
     expect(dry.body.data.lines.find((l) => l.unitId === String(ctx.u2._id))).toMatchObject({ before: 600000, after: 660000 });
     expect((await ChargeConcept.findById(created._id).lean()).rates).toHaveLength(1);
 
-    expect(dry.body.data).toMatchObject({ confirmed: false, lastFrom: '2027-01' });
+    expect(dry.body.data).toMatchObject({ confirmed: false, version: created.updatedAt });
     // Without confirm it is only a preview; a confirmation needs the preview's last rate
     const plainCall = await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'percent', value: 10 } });
     expect(plainCall.body.data.confirmed).toBe(false);
-    const stale = await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'percent', value: 10 }, confirm: true, expectedLastFrom: '2026-12' });
+    const stale = await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'percent', value: 10 }, confirm: true, expectedVersion: '2000-01-01T00:00:00.000Z' });
     expect(stale.statusCode).toBe(409);
     expect(stale.body.message).toBe('El cobro cambió mientras lo revisabas. Vuelve a revisar');
     expect((await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'percent', value: 10 }, confirm: true })).statusCode).toBe(409);
     expect((await ChargeConcept.findById(created._id).lean()).rates).toHaveLength(1);
-    const done = await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'percent', value: 10 }, confirm: true, expectedLastFrom: '2027-01' });
+    const done = await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'percent', value: 10 }, confirm: true, expectedVersion: dry.body.data.version });
     expect(done.statusCode).toBe(200);
     expect(done.body.data.retroactive).toHaveLength(1);
     const saved = await ChargeConcept.findById(created._id).lean();
