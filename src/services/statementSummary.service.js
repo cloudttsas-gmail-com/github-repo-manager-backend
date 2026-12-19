@@ -72,7 +72,7 @@ export const QUOTA_STATE_LABELS = {
 export const quotaLabel = (q) => {
   if (q.concept && QUOTA_CONCEPT_LABELS[q.concept]) return QUOTA_CONCEPT_LABELS[q.concept];
   if (q.type === 'inicial') return Number(q.number) === 0 ? 'Separación' : `Cuota inicial ${q.number}`;
-  return `Cuota ${q.number}`;
+  return q.special ? `Cuota ${q.number} (especial)` : `Cuota ${q.number}`;
 };
 
 export const lotLabel = (lot) => {
