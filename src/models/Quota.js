@@ -56,6 +56,16 @@ const quotaSchema = new mongoose.Schema({
   // contract's value: a difference is never spread among them
   special: { type: Boolean, default: undefined },
   specialNote: { type: String, trim: true },
+  // «Corregir valor pagado»: each hand correction of amountPaid, with who made it and why
+  paidAmountCorrections: [{
+    _id: false,
+    from: Number,
+    to: Number,
+    reason: { type: String, trim: true },
+    by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    byName: String,
+    at: { type: Date, default: Date.now },
+  }],
 }, { timestamps: true });
 
 quotaSchema.index({ tenantId: 1, companyId: 1 });

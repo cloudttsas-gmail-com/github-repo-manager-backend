@@ -31,6 +31,9 @@ export const PERMISSIONS = {
   PAGOS_RECEIPT: 'PAGOS_RECEIPT',
   PAGOS_PORTAL: 'PAGOS_PORTAL',
   PAGOS_EDIT: 'PAGOS_EDIT', // Correct an approved payment
+  // Correct by hand the paid amount of one quota. Only the superadmin for now; a role gets it by
+  // adding it to its list below
+  CUOTAS_EDIT_PAID: 'CUOTAS_EDIT_PAID',
 
   // CONTRATOS (legal state, initial deadline extension, otrosí)
   CONTRATOS_LEGAL: 'CONTRATOS_LEGAL',
@@ -89,15 +92,15 @@ export const ROLE_PERMISSIONS = {
   superadmin: Object.values(PERMISSIONS),
   
   tenant_admin: [
-    ...Object.values(PERMISSIONS).filter(p => ![PERMISSIONS.CONFIG_SUPER, PERMISSIONS.SYSTEM_LOGS].includes(p))
+    ...Object.values(PERMISSIONS).filter(p => ![PERMISSIONS.CONFIG_SUPER, PERMISSIONS.SYSTEM_LOGS, PERMISSIONS.CUOTAS_EDIT_PAID].includes(p))
   ],
 
   company_admin: [
-    ...Object.values(PERMISSIONS).filter(p => ![PERMISSIONS.CONFIG_SUPER, PERMISSIONS.SYSTEM_LOGS].includes(p))
+    ...Object.values(PERMISSIONS).filter(p => ![PERMISSIONS.CONFIG_SUPER, PERMISSIONS.SYSTEM_LOGS, PERMISSIONS.CUOTAS_EDIT_PAID].includes(p))
   ],
 
   administrador: [
-    ...Object.values(PERMISSIONS).filter(p => ![PERMISSIONS.CONFIG_SUPER, PERMISSIONS.SYSTEM_LOGS].includes(p))
+    ...Object.values(PERMISSIONS).filter(p => ![PERMISSIONS.CONFIG_SUPER, PERMISSIONS.SYSTEM_LOGS, PERMISSIONS.CUOTAS_EDIT_PAID].includes(p))
   ],
 
   gerente: [
