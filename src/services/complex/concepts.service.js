@@ -15,7 +15,13 @@ import { amountsFor, rateFor, unitsInScope } from './chargeAmounts.service.js';
 
 export const EQUAL_AMOUNT_MESSAGE = 'La ley reparte la administración por coeficiente. Confirma que así lo aprobó la asamblea';
 
+export const SCOPE_NARROWED_MESSAGE = 'Este cobro de administración no incluye a todas las unidades. Confirma que así lo aprobó la asamblea';
+export const CHANGED_MESSAGE = 'El cobro cambió mientras lo revisabas. Vuelve a revisar';
+
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+const NARROWING_KEYS = ['blocks', 'unitTypes', 'unitIds', 'excludedUnitIds'];
+// Changes that move amounts: they are previewed first and saved only with `confirm: true`
+const AMOUNT_CHANGE_KEYS = ['scope', 'unitQuantities', 'roundTo'];
 const RATE_KEYS = ['amountMode', 'totalBudget', 'equalAmount', 'unitPrice', 'groupBy', 'groupAmounts', 'unitAmounts'];
 // Set when the concept is created; a different way of charging is another concept
 const FIXED_KEYS = ['kind', 'recurrence', 'installments', 'startsOn'];
@@ -76,15 +82,22 @@ export const conceptWarnings = (conceptDoc, units, context = {}) => {
     if (!allSame) warnings.push({ code: 'EQUAL_AMOUNT', message: EQUAL_AMOUNT_MESSAGE });
   }
 
-  if (rate.amountMode === 'coefficient') {
-    const sum = inScope.reduce((total, u) => total + (typeof u.coefficient === 'number' ? u.coefficient : 0), 0);
+  // The coefficients of the whole complex (every active billable unit), whatever this concept's scope
+  if (concept.kind === 'ordinary' && rate.amountMode === 'coefficient') {
+    const sum = unitsInScope({ scope: {} }, units)
+      .reduce((total, u) => total + (typeof u.coefficient === 'number' ? u.coefficient : 0), 0);
     if (sum > 0 && Math.abs(sum - 100) > 0.01) {
       warnings.push({
         code: 'COEFFICIENTS_NOT_100',
         sum: Math.round(sum * 1e6) / 1e6,
-        message: `Los coeficientes de los apartamentos de este cobro suman ${percentText(sum)} %, no 100 %`,
+        message: `Los coeficientes del conjunto suman ${percentText(sum)} %, no 100 %`,
       });
     }
+  }
+
+  const scope = concept.scope || {};
+  if (concept.kind === 'ordinary' && NARROWING_KEYS.some((key) => listOf(scope[key]).length)) {
+    warnings.push({ code: 'SCOPE_NARROWED', message: SCOPE_NARROWED_MESSAGE });
   }
 
   const { missing } = amountsFor({ ...concept, active: true }, period, units);
@@ -115,38 +128,67 @@ export const conceptWarnings = (conceptDoc, units, context = {}) => {
 
 /**
  * Compares the charges already issued from the new rate's month with what the new rate charges:
- * `{ retroactive: [{ unitId, amount, periods }], decreases: [...] }`. Voided charges and months before
- * the rate are left out; a unit that would pay less never gets a retroactive, it goes to decreases.
+ * `{ retroactive: [{ unitId, amount, periods }], decreases: [...], skipped: [{ unitId, label, reason, periods }] }`.
+ *
+ * `charges` (what issuedChargesOf gives) holds two kinds of charge, voided ones always left out:
+ * - the concept's own: `{ unitId, conceptId, period, amount, status }`;
+ * - retroactives already charged for it: `{ unitId, conceptId, sourceConceptId, status,
+ *   retroactiveFor: [{ period, amount }] }`, the difference charged for each month.
+ * A month's effective amount is its own charge plus the retroactive differences charged for that
+ * month, so a second raise only asks for what the first one did not. Months before the rate are left
+ * out; a unit that would pay less never gets a retroactive, it goes to decreases. Units that are now
+ * inactive, out of the concept or without a value go to skipped.
  */
 export const issuedDifferences = (conceptDoc, newRate, charges, units) => {
   const concept = plain(conceptDoc);
   const raised = { ...everyMonth(concept), rates: [...listOf(concept.rates).filter((r) => r.from < newRate.from), newRate] };
   const order = unitsInScope(raised, units).map(idOf);
   const inScope = new Set(order);
+  const unitsById = new Map(units.map((u) => [idOf(u), u]));
   const byPeriod = new Map();
   const amountsOf = (period) => {
     if (!byPeriod.has(period)) byPeriod.set(period, amountsFor(raised, period, units));
     return byPeriod.get(period);
   };
 
+  const live = listOf(charges).filter((c) => c && c.status !== 'voided');
+  const ofConcept = (value) => !concept._id || idOf(value) === idOf(concept._id);
+  const charged = new Map();
+  live.filter((c) => c.sourceConceptId && ofConcept(c.sourceConceptId)).forEach((retro) => {
+    listOf(retro.retroactiveFor).forEach(({ period, amount }) => {
+      const key = `${idOf(retro.unitId)}|${period}`;
+      charged.set(key, (charged.get(key) || 0) + (amount || 0));
+    });
+  });
+
   const ups = new Map();
   const downs = new Map();
-  const add = (map, unitId, amount, period) => {
-    const entry = map.get(idOf(unitId)) || { unitId, amount: 0, periods: [] };
+  const skips = new Map();
+  const add = (map, unitId, amount, period, extra = {}) => {
+    const entry = map.get(idOf(unitId)) || { unitId, ...extra, amount: 0, periods: [] };
     entry.amount += amount;
     entry.periods.push(period);
     map.set(idOf(unitId), entry);
   };
-  listOf(charges)
-    .filter((c) => c.status !== 'voided' && c.period >= newRate.from)
-    .filter((c) => !c.conceptId || !concept._id || idOf(c.conceptId) === idOf(concept._id))
+  live
+    .filter((c) => !c.sourceConceptId && (!c.conceptId || ofConcept(c.conceptId)) && c.period >= newRate.from)
     .forEach((charge) => {
       const uid = idOf(charge.unitId);
       const result = amountsOf(charge.period);
       const line = result.lines.find((l) => idOf(l.unitId) === uid);
-      // Out of the concept now, or without a value: nothing to compare with
-      if (!line && (!inScope.has(uid) || result.missing.some((m) => idOf(m) === uid))) return;
-      const difference = (line ? line.amount : 0) - (charge.amount || 0);
+      if (!line) {
+        const unit = unitsById.get(uid);
+        let reason = null;
+        if (!unit || unit.status !== 'active') reason = 'inactive';
+        else if (!inScope.has(uid)) reason = 'out_of_scope';
+        else if (result.missing.some((m) => idOf(m) === uid)) reason = 'missing';
+        if (reason) {
+          add(skips, charge.unitId, 0, charge.period, { label: unit ? unitLabel(unit) : '', reason });
+          return;
+        }
+      }
+      const effective = (charge.amount || 0) + (charged.get(`${uid}|${charge.period}`) || 0);
+      const difference = (line ? line.amount : 0) - effective;
       if (difference > 0) add(ups, charge.unitId, difference, charge.period);
       if (difference < 0) add(downs, charge.unitId, -difference, charge.period);
     });
@@ -154,7 +196,11 @@ export const issuedDifferences = (conceptDoc, newRate, charges, units) => {
   const sorted = (map) => [...map.values()]
     .map((e) => ({ ...e, periods: [...e.periods].sort() }))
     .sort((a, b) => order.indexOf(idOf(a.unitId)) - order.indexOf(idOf(b.unitId)));
-  return { retroactive: sorted(ups), decreases: sorted(downs) };
+  return {
+    retroactive: sorted(ups),
+    decreases: sorted(downs),
+    skipped: sorted(skips).map(({ unitId, label, reason, periods }) => ({ unitId, label, reason, periods })),
+  };
 };
 
 /** What each unit owes for the months already issued that the new rate charges more. */
@@ -187,8 +233,9 @@ const checkUnitIds = (ids, units) => {
 
 /**
  * The new rate of a raise from `from`, based on the rate in force that month. `change.mode`: budget
- * (new coefficient budget), percent (all five modes), amount (adds pesos to each unit's amount, not
- * by coefficient) or manual (`unitAmounts`; the units not written keep what they pay).
+ * (new coefficient budget), percent (all five modes), amount (adds pesos to the same amount, to
+ * each group's or unit's amount, or to the price of each one by quantity; not by coefficient) or
+ * manual (`unitAmounts`; the units not written keep what they pay).
  */
 export const raisedRate = (conceptDoc, from, change = {}, units = []) => {
   const concept = plain(conceptDoc);
@@ -412,28 +459,37 @@ export const findConcept = async (user, id, session) => {
 };
 
 /**
- * What the active administration charges a month: the coefficient budget when it is monthly by
- * coefficient, otherwise the total of the month's lines. Several ordinary concepts add up.
+ * What the administration charges a month: the active ordinary concepts that charge every month and
+ * are in force that month (started, not ended). The coefficient budget when it is by coefficient,
+ * otherwise the total of the month's lines. Several ordinary concepts add up.
  */
 export const ordinaryMonthlyTotal = async (user, period, units, session) => {
-  const ordinary = await ChargeConcept.find({ ...scopeOf(user), kind: 'ordinary', active: true }).session(session || null).lean();
-  return ordinary.reduce((sum, concept) => {
-    const month = period && period >= concept.startsOn ? period : concept.startsOn;
-    const rate = rateFor(concept, month);
-    if (!rate) return sum;
-    if (rate.amountMode === 'coefficient' && concept.recurrence === 'monthly') return sum + (rate.totalBudget || 0);
-    return sum + amountsFor(everyMonth(concept), month, units).total;
-  }, 0);
+  const month = period || currentMonth();
+  const ordinary = await ChargeConcept.find({ ...scopeOf(user), kind: 'ordinary', active: true, recurrence: 'monthly' })
+    .session(session || null).lean();
+  return ordinary
+    .filter((concept) => concept.startsOn <= month && (!concept.endsOn || concept.endsOn >= month))
+    .reduce((sum, concept) => {
+      const rate = rateFor(concept, month);
+      if (!rate) return sum;
+      if (rate.amountMode === 'coefficient') return sum + (rate.totalBudget || 0);
+      return sum + amountsFor(concept, month, units).total;
+    }, 0);
 };
 
-/** The charges already issued of a concept from a month: `[{ unitId, conceptId, period, amount, status }]`. */
+/**
+ * The charges issued for a concept that a raise from `fromPeriod` compares with (see
+ * issuedDifferences): its own charges from that month, and every retroactive charged for it
+ * (`sourceConceptId` = the concept, with `retroactiveFor: [{ period, amount }]`). Voided ones may
+ * come; they are left out there. Until charges exist there is no source and it gives [].
+ */
 let issuedChargesSource = null;
 export const setIssuedChargesSource = (fn) => { issuedChargesSource = fn; };
 export const issuedChargesOf = async (scope, conceptId, fromPeriod) => (issuedChargesSource ? issuedChargesSource(scope, conceptId, fromPeriod) : []);
 
-const warningsOf = async (user, concept, units, session) => conceptWarnings(concept, units, {
-  period: concept.startsOn,
-  ordinaryMonthlyTotal: concept.kind === 'extraordinary' ? await ordinaryMonthlyTotal(user, concept.startsOn, units, session) : 0,
+const warningsOf = async (user, concept, units, session, period = concept.startsOn) => conceptWarnings(concept, units, {
+  period,
+  ordinaryMonthlyTotal: concept.kind === 'extraordinary' ? await ordinaryMonthlyTotal(user, period, units, session) : 0,
 });
 
 const buildConcept = (user, body, units) => {
@@ -448,10 +504,31 @@ const withLabels = (lines, units) => {
   return lines.map((l) => ({ ...l, label: byId.has(idOf(l.unitId)) ? unitLabel(byId.get(idOf(l.unitId))) : '' }));
 };
 
+/** What each unit pays in a month before and after a change: `{ lines: [{ unitId, label, before, after }], total }`. */
+const compareMonth = (before, after, period, units) => {
+  const old = amountsFor(everyMonth(before), period, units);
+  const now = amountsFor(everyMonth(after), period, units);
+  const beforeOf = new Map(old.lines.map((l) => [idOf(l.unitId), l.amount]));
+  const afterOf = new Map(now.lines.map((l) => [idOf(l.unitId), l.amount]));
+  const lines = units
+    .filter((u) => beforeOf.has(idOf(u)) || afterOf.has(idOf(u)))
+    .sort((a, b) => String(a.block ?? '').localeCompare(String(b.block ?? ''), 'en', { numeric: true })
+      || String(a.number ?? '').localeCompare(String(b.number ?? ''), 'en', { numeric: true }))
+    .map((u) => ({ unitId: u._id, before: beforeOf.get(idOf(u)) ?? 0, after: afterOf.get(idOf(u)) ?? 0 }));
+  return { lines: withLabels(lines, units), total: { before: old.total, after: now.total } };
+};
+
+const lastFromOf = (concept) => listOf(concept.rates).reduce((max, r) => (r.from > max ? r.from : max), '');
+
+/** A confirmation must come from a preview of the concept as it is now. */
+const checkUnchanged = (lastFrom, expectedLastFrom) => {
+  if (expectedLastFrom !== lastFrom) throw new AppError(CHANGED_MESSAGE, 409);
+};
+
 /**
  * What a new concept would charge in its first month, without saving it. A contingency fund without
- * amounts gets a proposal: 1 % of a year of administration (`proposedBudget`), charged in twelve
- * months when it is monthly; the user may change it.
+ * amounts gets a proposal: 1 % of a year of administration (`proposedBudget`); a monthly fund charges
+ * 1 % of the administration's month. The user may change it.
  */
 export const previewConcept = async (user, body) => {
   const units = await unitsOf(user);
@@ -463,7 +540,7 @@ export const previewConcept = async (user, body) => {
     if (ordinary > 0) {
       proposedBudget = Math.round((ordinary * 12) / 100);
       const monthly = (request.recurrence ?? 'monthly') === 'monthly';
-      request = { ...request, amountMode: 'coefficient', totalBudget: monthly ? Math.round(proposedBudget / 12) : proposedBudget };
+      request = { ...request, amountMode: 'coefficient', totalBudget: monthly ? Math.round(ordinary / 100) : proposedBudget };
     }
   }
   const concept = await validated(buildConcept(user, request, units));
@@ -497,7 +574,10 @@ export const createConcept = async (user, body, session) => {
 /**
  * Changes a concept. Amounts never change in place: they come with `from` and are added as a new
  * rate, so the months already issued keep theirs. Kind, recurrence, installments and start are
- * fixed. A concept is never deleted; `active: false` stops it.
+ * fixed, and an extraordinary in installments keeps its amounts. A concept is never deleted;
+ * `active: false` stops it. Changes that move amounts (a new rate, scope, quantities, rounding) are
+ * only previewed (`confirmed: false`) unless they come with `confirm: true` and the `expectedLastFrom`
+ * of that preview (`lastFrom`).
  */
 export const updateConcept = async (user, id, body = {}, session) => {
   const concept = await findConcept(user, id, session);
@@ -505,11 +585,15 @@ export const updateConcept = async (user, id, body = {}, session) => {
   FIXED_KEYS.forEach((key) => {
     if (has(body, key) && body[key] !== concept[key]) throw new AppError('Eso no se cambia en un cobro creado; crea otro', 400);
   });
+  const ratesChange = RATE_KEYS.some((key) => has(body, key));
+  if (ratesChange && concept.recurrence === 'installments') throw new AppError('Una cuota extraordinaria no se aumenta; crea otra', 409);
   const fields = readFields(body, units, { partial: true });
   const amounts = readRate(body, units);
+  const before = plain(concept);
+  const lastFrom = lastFromOf(before);
   let newRate = null;
   const last = listOf(concept.rates).reduce((max, r) => (!max || r.from > max.from ? r : max), null);
-  if (RATE_KEYS.some((key) => has(body, key))) {
+  if (ratesChange) {
     if (!has(body, 'from')) throw new AppError('Escribe desde qué mes rige el nuevo valor (AAAA-MM)', 400);
     checkFrom(concept, body.from);
     const base = !amounts.amountMode || amounts.amountMode === last.amountMode ? cleanRate(last) : {};
@@ -519,53 +603,58 @@ export const updateConcept = async (user, id, body = {}, session) => {
   concept.set(fields);
   if (newRate) concept.rates.push(newRate);
   await validated(concept);
-  await concept.save({ session });
+
+  const movesAmounts = ratesChange || AMOUNT_CHANGE_KEYS.some((key) => has(body, key));
+  const after = plain(concept);
+  const period = newRate?.from ?? (currentMonth() > concept.startsOn ? currentMonth() : concept.startsOn);
   const differences = newRate
-    ? issuedDifferences(concept, newRate, await issuedChargesOf(scopeOf(user), concept._id, newRate.from), units)
-    : { retroactive: [], decreases: [] };
-  return { concept, newRate, ...differences, warnings: await warningsOf(user, concept, units, session) };
+    ? issuedDifferences(after, newRate, await issuedChargesOf(scopeOf(user), concept._id, newRate.from), units)
+    : { retroactive: [], decreases: [], skipped: [] };
+  const result = {
+    newRate,
+    lastFrom,
+    period,
+    ...(movesAmounts ? compareMonth(before, after, period, units) : {}),
+    ...differences,
+    warnings: await warningsOf(user, after, units, session, period),
+  };
+  if (movesAmounts && body.confirm !== true) return { confirmed: false, concept: after, ...result };
+  if (movesAmounts) checkUnchanged(lastFrom, body.expectedLastFrom);
+  await concept.save({ session });
+  return { confirmed: true, concept, ...result };
 };
 
 /**
- * Raises a concept from a month (`{ from, change, dryRun }`): the new rate, what each unit pays
- * before and after, the retroactive of the months already issued and the units that would pay less.
- * With `dryRun` nothing is saved; otherwise the rate is added.
+ * Raises a concept from a month (`{ from, change, confirm, expectedLastFrom }`): the new rate, what
+ * each unit pays before and after, the retroactive of the months already issued, the units that would
+ * pay less and the charged units left out. It is only a preview (`confirmed: false`) unless it comes
+ * with `confirm: true` and the `expectedLastFrom` of that preview (`lastFrom`); then the rate is added.
  */
 export const raiseConcept = async (user, id, body = {}, session) => {
   const concept = await findConcept(user, id, session);
   if (concept.recurrence === 'installments') throw new AppError('Una cuota extraordinaria no se aumenta; crea otra', 409);
+  if (concept.recurrence === 'once') throw new AppError('Un cobro de una sola vez no se aumenta; crea otro', 400);
   checkFrom(concept, body.from);
   const units = await unitsOf(user, session);
   const newRate = raisedRate(concept, body.from, body.change, units);
   checkAmounts(newRate, concept.unitQuantities);
 
   const current = plain(concept);
+  const lastFrom = lastFromOf(current);
   const raised = { ...current, rates: [...current.rates, newRate] };
-  const before = amountsFor(everyMonth(current), body.from, units);
-  const after = amountsFor(everyMonth(raised), body.from, units);
-  const beforeOf = new Map(before.lines.map((l) => [idOf(l.unitId), l.amount]));
-  const afterOf = new Map(after.lines.map((l) => [idOf(l.unitId), l.amount]));
-  const lines = withLabels(unitsInScope(raised, units)
-    .filter((u) => beforeOf.has(idOf(u)) || afterOf.has(idOf(u)))
-    .map((u) => ({ unitId: u._id, before: beforeOf.get(idOf(u)) ?? 0, after: afterOf.get(idOf(u)) ?? 0 })), units);
   const issued = await issuedChargesOf(scopeOf(user), concept._id, body.from);
-  const { retroactive, decreases } = issuedDifferences(concept, newRate, issued, units);
-
-  const dryRun = body.dryRun === true || body.dryRun === 'true';
-  if (!dryRun) {
-    concept.rates.push(newRate);
-    await validated(concept);
-    await concept.save({ session });
-  }
-  return {
-    dryRun,
+  const result = {
     newRate,
+    lastFrom,
     period: body.from,
-    lines,
-    total: { before: before.total, after: after.total },
-    retroactive,
-    decreases,
-    warnings: conceptWarnings(raised, units, { period: body.from }),
-    concept: dryRun ? null : concept,
+    ...compareMonth(current, raised, body.from, units),
+    ...issuedDifferences(current, newRate, issued, units),
+    warnings: await warningsOf(user, raised, units, session, body.from),
   };
+  if (body.confirm !== true) return { confirmed: false, concept: null, ...result };
+  checkUnchanged(lastFrom, body.expectedLastFrom);
+  concept.rates.push(newRate);
+  await validated(concept);
+  await concept.save({ session });
+  return { confirmed: true, concept, ...result };
 };

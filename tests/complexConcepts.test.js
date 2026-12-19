@@ -13,7 +13,7 @@ import ChargeConcept from '../src/models/ChargeConcept.js';
 import AuditLog from '../src/models/AuditLog.js';
 import { generateAccessToken } from '../src/utils/jwt.js';
 import {
-  conceptWarnings, retroactiveLines, issuedDifferences, raisedRate, EQUAL_AMOUNT_MESSAGE, setIssuedChargesSource,
+  conceptWarnings, retroactiveLines, issuedDifferences, raisedRate, EQUAL_AMOUNT_MESSAGE, SCOPE_NARROWED_MESSAGE, setIssuedChargesSource,
 } from '../src/services/complex/concepts.service.js';
 
 const EQUAL_TEXT = 'La ley reparte la administración por coeficiente. Confirma que así lo aprobó la asamblea';
@@ -77,6 +77,20 @@ describe('concept warnings', () => {
     expect(warning.message).toMatch(/^6 apartamentos/);
     expect(warning.message).toContain('A-102');
     expect(warning.message).not.toContain('A-107');
+  });
+
+  it('checks the coefficients of the whole complex, only for the administration, and warns a narrowed scope', () => {
+    const units = [unit({ block: 'A', number: '101', coefficient: 40 }), unit({ block: 'B', number: '101', coefficient: 60 })];
+    const towerA = concept({ scope: { blocks: ['A'] } });
+    const warnings = conceptWarnings(towerA, units);
+    expect(codes(warnings)).toEqual(['SCOPE_NARROWED']);
+    expect(warnings[0].message).toBe(SCOPE_NARROWED_MESSAGE);
+    expect(codes(conceptWarnings(concept({ scope: { excludedUnitIds: [units[1]._id] } }), units))).toEqual(['SCOPE_NARROWED']);
+    expect(codes(conceptWarnings(concept(), units))).toEqual([]);
+    // Other kinds by coefficient: no sum warning, no scope warning
+    const short = [unit({ number: '101', coefficient: 40 })];
+    expect(codes(conceptWarnings(concept({ kind: 'parking', scope: { blocks: ['A'] } }), short))).toEqual([]);
+    expect(codes(conceptWarnings(concept(), short))).toEqual(['COEFFICIENTS_NOT_100']);
   });
 
   it('warns EXTRAORDINARY_70 when the extraordinary goes over four times the ordinary month', () => {
@@ -161,6 +175,55 @@ describe('retroactive', () => {
     expect(retroactive).toEqual([{ unitId: u1._id, amount: 100000, periods: ['2027-01'] }]);
     expect(decreases).toEqual([{ unitId: u2._id, amount: 50000, periods: ['2027-01'] }]);
   });
+
+  it('a second raise compares with what was charged, retroactives included', () => {
+    const one = unit({ number: '101', coefficient: 100 });
+    const raisedOnce = concept({
+      startsOn: '2026-12',
+      rates: [{ from: '2026-12', amountMode: 'equal', equalAmount: 100000 }, { from: '2027-01', amountMode: 'equal', equalAmount: 110000 }],
+    });
+    const own = (period) => ({ unitId: one._id, conceptId: raisedOnce._id, period, amount: 100000, status: 'pending' });
+    // First raise (Jan → 110.000) confirmed in March: a retroactive of 10.000 for each of Jan, Feb and Mar
+    const firstRetro = {
+      unitId: one._id, conceptId: id(), sourceConceptId: raisedOnce._id, status: 'pending', periods: ['2027-01', '2027-02', '2027-03'],
+      retroactiveFor: [{ period: '2027-01', amount: 10000 }, { period: '2027-02', amount: 10000 }, { period: '2027-03', amount: 10000 }],
+    };
+    const voidedRetro = { ...firstRetro, status: 'voided' };
+    const charges = [own('2027-01'), own('2027-02'), own('2027-03'), firstRetro, voidedRetro];
+    // Second raise from Feb → 120.000: Feb and Mar 10.000 more each, Jan nothing new
+    const newRate = { from: '2027-02', amountMode: 'equal', equalAmount: 120000 };
+    expect(issuedDifferences(raisedOnce, newRate, charges, [one])).toEqual({
+      retroactive: [{ unitId: one._id, amount: 20000, periods: ['2027-02', '2027-03'] }], decreases: [], skipped: [],
+    });
+  });
+
+  it('gives the charged units now inactive or out of the concept as skipped', () => {
+    const gone = unit({ number: '103', coefficient: 10, status: 'inactive' });
+    const outside = unit({ block: 'B', number: '101', coefficient: 10 });
+    const towerA = { ...admin, scope: { blocks: ['A'] } };
+    const newRate = { from: '2027-01', amountMode: 'coefficient', totalBudget: 1100000 };
+    const charges = [charge(u1, '2027-01', 500000), charge(gone, '2027-01', 1), charge(outside, '2027-01', 1), charge(outside, '2027-02', 1)];
+    const { retroactive, skipped } = issuedDifferences(towerA, newRate, charges, [...units, gone, outside]);
+    expect(retroactive).toEqual([{ unitId: u1._id, amount: 50000, periods: ['2027-01'] }]);
+    expect(skipped).toEqual(expect.arrayContaining([
+      { unitId: gone._id, label: 'A-103', reason: 'inactive', periods: ['2027-01'] },
+      { unitId: outside._id, label: 'B-101', reason: 'out_of_scope', periods: ['2027-01', '2027-02'] },
+    ]));
+    expect(skipped).toHaveLength(2);
+  });
+});
+
+describe('concept model', () => {
+  it('keeps rates in order and from the start on', async () => {
+    const base = { tenantId: id(), companyId: id(), name: 'Administración', kind: 'ordinary', startsOn: '2027-01' };
+    const rate = (from) => ({ from, amountMode: 'equal', equalAmount: 1 });
+    // The check is a pre('validate') hook, so it runs on validate() (and save), not validateSync()
+    const errorsOf = (rates) => new ChargeConcept({ ...base, rates }).validate().then(() => ({}), (error) => error.errors);
+    expect(await errorsOf([rate('2027-01'), rate('2027-03')])).toEqual({});
+    expect((await errorsOf([rate('2026-12')]))['rates.0.from'].message).toBe('Un valor no puede regir antes de que empiece el cobro');
+    expect((await errorsOf([rate('2027-03'), rate('2027-03')]))['rates.1.from'].message).toBe('Cada valor debe regir después del anterior');
+    expect((await errorsOf([rate('2027-03'), rate('2027-02')]))['rates.1.from']).toBeDefined();
+  });
 });
 
 // Endpoints
@@ -202,7 +265,7 @@ describe('Complex charge concepts', () => {
     ctx.u2 = await PropertyUnit.create({ ...base, number: '102', coefficient: 60, unitType: 'B' });
     ctx.foreign = await PropertyUnit.create({ tenantId: other._id, companyId: ctx.otherCompany._id, block: 'A', number: '101', coefficient: 100 });
     setIssuedChargesSource(async (scope, conceptId, from) => issued
-      .filter((c) => String(c.conceptId) === String(conceptId) && c.period >= from));
+      .filter((c) => String(c.sourceConceptId) === String(conceptId) || (String(c.conceptId) === String(conceptId) && c.period >= from)));
   });
 
   afterAll(async () => {
@@ -298,6 +361,51 @@ describe('Complex charge concepts', () => {
     expect(changed.body.data.concept.rates[0].totalBudget).toBe(15000);
   });
 
+  it('proposes the monthly fund exactly, counting only the administration in force that month', async () => {
+    await post('/concepts', admin({ totalBudget: 1000049 }));
+    // Ended and one-time ordinary concepts are not the administration of 2027-01
+    await post('/concepts', admin({ name: 'Administración 2026', startsOn: '2026-01', endsOn: '2026-12', totalBudget: 5000000 }));
+    await post('/concepts', admin({ name: 'Ajuste', recurrence: 'once', totalBudget: 7000000 }));
+    const preview = await post('/concepts/preview', { name: 'Fondo de imprevistos', kind: 'contingency_fund', startsOn: '2027-01' });
+    // 1 % of 1.000.049 is 10.000 a month (a year's 120.006 / 12 would round to 10.001)
+    expect(preview.body.data.proposedBudget).toBe(120006);
+    expect(preview.body.data.rate.totalBudget).toBe(10000);
+    expect(preview.body.data.total).toBe(10000);
+  });
+
+  it('previews scope, quantity and rounding changes until they are confirmed', async () => {
+    const created = (await post('/concepts', admin())).body.data.concept;
+    const change = { scope: { excludedUnitIds: [String(ctx.u1._id)] } };
+    const preview = await put(`/concepts/${created._id}`, change);
+    expect(preview.statusCode).toBe(200);
+    expect(preview.body.data.confirmed).toBe(false);
+    expect(preview.body.data.lines.find((l) => l.unitId === String(ctx.u1._id))).toMatchObject({ before: 400000, after: 0 });
+    expect(preview.body.data.warnings.map((w) => w.code)).toContain('SCOPE_NARROWED');
+    expect((await ChargeConcept.findById(created._id).lean()).scope.excludedUnitIds).toHaveLength(0);
+    const done = await put(`/concepts/${created._id}`, { ...change, confirm: true, expectedLastFrom: '2027-01' });
+    expect(done.body.data.confirmed).toBe(true);
+    expect((await ChargeConcept.findById(created._id).lean()).scope.excludedUnitIds).toHaveLength(1);
+    // A name alone saves at once
+    expect((await put(`/concepts/${created._id}`, { name: 'Admin' })).body.data.confirmed).toBe(true);
+  });
+
+  it('warns EXTRAORDINARY_70 when a raise takes a monthly extraordinary over the line', async () => {
+    await post('/concepts', admin());
+    const extra = (await post('/concepts', admin({ name: 'Obras', kind: 'extraordinary', totalBudget: 500000, endsOn: '2027-06' }))).body;
+    expect(extra.data.warnings.map((w) => w.code)).not.toContain('EXTRAORDINARY_70');
+    const raise = await post(`/concepts/${extra.data.concept._id}/increase`, { from: '2027-02', change: { mode: 'budget', value: 1000000 } });
+    expect(raise.body.data.warnings.map((w) => w.code)).toContain('EXTRAORDINARY_70');
+  });
+
+  it('keeps the amounts of an extraordinary in installments and of a one-time concept', async () => {
+    const extra = (await post('/concepts', admin({ name: 'Fachada', kind: 'extraordinary', recurrence: 'installments', installments: 6 }))).body.data.concept;
+    const res = await put(`/concepts/${extra._id}`, { totalBudget: 2000000, from: '2027-03' });
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toBe('Una cuota extraordinaria no se aumenta; crea otra');
+    const once = (await post('/concepts', admin({ name: 'Pintura', kind: 'other', recurrence: 'once' }))).body.data.concept;
+    expect((await post(`/concepts/${once._id}/increase`, { from: '2027-03', change: { mode: 'percent', value: 10 } })).statusCode).toBe(400);
+  });
+
   it('warns EXTRAORDINARY_70 against the ordinary month', async () => {
     await post('/concepts', admin());
     const res = await post('/concepts/preview', admin({ name: 'Fachada', kind: 'extraordinary', recurrence: 'installments', installments: 6, totalBudget: 6000000 }));
@@ -310,8 +418,15 @@ describe('Complex charge concepts', () => {
     const created = (await post('/concepts', admin())).body.data.concept;
     const noFrom = await put(`/concepts/${created._id}`, { totalBudget: 1200000 });
     expect(noFrom.statusCode).toBe(400);
-    const res = await put(`/concepts/${created._id}`, { totalBudget: 1200000, from: '2027-04', name: 'Administración 2027' });
+    const change = { totalBudget: 1200000, from: '2027-04', name: 'Administración 2027' };
+    const preview = await put(`/concepts/${created._id}`, change);
+    expect(preview.statusCode).toBe(200);
+    expect(preview.body.data).toMatchObject({ confirmed: false, lastFrom: '2027-01', total: { before: 1000000, after: 1200000 } });
+    expect((await ChargeConcept.findById(created._id).lean()).rates).toHaveLength(1);
+    expect((await put(`/concepts/${created._id}`, { ...change, confirm: true })).statusCode).toBe(409);
+    const res = await put(`/concepts/${created._id}`, { ...change, confirm: true, expectedLastFrom: '2027-01' });
     expect(res.statusCode).toBe(200);
+    expect(res.body.data.confirmed).toBe(true);
     expect(res.body.data.concept.name).toBe('Administración 2027');
     expect(res.body.data.concept.rates.map((r) => [r.from, r.totalBudget])).toEqual([['2027-01', 1000000], ['2027-04', 1200000]]);
     for (const from of ['2027-04', '2027-02', '2026-12']) {
@@ -346,7 +461,16 @@ describe('Complex charge concepts', () => {
     expect(dry.body.data.lines.find((l) => l.unitId === String(ctx.u2._id))).toMatchObject({ before: 600000, after: 660000 });
     expect((await ChargeConcept.findById(created._id).lean()).rates).toHaveLength(1);
 
-    const done = await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'percent', value: 10 } });
+    expect(dry.body.data).toMatchObject({ confirmed: false, lastFrom: '2027-01' });
+    // Without confirm it is only a preview; a confirmation needs the preview's last rate
+    const plainCall = await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'percent', value: 10 } });
+    expect(plainCall.body.data.confirmed).toBe(false);
+    const stale = await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'percent', value: 10 }, confirm: true, expectedLastFrom: '2026-12' });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.body.message).toBe('El cobro cambió mientras lo revisabas. Vuelve a revisar');
+    expect((await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'percent', value: 10 }, confirm: true })).statusCode).toBe(409);
+    expect((await ChargeConcept.findById(created._id).lean()).rates).toHaveLength(1);
+    const done = await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'percent', value: 10 }, confirm: true, expectedLastFrom: '2027-01' });
     expect(done.statusCode).toBe(200);
     expect(done.body.data.retroactive).toHaveLength(1);
     const saved = await ChargeConcept.findById(created._id).lean();
