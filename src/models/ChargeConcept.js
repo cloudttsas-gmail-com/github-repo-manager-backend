@@ -136,14 +136,15 @@ chargeConceptSchema.pre('validate', function untilDayBeforeDueDay() {
   }
 });
 
-// Rates only grow: each one from the concept's start on, and strictly after the one before
+// Rates only grow: each one from the concept's start on, never before the one before. Two rates of the
+// same month are allowed (a later raise of that month); the last one appended rules
 chargeConceptSchema.pre('validate', function ratesInOrder() {
   (this.rates || []).forEach((rate, i) => {
     if (!rate?.from) return;
     if (this.startsOn && rate.from < this.startsOn) {
       this.invalidate(`rates.${i}.from`, 'Un valor no puede regir antes de que empiece el cobro', rate.from);
-    } else if (i > 0 && this.rates[i - 1]?.from && rate.from <= this.rates[i - 1].from) {
-      this.invalidate(`rates.${i}.from`, 'Cada valor debe regir después del anterior', rate.from);
+    } else if (i > 0 && this.rates[i - 1]?.from && rate.from < this.rates[i - 1].from) {
+      this.invalidate(`rates.${i}.from`, 'Un valor no puede regir antes del anterior', rate.from);
     }
   });
 });

@@ -22,6 +22,11 @@ const TIME_ZONE = 'America/Bogota';
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 export const MONTH_NAMES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+/** A 'YYYY-MM' month as messages say it: '2027-01' → 'enero de 2027'. Anything else comes back as is. */
+export const monthText = (period) => {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(String(period ?? ''));
+  return match ? `${MONTH_NAMES[Number(match[2]) - 1].toLowerCase()} de ${match[1]}` : String(period ?? '');
+};
 const MONTH_SHORT = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEPT', 'OCT', 'NOV', 'DIC'];
 
 /** YYYY-MM-DD of an instant in Bogotá. */
