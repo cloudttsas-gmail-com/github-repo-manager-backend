@@ -53,7 +53,7 @@ const header = async (doc, issuer, logo, title, subtitle) => {
       textLeft = LEFT;
     }
   }
-  doc.fillColor(INK).font('Helvetica-Bold').fontSize(12).text((issuer.name || '').toUpperCase(), textLeft, 42, { width: 300 - (textLeft - LEFT) });
+  doc.fillColor(INK).font('Helvetica-Bold').fontSize(12).text((issuer.name || '').toUpperCase(), textLeft, 42, { width: 300 - (textLeft - LEFT), height: 30, ellipsis: true });
   doc.font('Helvetica').fontSize(8.5).fillColor(GREY);
   [issuer.nit ? `NIT ${issuer.nit}` : '', issuer.address, issuer.phone ? `Tel. ${issuer.phone}` : '']
     .filter(Boolean).forEach((line) => doc.text(line, textLeft, undefined, { width: 300 - (textLeft - LEFT) }));
@@ -126,13 +126,22 @@ const footer = (doc) => {
     .text(`Generado con Operix (operix.com.co) el ${new Date().toLocaleString('es-CO', { timeZone: 'America/Bogota' })}`, LEFT, BOTTOM + 15, { width: WIDTH, align: 'center', lineBreak: false });
 };
 
+/** Runs `draw` on every page of the document (it buffers its pages). */
+const everyPage = (doc, draw) => {
+  const pages = doc.bufferedPageRange();
+  for (let i = pages.start; i < pages.start + pages.count; i += 1) {
+    doc.switchToPage(i);
+    draw();
+  }
+};
+
 const lineText = (line) => [line.conceptName, line.periodText].filter(Boolean).join(' · ');
 
 /** The PDF of a payment's receipt (paymentReceipt). */
 export const buildUnitReceiptPdf = async (data) => {
   const doc = newDoc(`Recibo de caja ${data.receiptNumber || ''}`.trim());
   const done = toBuffer(doc);
-  let y = await header(doc, data.issuer, data.logo, 'Recibo de caja', data.receiptNumber ? `No. ${data.receiptNumber}` : '');
+  let y = await header(doc, data.issuer, data.logo, 'Recibo de caja', data.receiptNumber ? `No. ${data.receiptNumber}` : 'Sin número');
   rule(doc, y - 8);
   y = facts(doc, y, [
     ['Recibimos de', data.person?.name || 'Sin contacto de cobro'],
@@ -162,7 +171,11 @@ export const buildUnitReceiptPdf = async (data) => {
     doc.font('Helvetica').fontSize(8).fillColor(GREY).text('El saldo a favor se aplicó después a:', LEFT, y);
     y = doc.y + 4;
     data.creditApplied.forEach((l) => {
-      doc.text(`${longDate(l.at)} · ${lineText(l)} · ${pesosText(l.total)}${l.discount ? ` (descuento ${pesosText(l.discount)})` : ''}`, LEFT + 10, y, { width: WIDTH - 10 });
+      if (y > BOTTOM - 20) {
+        doc.addPage();
+        y = 40;
+      }
+      doc.font('Helvetica').fontSize(8).fillColor(GREY).text(`${longDate(l.at)} · ${lineText(l)} · ${pesosText(l.total)}${l.discount ? ` (descuento ${pesosText(l.discount)})` : ''}`, LEFT + 10, y, { width: WIDTH - 10 });
       y = doc.y + 2;
     });
     y += 6;
@@ -186,9 +199,11 @@ export const buildUnitReceiptPdf = async (data) => {
   if (data.voided) {
     doc.font('Helvetica-Bold').fontSize(9).fillColor('#dc2626')
       .text(`ANULADO${data.reversedAt ? ` el ${longDate(data.reversedAt)}` : ''}${data.reverseReason ? `: ${data.reverseReason}` : ''}`, LEFT, y, { width: WIDTH });
-    voidedStamp(doc);
   }
-  footer(doc);
+  everyPage(doc, () => {
+    if (data.voided) voidedStamp(doc);
+    footer(doc);
+  });
   doc.end();
   return done;
 };
@@ -223,6 +238,10 @@ export const buildUnitStatementPdf = async (data) => {
     doc.font('Helvetica-Bold').fontSize(11).fillColor(INK).text(pesosText(value), LEFT + i * boxWidth + 10, y + 19, { width: boxWidth - 20 });
   });
   y += 50;
+  if (data.current.missingUsury) {
+    doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#b45309').text('Faltan tasas de usura: la mora puede estar incompleta', LEFT, y - 6, { width: WIDTH });
+    y += 10;
+  }
 
   const columns = [
     { label: 'Fecha', width: 110 },
@@ -254,11 +273,7 @@ export const buildUnitStatementPdf = async (data) => {
     'El saldo es el capital que se debe. Los intereses de mora se calculan a la fecha y se muestran aparte; el saldo a favor se aplica al siguiente cobro.',
     LEFT, y, { width: WIDTH },
   );
-  const pages = doc.bufferedPageRange();
-  for (let i = pages.start; i < pages.start + pages.count; i += 1) {
-    doc.switchToPage(i);
-    footer(doc);
-  }
+  everyPage(doc, () => footer(doc));
   doc.end();
   return done;
 };

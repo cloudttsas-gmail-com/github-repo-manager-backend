@@ -279,15 +279,32 @@ describe('Complex receipts and account statement', () => {
     expect((await get(`/payments/${res.body.data.payment._id}/receipt`, '&format=json', ctx.viewer)).statusCode).toBe(200);
   });
 
-  it('gives a number to a payment registered before receipts existed', async () => {
+  it('a payment without a number reads as such and the receipt never writes', async () => {
     const [unit] = ctx.units;
     const legacy = await UnitPayment.create({
       ...base(), unitId: unit._id, amount: 20000, paidAt: noon('2026-11-01'), creditRemaining: 20000,
     });
-    const first = await paymentReceipt(scope(), legacy._id);
-    expect(first.receiptNumber).toMatch(/^\d+$/);
-    const again = await paymentReceipt(scope(), legacy._id);
-    expect(again.receiptNumber).toBe(first.receiptNumber);
-    expect(first.credit).toBe(20000);
+    const receipt = await paymentReceipt(scope(), legacy._id);
+    expect(receipt.receiptNumber).toBeNull();
+    expect(receipt.credit).toBe(20000);
+    const pdf = await getPdf(`/payments/${legacy._id}/receipt`);
+    expect(pdf.statusCode).toBe(200);
+    expect((await UnitPayment.findById(legacy._id).lean()).receiptNumber).toBeNull();
+  });
+
+  it('warns when usury rates are missing, in the detail and the statement', async () => {
+    jest.spyOn(UsuryRate, 'find').mockReturnValue({ select: () => ({ lean: async () => [] }) });
+    await Company.updateOne({ _id: ctx.company._id }, { $set: { interestPolicy: { late: { enabled: true, rateMode: 'maxLegal', startsOn: 'dueDate' } } } });
+    const [unit] = ctx.units;
+    await charge(unit, { due: '2026-10-10' });
+    const detail = await get(`/units/${unit._id}`);
+    expect(detail.body.data).toMatchObject({ missingUsury: true });
+    const statement = await get(`/units/${unit._id}/statement`);
+    expect(statement.body.data.current).toMatchObject({ missingUsury: true, interestOwed: 0 });
+    const pdf = await getPdf(`/units/${unit._id}/statement`, '&format=pdf');
+    expect(pdf.statusCode).toBe(200);
+
+    await Company.updateOne({ _id: ctx.company._id }, { $unset: { interestPolicy: 1 } });
+    expect((await get(`/units/${unit._id}`)).body.data).toMatchObject({ missingUsury: false, staleUsury: false });
   });
 });
