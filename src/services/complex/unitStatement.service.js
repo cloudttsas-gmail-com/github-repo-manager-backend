@@ -9,10 +9,11 @@ import AppError from '../../utils/AppError.js';
 import { issuerOf } from '../../utils/agency.js';
 import { bogotaYmd, monthText } from '../../utils/dates.js';
 import { findUnit, scopeOf } from './units.service.js';
-import { unitLabel } from './concepts.service.js';
+import { unitLabel, unitName } from './concepts.service.js';
 import { openingBalanceChargesOf } from './billingRuns.service.js';
 import { chargeInterest, dayOf } from './chargeInterest.service.js';
 import { interestTerms } from './unitPayments.service.js';
+import { voidCheck } from './paymentAllocation.service.js';
 
 /**
  * What a unit of a residential complex owes and has paid: its standing (balance, overdue and credit,
@@ -137,7 +138,7 @@ const chargeDay = (charge) => {
   return created < due ? created : due;
 };
 
-const chargeRow = (charge, interest) => {
+const chargeRow = (charge, interest, payments) => {
   const voided = charge.status === 'voided';
   const pendingOpening = !!charge.pending;
   return {
@@ -158,7 +159,8 @@ const chargeRow = (charge, interest) => {
     status: charge.status,
     voidReason: charge.voidReason,
     pendingOpeningBalance: pendingOpening || undefined,
-    canVoid: !voided && !pendingOpening && !(charge.paidAmount > 0) && !(charge.interestPaid > 0) && !(charge.discountApplied > 0),
+    // The rule voidCharge applies: nothing applied, or only what the unit's credit paid (given back)
+    canVoid: !pendingOpening && voidCheck(charge, payments).voidable,
   };
 };
 
@@ -253,7 +255,7 @@ const movementsOf = (chargeRows, paymentRows) => {
 
 /**
  * The account statement of a unit: every charge (voided ones and the opening balance included, with
- * `canVoid` when nothing was paid nor discounted on it), every payment with its receipt and applied
+ * `canVoid` as voidCharge allows it: nothing applied, or only credit, which goes back), every payment with its receipt and applied
  * entries, and the movements with their running balance. `from`/`to` (YYYY-MM-DD, both included)
  * limit the charges, payments and movements; the balance before `from` is `openingBalance`. Without
  * them `totals.balance` is the unit's balance. `current` is the unit's standing today.
@@ -273,7 +275,7 @@ export const unitStatement = async (scope, unitId, query = {}) => {
   const voided = ledger.charges.filter((c) => c.status === 'voided');
   const allCharges = [...figures.live, ...voided];
   const chargeById = new Map(allCharges.map((c) => [idOf(c._id), c]));
-  const chargeRows = allCharges.map((c) => chargeRow(c, figures.interest))
+  const chargeRows = allCharges.map((c) => chargeRow(c, figures.interest, ledger.payments))
     .sort((a, b) => (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : 0));
   const paymentRows = ledger.payments.map((p) => paymentRow(p, chargeById));
   const all = movementsOf(chargeRows, paymentRows);
@@ -287,6 +289,7 @@ export const unitStatement = async (scope, unitId, query = {}) => {
   return {
     unitId: idOf(unit._id),
     unitLabel: unitLabel(unit),
+    unitName: unitName(unit),
     contact: contact ? { name: contact.name, idNumber: contact.idNumber || '' } : null,
     issuer: withoutLogo(issuer),
     from,
@@ -362,6 +365,7 @@ export const paymentReceipt = async (scope, paymentId) => {
     note: payment.note,
     unitId: idOf(payment.unitId),
     unitLabel: unit ? unitLabel(unit) : '',
+    unitName: unit ? unitName(unit) : '',
     person: person ? { name: person.name, idNumber: person.idNumber || '' } : null,
     issuer: withoutLogo(issuer),
     lines,

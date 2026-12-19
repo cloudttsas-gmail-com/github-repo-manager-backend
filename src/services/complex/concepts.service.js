@@ -48,6 +48,8 @@ const addMonths = (period, count) => {
 const currentMonth = () => bogotaYmd().slice(0, 7);
 
 export const unitLabel = (unit) => (unit.block ? `${unit.block}-${unit.number}` : String(unit.number));
+/** A unit as people read it, on screens, documents and messages: «A 101» (tower, space, number). */
+export const unitName = (unit) => (unit.block ? `${unit.block} ${unit.number}` : String(unit.number));
 
 const percentText = (value) => value.toLocaleString('es-CO', { maximumFractionDigits: 4 });
 
@@ -108,7 +110,7 @@ export const conceptWarnings = (conceptDoc, units, context = {}) => {
   const { missing } = amountsFor({ ...concept, active: true }, period, units);
   if (missing.length) {
     const byId = new Map(units.map((u) => [idOf(u), u]));
-    const labels = missing.map((m) => byId.get(idOf(m))).filter(Boolean).map(unitLabel);
+    const labels = missing.map((m) => byId.get(idOf(m))).filter(Boolean).map(unitName);
     const shown = labels.slice(0, MISSING_LABELS_SHOWN).join(', ');
     const more = missing.length > MISSING_LABELS_SHOWN ? ` y ${missing.length - MISSING_LABELS_SHOWN} más` : '';
     warnings.push({
@@ -188,7 +190,7 @@ export const issuedDifferences = (conceptDoc, newRate, charges, units) => {
         else if (!inScope.has(uid)) reason = 'out_of_scope';
         else if (result.missing.some((m) => idOf(m) === uid)) reason = 'missing';
         if (reason) {
-          add(skips, charge.unitId, 0, charge.period, { label: unit ? unitLabel(unit) : '', reason });
+          add(skips, charge.unitId, 0, charge.period, { label: unit ? unitName(unit) : '', reason });
           return;
         }
       }

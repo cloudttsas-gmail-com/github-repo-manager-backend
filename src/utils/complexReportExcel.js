@@ -1,5 +1,6 @@
 import XLSX from 'xlsx';
 import { fileDisposition } from '../services/statementSummary.service.js';
+import { longDate } from './dates.js';
 
 const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -30,9 +31,9 @@ const bookOf = (sheetName, sheet) => {
 export const buildOverdueWorkbook = (report) => {
   const keys = report.buckets.map((b) => b.key);
   return bookOf('Cartera por edades', sheetOf({
-    title: `Cartera vencida por edades al ${report.asOf}`,
+    title: `Cartera vencida por edades al ${longDate(report.asOf)}`,
     header: ['Apartamento', 'Contacto de cobro', ...report.buckets.map((b) => b.label), 'Total vencido'],
-    rows: report.rows.map((r) => [r.unitLabel, r.contactName, ...keys.map((k) => r[k]), r.total]),
+    rows: report.rows.map((r) => [r.unitName || r.unitLabel, r.contactName, ...keys.map((k) => r[k]), r.total]),
     total: ['Total', '', ...keys.map((k) => report.totals[k]), report.totals.total],
     money: [2, 3, 4, 5, 6],
     widths: [14, 32, 14, 14, 14, 16, 16],
@@ -41,9 +42,9 @@ export const buildOverdueWorkbook = (report) => {
 
 /** The collections of a range of days (collectionsReport) as an Excel workbook. */
 export const buildCollectionsWorkbook = (report) => bookOf('Recaudo', sheetOf({
-  title: `Recaudo del ${report.from} al ${report.to}`,
-  header: ['Recibo', 'Fecha de pago', 'Apartamento', 'Persona', 'Forma de pago', 'Valor', 'Capital', 'Interés', 'Saldo a favor'],
-  rows: report.rows.map((r) => [r.receiptNumber, r.paidAt, r.unitLabel, r.personName, r.methodLabel, r.amount, r.capital, r.interest, r.credit]),
+  title: `Recaudo del ${longDate(report.from)} al ${longDate(report.to)}`,
+  header: ['Recibo', 'Fecha de pago', 'Apartamento', 'Persona', 'Forma de pago', 'Valor', 'Cargos', 'Mora', 'Saldo a favor'],
+  rows: report.rows.map((r) => [r.receiptNumber, r.paidAt, r.unitName || r.unitLabel, r.personName, r.methodLabel, r.amount, r.capital, r.interest, r.credit]),
   total: ['Total', '', '', '', '', report.totals.amount, report.totals.capital, report.totals.interest, report.totals.credit],
   money: [5, 6, 7, 8],
   widths: [10, 13, 14, 32, 16, 14, 14, 12, 14],

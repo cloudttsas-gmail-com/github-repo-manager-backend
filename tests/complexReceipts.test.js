@@ -173,7 +173,7 @@ describe('Complex receipts and account statement', () => {
     expect(receipt.lines.some((l) => l.discount === 40000)).toBe(true);
     expect(receipt.credit).toBe(1000000 - 408000 - 360000);
     expect(receipt).toMatchObject({
-      methodLabel: 'Consignación', unitLabel: 'C-301', person: { name: 'Propietario 301', idNumber: '9001' }, voided: false, amount: 1000000,
+      methodLabel: 'Consignación', unitLabel: 'C-301', unitName: 'C 301', person: { name: 'Propietario 301', idNumber: '9001' }, voided: false, amount: 1000000,
     });
     expect(receipt.issuer).toMatchObject({ nit: '' });
     expect(receipt.issuer.logo).toBeUndefined();
@@ -221,6 +221,8 @@ describe('Complex receipts and account statement', () => {
     const res = await get(`/units/${unit._id}/statement`);
     expect(res.statusCode).toBe(200);
     const s = res.body.data;
+    // The PDF names the unit as the screens do
+    expect(s.unitName).toBe(s.unitLabel.replace('-', ' '));
     expect(s.totals.balance).toBe(balance);
     expect(s.current).toMatchObject({ balance, overdue, credit });
     const rows = s.movements;

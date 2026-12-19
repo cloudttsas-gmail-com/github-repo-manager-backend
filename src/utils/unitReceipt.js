@@ -1,6 +1,6 @@
 import PDFDocument from 'pdfkit';
 import { loadPdfImage } from './pdfImage.js';
-import { MONTH_NAMES } from './dates.js';
+import { longDate } from './dates.js';
 
 /**
  * PDFs of a residential complex: the receipt of a payment of a unit and the unit's account statement
@@ -23,12 +23,7 @@ export const pesosText = (value) => {
   return `${n < 0 ? '-' : ''}$ ${digits}`;
 };
 
-/** «10 de enero de 2027» from '2027-01-10'; anything else as it is. */
-export const longDate = (ymd) => {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd ?? ''));
-  if (!match) return String(ymd ?? '');
-  return `${Number(match[3])} de ${MONTH_NAMES[Number(match[2]) - 1].toLowerCase()} de ${match[1]}`;
-};
+export { longDate };
 
 const toBuffer = (doc) => new Promise((resolve, reject) => {
   const chunks = [];
@@ -146,7 +141,7 @@ export const buildUnitReceiptPdf = async (data) => {
   y = facts(doc, y, [
     ['Recibimos de', data.person?.name || 'Sin contacto de cobro'],
     ['Documento', data.person?.idNumber || ''],
-    ['Apartamento', data.unitLabel],
+    ['Apartamento', data.unitName || data.unitLabel],
     ['Fecha del pago', longDate(data.paidAt)],
     ['Medio de pago', [data.methodLabel, data.bank].filter(Boolean).join(' · ')],
     ['Referencia', data.reference || ''],
@@ -210,15 +205,15 @@ export const buildUnitReceiptPdf = async (data) => {
 
 /** The PDF of a unit's account statement (unitStatement). */
 export const buildUnitStatementPdf = async (data) => {
-  const doc = newDoc(`Estado de cuenta ${data.unitLabel}`);
+  const doc = newDoc(`Estado de cuenta ${data.unitName || data.unitLabel}`);
   const done = toBuffer(doc);
-  let y = await header(doc, data.issuer, data.logo, 'Estado de cuenta', data.unitLabel);
+  let y = await header(doc, data.issuer, data.logo, 'Estado de cuenta', data.unitName || data.unitLabel);
   rule(doc, y - 8);
   const range = data.from || data.to
     ? `${data.from ? longDate(data.from) : 'el inicio'} a ${data.to ? longDate(data.to) : longDate(data.asOf)}`
     : `Todo, hasta el ${longDate(data.asOf)}`;
   y = facts(doc, y, [
-    ['Apartamento', data.unitLabel],
+    ['Apartamento', data.unitName || data.unitLabel],
     ['Contacto de cobro', data.contact?.name || 'Sin contacto de cobro'],
     ['Periodo', range],
     ['Fecha', longDate(data.asOf)],

@@ -27,6 +27,12 @@ export const monthText = (period) => {
   const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(String(period ?? ''));
   return match ? `${MONTH_NAMES[Number(match[2]) - 1].toLowerCase()} de ${match[1]}` : String(period ?? '');
 };
+/** «10 de enero de 2027» from '2027-01-10'; anything else as it is. */
+export const longDate = (ymd) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd ?? ''));
+  if (!match) return String(ymd ?? '');
+  return `${Number(match[3])} de ${MONTH_NAMES[Number(match[2]) - 1].toLowerCase()} de ${match[1]}`;
+};
 const MONTH_SHORT = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEPT', 'OCT', 'NOV', 'DIC'];
 
 /** YYYY-MM-DD of an instant in Bogotá. */
