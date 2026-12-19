@@ -22,7 +22,7 @@ export const getUnit = catchAsync(async (req, res) => {
   res.json({
     success: true,
     data: {
-      ...view, overdue: standing.overdue, interestOwed: standing.interestOwed, credit: standing.credit,
+      ...view, overdue: standing.overdue, interestOwed: standing.interestOwed, credit: standing.credit, missingUsury: standing.missingUsury, staleUsury: standing.staleUsury,
     },
   });
 });

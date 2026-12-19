@@ -5,7 +5,6 @@ import PropertyUnit from '../../models/PropertyUnit.js';
 import UnitResident from '../../models/UnitResident.js';
 import Client from '../../models/Client.js';
 import Company from '../../models/Company.js';
-import { getNextSequence } from '../../models/Counter.js';
 import AppError from '../../utils/AppError.js';
 import { issuerOf } from '../../utils/agency.js';
 import { bogotaYmd, monthText } from '../../utils/dates.js';
@@ -17,8 +16,7 @@ import { interestTerms } from './unitPayments.service.js';
 
 /**
  * What a unit of a residential complex owes and has paid: its standing (balance, overdue and credit,
- * shown in its detail), its account statement and the receipt of each payment. Read only, except for
- * the receipt number of a payment registered before receipts existed.
+ * shown in its detail), its account statement and the receipt of each payment. Read only.
  */
 
 const PAYMENT_NOT_FOUND = 'No encontramos ese pago';
@@ -63,20 +61,27 @@ const figuresOf = ({
     overdue: sum(open.filter((c) => dayOf(c.dueDate) < today), owedOf) + interestOwed,
     interestOwed,
     credit: sum(approved, (p) => p.creditRemaining || 0),
+    // Late interest with maxLegal and days without a usury rate: those days charge nothing
+    missingUsury: !!interest.missingUsury,
+    staleUsury: !!interest.staleUsury,
   };
 };
 
-/** `{ balance, overdue, interestOwed, credit }` of a unit today (its detail). */
+const standingOf = ({
+  balance, overdue, interestOwed, credit, missingUsury, staleUsury,
+}) => ({
+  balance, overdue, interestOwed, credit, missingUsury, staleUsury,
+});
+
+/**
+ * `{ balance, overdue, interestOwed, credit, missingUsury, staleUsury }` of a unit today (its
+ * detail). `missingUsury`/`staleUsury` warn that the interest may be incomplete.
+ */
 export const unitStanding = async (scope, unit) => {
   const [terms, ledger] = await Promise.all([interestTerms(scope), ledgerOf(scope, unit._id)]);
-  const {
-    balance, overdue, interestOwed, credit,
-  } = figuresOf({
+  return standingOf(figuresOf({
     scope, unit, ...ledger, terms, today: bogotaYmd(),
-  });
-  return {
-    balance, overdue, interestOwed, credit,
-  };
+  }));
 };
 
 /** The credit of several units: Map unitId → pesos. One aggregate. */
@@ -295,9 +300,7 @@ export const unitStatement = async (scope, unitId, query = {}) => {
       interestPaid: sum(movements.filter((m) => m.type !== 'charge'), (m) => m.interest || 0),
       balance: openingBalance + charged - credited,
     },
-    current: {
-      balance: figures.balance, overdue: figures.overdue, interestOwed: figures.interestOwed, credit: figures.credit,
-    },
+    current: standingOf(figures),
     logo: issuer.logo,
   };
 };
@@ -305,33 +308,18 @@ export const unitStatement = async (scope, unitId, query = {}) => {
 // ---------------------------------------------------------------- receipt
 
 /**
- * The receipt number of a payment registered before receipts existed: taken once, only if it still
- * has none (a concurrent request may give it one first; that number is the one kept).
- */
-const ensureReceiptNumber = async (scope, payment) => {
-  if (payment.receiptNumber) return payment.receiptNumber;
-  const number = String(await getNextSequence(scope.companyId, scope.tenantId, 'RECEIPT'));
-  const updated = await UnitPayment.findOneAndUpdate(
-    { _id: payment._id, ...scopeOf(scope), receiptNumber: null },
-    { $set: { receiptNumber: number } },
-    { new: true },
-  ).lean();
-  if (updated) return updated.receiptNumber;
-  return (await UnitPayment.findOne({ _id: payment._id, ...scopeOf(scope) }).select('receiptNumber').lean()).receiptNumber;
-};
-
-/**
  * What the receipt of a payment says: the complex, its number, the unit, the person, the day, how it
  * was paid, a line per charge it paid that day (capital, interest and discount; `total` is capital +
  * interest), the credit it left (amount − Σ total) and what the unit owes today. A reversed payment
- * keeps its number and says `voided`. A payment of another complex is a 404. `logo` is the complex's
- * logo, for the PDF only.
+ * keeps its number and says `voided`. Read only: a payment without a number (none exist, numbers are
+ * taken when registering since the collection was created) answers `receiptNumber: null`. A payment
+ * of another complex is a 404. `logo` is the complex's logo, for the PDF only.
  */
 export const paymentReceipt = async (scope, paymentId) => {
   if (!mongoose.isValidObjectId(paymentId)) throw new AppError(PAYMENT_NOT_FOUND, 404);
   const payment = await UnitPayment.findOne({ _id: paymentId, ...scopeOf(scope) }).lean();
   if (!payment) throw new AppError(PAYMENT_NOT_FOUND, 404);
-  const receiptNumber = await ensureReceiptNumber(scope, payment);
+  const receiptNumber = payment.receiptNumber || null;
   const chargeIds = [...new Set((payment.applied || []).map((e) => idOf(e.chargeId)))];
   const [unit, person, charges, issuer] = await Promise.all([
     PropertyUnit.findOne({ _id: payment.unitId, ...scopeOf(scope) }),
