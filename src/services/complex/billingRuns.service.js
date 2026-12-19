@@ -97,37 +97,49 @@ export const runView = (run) => {
 
 // ---------------------------------------------------------------- opening balances
 
+/** Whether a unit's opening balance is still to become a charge. */
+export const hasPendingOpeningBalance = (unit) => unit?.openingBalance?.amount > 0 && !unit.openingBalance.voidedAt && !unit.openingBalanceChargeId;
+
 /**
- * Turns the opening balance of each unit that has one into a charge, once: due on the balance's day,
- * without late interest (the imported debt may already include it). The unit keeps the charge's id
- * in the same transaction; the conditional update and the Charge index make it exactly once even with
- * several runs at the same time. Answers how many it created.
+ * The charges the pending opening balances of `units` become (pure, nothing is written): due on the
+ * balance's day, without late interest (the imported debt may already include it). `contacts`:
+ * Map unitId → billing contact.
+ */
+export const openingBalanceChargesOf = (scope, units, contacts = new Map()) => units.filter(hasPendingOpeningBalance).map((unit) => ({
+  _id: new mongoose.Types.ObjectId(),
+  ...scopeOf(scope),
+  unitId: unit._id,
+  clientId: contacts.get(idOf(unit._id)) || null,
+  conceptId: null,
+  conceptName: OPENING_BALANCE_NAME,
+  kind: 'other',
+  period: bogotaYmd(unit.openingBalance.dueDate).slice(0, 7),
+  amount: unit.openingBalance.amount,
+  paidAmount: 0,
+  interestPaid: 0,
+  discountApplied: 0,
+  dueDate: unit.openingBalance.dueDate,
+  discount: null,
+  causesLateInterest: false,
+  origin: 'opening_balance',
+  status: 'pending',
+  createdBy: actorOf(scope),
+}));
+
+/**
+ * Turns the opening balance of each unit that has one into a charge, once (openingBalanceChargesOf).
+ * The unit keeps the charge's id in the same transaction; the conditional update and the Charge index
+ * make it exactly once even with several runs at the same time. Answers how many it created.
  */
 export const convertOpeningBalances = async (scope) => {
   const base = scopeOf(scope);
   const filter = { ...base, 'openingBalance.amount': { $gt: 0 }, 'openingBalance.voidedAt': null, openingBalanceChargeId: null };
   if (!(await PropertyUnit.exists(filter))) return 0;
   return inTransaction(async (session) => {
-    const units = await PropertyUnit.find(filter).select('openingBalance').session(session).lean();
+    const units = await PropertyUnit.find(filter).select('openingBalance openingBalanceChargeId').session(session).lean();
     if (!units.length) return 0;
     const contacts = await contactsOf(scope, units.map((u) => u._id), session);
-    const charges = units.map((unit) => ({
-      _id: new mongoose.Types.ObjectId(),
-      ...base,
-      unitId: unit._id,
-      clientId: contacts.get(idOf(unit._id)) || null,
-      conceptId: null,
-      conceptName: OPENING_BALANCE_NAME,
-      kind: 'other',
-      period: bogotaYmd(unit.openingBalance.dueDate).slice(0, 7),
-      amount: unit.openingBalance.amount,
-      dueDate: unit.openingBalance.dueDate,
-      discount: null,
-      causesLateInterest: false,
-      origin: 'opening_balance',
-      status: 'pending',
-      createdBy: actorOf(scope),
-    }));
+    const charges = openingBalanceChargesOf(scope, units, contacts);
     // Read and written in the same transaction: a concurrent conversion is a write conflict and retries
     await PropertyUnit.bulkWrite(charges.map((c) => ({
       updateOne: { filter: { _id: c.unitId, openingBalanceChargeId: null }, update: { $set: { openingBalanceChargeId: c._id } } },
@@ -331,7 +343,7 @@ export const issueRun = async (scope, runId, { onIssued, onCreditApplied } = {})
   if (after.status === 'voided') {
     // Voided while it was being issued: what this issue created goes with it
     await Charge.updateMany(
-      { runId: after._id, status: { $ne: 'voided' }, paidAmount: 0 },
+      { runId: after._id, status: { $ne: 'voided' }, paidAmount: 0, interestPaid: 0, discountApplied: 0 },
       { $set: { status: 'voided', voidReason: after.voidReason, voidedAt: new Date(), voidedBy: after.voidedBy } },
     );
     throw new AppError('Este mes se anuló mientras se emitía', 409);
@@ -341,7 +353,7 @@ export const issueRun = async (scope, runId, { onIssued, onCreditApplied } = {})
 
 // ---------------------------------------------------------------- void
 
-const hasPayments = { $or: [{ paidAmount: { $gt: 0 } }, { interestPaid: { $gt: 0 } }] };
+const hasPayments = { $or: [{ paidAmount: { $gt: 0 } }, { interestPaid: { $gt: 0 } }, { discountApplied: { $gt: 0 } }] };
 
 /**
  * Voids a run and its charges, with a reason; the month is free to be drafted again. A run with any
@@ -376,7 +388,7 @@ export const voidCharge = async (scope, chargeId, { reason, audit } = {}) => {
     const charge = await Charge.findOne({ _id: chargeId, ...scopeOf(scope) }).session(session);
     if (!charge) throw new AppError(CHARGE_NOT_FOUND, 404);
     if (charge.status === 'voided') throw new AppError('Este cargo ya está anulado', 409);
-    if (charge.paidAmount > 0 || charge.interestPaid > 0) throw new AppError(PAY_FIRST, 409);
+    if (charge.paidAmount > 0 || charge.interestPaid > 0 || charge.discountApplied > 0) throw new AppError(PAY_FIRST, 409);
     charge.set({ status: 'voided', voidReason: why, voidedAt: new Date(), voidedBy: actorOf(scope) });
     await charge.save({ session });
     // A voided opening balance is not charged again, nor owed, until an import brings a new one

@@ -2,7 +2,7 @@ import { describe, it, expect } from '@jest/globals';
 import mongoose from 'mongoose';
 import { INTEREST_DEFAULTS } from '../src/services/interestPolicy.service.js';
 import { chargeInterest } from '../src/services/complex/chargeInterest.service.js';
-import { allocate } from '../src/services/complex/paymentAllocation.service.js';
+import { allocate, overdueOn } from '../src/services/complex/paymentAllocation.service.js';
 
 // Late interest and the allocation of a payment of a residential complex unit: pure, no database
 const noon = (ymd) => new Date(`${ymd}T12:00:00-05:00`);
@@ -172,6 +172,32 @@ describe('allocate', () => {
       // The first part was dated after the discount day (registered late, dated earlier now)
       const late = { ...after, lastPaidOn: '2027-02-12' };
       expect(allocate({ amount: 180000, charges: [late], interest: new Map(), paidAt: '2027-02-09' }).applied[0].discount).toBe(0);
+    });
+
+    it('judges the debt as of the payment day: a later-dated payment registered earlier does not count', () => {
+      // January was paid on 20 February (registered first); the February payment is dated 9 February
+      const jan = charge({ dueDate: '2027-01-15', paidAmount: 400000, status: 'paid' });
+      const feb = discounted();
+      const payments = [{ status: 'approved', paidAt: noon('2027-02-20'), applied: [{ chargeId: jan._id, capital: 400000, interest: 0, discount: 0, at: noon('2027-02-20') }] }];
+      const interest = interestOf([jan, feb], '2027-02-09', noInterest, { payments });
+      const overdue = overdueOn({ charges: [jan, feb], payments, interest, day: '2027-02-09' });
+      expect(overdue.get(id(jan))).toEqual({ capital: 400000, interest: 0 });
+      expect(allocate({ amount: 360000, charges: [feb], interest, paidAt: '2027-02-09', overdue }).applied[0].discount).toBe(0);
+      // Dated on or before the day, it counts
+      const paidBefore = [{ ...payments[0], applied: [{ ...payments[0].applied[0], at: noon('2027-02-09') }] }];
+      const none = overdueOn({ charges: [jan, feb], payments: paidBefore, interest, day: '2027-02-09' });
+      expect(none.size).toBe(0);
+      expect(allocate({ amount: 360000, charges: [feb], interest, paidAt: '2027-02-09', overdue: none }).applied[0].discount).toBe(40000);
+      // Interest owed that day counts too, minus the interest paid up to that day
+      const owedInterest = overdueOn({ charges: [jan], payments, interest: new Map([[id(jan), { accrued: 3000 }]]), day: '2027-02-09' });
+      expect(owedInterest.get(id(jan))).toEqual({ capital: 400000, interest: 3000 });
+    });
+
+    it('a charge may judge its discount on another day (credit: when the money and the charge were both there)', () => {
+      const feb = discounted({ discountOn: '2027-02-12' });
+      expect(allocate({ amount: 360000, charges: [feb], interest: new Map(), paidAt: '2027-02-01' }).applied[0].discount).toBe(0);
+      const onTime = discounted({ discountOn: '2027-02-10' });
+      expect(allocate({ amount: 360000, charges: [onTime], interest: new Map(), paidAt: '2027-02-20' }).applied[0].discount).toBe(40000);
     });
 
     it('a payment registered on day 15 but paid on day 9 keeps the discount', () => {

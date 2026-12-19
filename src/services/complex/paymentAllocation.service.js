@@ -1,4 +1,4 @@
-import { dayOf } from './chargeInterest.service.js';
+import { dayOf, datedPayments } from './chargeInterest.service.js';
 
 /**
  * How a payment of a residential complex unit is applied to its charges (Código Civil, arts. 1653 to
@@ -30,16 +30,40 @@ export const paymentOrder = (charges, firstChargeIds = []) => {
 };
 
 /**
+ * What the unit owed on its overdue charges on `day` (YYYY-MM-DD), as the payments dated up to that
+ * day left it: Map chargeId → { capital, interest }. A payment dated later does not count, even if it
+ * was registered before. `charges` are all the unit's live charges, `payments` its approved
+ * payments and `interest` chargeInterest's Map on `day` (its `accrued`).
+ */
+export const overdueOn = ({ charges = [], payments = [], interest = new Map(), day }) => {
+  const dated = datedPayments(payments);
+  const out = new Map();
+  charges.filter((c) => c.status !== 'voided' && dayOf(c.dueDate) < day).forEach((charge) => {
+    const upToDay = (dated.get(idOf(charge._id)) || []).filter((p) => p.date <= day);
+    const capital = Math.max(0, (charge.amount || 0) - upToDay.reduce((sum, p) => sum + p.amount, 0));
+    const accrued = interest.get(idOf(charge._id))?.accrued || 0;
+    const owedInterest = Math.max(0, accrued - upToDay.reduce((sum, p) => sum + p.interest, 0));
+    if (capital || owedInterest) out.set(idOf(charge._id), { capital, interest: owedInterest });
+  });
+  return out;
+};
+
+/**
  * Applies `amount` (whole pesos) paid on `paidAt` to the open `charges` (amount, paidAmount,
  * discountApplied, discount { amount, until, requiresNoDebt }, dueDate, kind and, when part of it was
  * already paid, `lastPaidOn`, the day of its last payment). `interest` is chargeInterest's Map on the
- * payment's day. Answers `{ applied: [{ chargeId, capital, interest, discount }], credit }`.
+ * payment's day. `overdue` is what the unit owed on its overdue charges on the payment's day
+ * (overdueOn); without it, the open charges due before that day, as they stand. Answers
+ * `{ applied: [{ chargeId, capital, interest, discount }], credit }`.
  *
  * Early payment discount: a charge gets its discount when this payment settles it, every part of it
- * was paid up to `discount.until` (by the payment's date, not the day it is registered), and, with
- * `requiresNoDebt`, the unit had nothing overdue on that day or this same payment covers it too.
+ * was paid up to `discount.until` (by the payment's date, not the day it is registered; a charge may
+ * say another day in `discountOn`, as a credit does), and, with `requiresNoDebt`, the unit had
+ * nothing overdue on that day or this same payment covers it too.
  */
-export const allocate = ({ amount, charges = [], interest = new Map(), paidAt, firstChargeIds = [] }) => {
+export const allocate = ({
+  amount, charges = [], interest = new Map(), paidAt, firstChargeIds = [], overdue = null,
+}) => {
   const day = dayOf(paidAt);
   const state = paymentOrder(charges, firstChargeIds).map((charge) => ({
     charge,
@@ -47,10 +71,11 @@ export const allocate = ({ amount, charges = [], interest = new Map(), paidAt, f
     interest: interest.get(idOf(charge._id))?.owed || 0,
     overdue: dayOf(charge.dueDate) < day,
   }));
-  // What the unit still owes on its overdue charges, other than `except`
-  const overdueDebt = (except) => state
-    .filter((s) => s !== except && s.overdue)
-    .reduce((sum, s) => sum + s.capital + s.interest, 0);
+  // What the unit owed on its overdue charges that day and this payment has not covered yet
+  const debt = overdue
+    ? new Map([...overdue].map(([key, owed]) => [String(key), owed.capital + owed.interest]))
+    : new Map(state.filter((s) => s.overdue).map((s) => [idOf(s.charge._id), s.capital + s.interest]));
+  const overdueDebt = (except) => [...debt].reduce((sum, [key, owed]) => (key === idOf(except.charge._id) ? sum : sum + owed), 0);
 
   let left = amount;
   const applied = [];
@@ -65,7 +90,8 @@ export const allocate = ({ amount, charges = [], interest = new Map(), paidAt, f
     let discount = 0;
     if (offer?.amount > 0 && !(s.charge.discountApplied > 0) && s.capital > 0) {
       const until = dayOf(offer.until);
-      const lastDay = s.charge.lastPaidOn && s.charge.lastPaidOn > day ? s.charge.lastPaidOn : day;
+      const onDay = s.charge.discountOn || day;
+      const lastDay = s.charge.lastPaidOn && s.charge.lastPaidOn > onDay ? s.charge.lastPaidOn : onDay;
       const candidate = Math.min(offer.amount, s.capital);
       const net = s.capital - candidate;
       const settles = s.interest === 0 && net <= left;
@@ -76,6 +102,8 @@ export const allocate = ({ amount, charges = [], interest = new Map(), paidAt, f
     entry.capital = discount ? s.capital - discount : Math.min(left, s.capital);
     left -= entry.capital;
     s.capital -= entry.capital + entry.discount;
+    const key = idOf(s.charge._id);
+    if (debt.has(key)) debt.set(key, Math.max(0, debt.get(key) - entry.interest - entry.capital - entry.discount));
     if (entry.capital || entry.interest || entry.discount) applied.push(entry);
   }
   return { applied, credit: left };

@@ -15,9 +15,9 @@ import { interestPolicyOf } from '../interestPolicy.service.js';
 import { findUnit, scopeOf, textOf } from './units.service.js';
 import { inTransaction } from './residents.service.js';
 import { unitLabel } from './concepts.service.js';
-import { convertOpeningBalances, setCreditApplier } from './billingRuns.service.js';
-import { chargeInterest, datedPayments } from './chargeInterest.service.js';
-import { allocate } from './paymentAllocation.service.js';
+import { convertOpeningBalances, openingBalanceChargesOf, setCreditApplier } from './billingRuns.service.js';
+import { chargeInterest, datedPayments, dayOf } from './chargeInterest.service.js';
+import { allocate, overdueOn } from './paymentAllocation.service.js';
 
 /**
  * Payments of the units of a residential complex. A payment is applied when it is registered
@@ -114,16 +114,23 @@ const ledgerOf = async (scope, unitId, session) => {
 
 /**
  * How `amount` paid on `paidDay` is applied to the unit's open charges: chargeInterest on that day,
- * then allocate. Each open charge carries the day of its last payment (for the discount).
+ * what the unit owed that day on its overdue charges (overdueOn, for the discount's requiresNoDebt),
+ * then allocate. Each open charge carries the day of its last payment and, when `discountOnOf(charge)`
+ * says so, another day for its discount.
  */
-const planPayment = ({ charges, payments, terms, amount, paidDay, firstChargeIds = [] }) => {
+const planPayment = ({
+  charges, payments, terms, amount, paidDay, firstChargeIds = [], discountOnOf = null,
+}) => {
   const interest = chargeInterest({ charges, payments, asOf: paidDay, ...terms });
+  const overdue = overdueOn({ charges, payments, interest, day: paidDay });
   const dated = datedPayments(payments);
   const open = charges.filter((c) => OPEN_CHARGE_STATUSES.includes(c.status)).map((c) => {
-    const days = (dated.get(idOf(c._id)) || []).map((p) => p.date).sort();
-    return { ...c, lastPaidOn: days.length ? days[days.length - 1] : null };
+    const days = (dated.get(idOf(c._id)) || []).filter((p) => p.amount > 0).map((p) => p.date).sort();
+    return { ...c, lastPaidOn: days.length ? days[days.length - 1] : null, discountOn: discountOnOf ? discountOnOf(c) : undefined };
   });
-  const { applied, credit } = allocate({ amount, charges: open, interest, paidAt: paidDay, firstChargeIds });
+  const { applied, credit } = allocate({
+    amount, charges: open, interest, paidAt: paidDay, firstChargeIds, overdue,
+  });
   return { applied, credit, interest, open };
 };
 
@@ -139,7 +146,7 @@ const statusOf = (charge) => {
  * objects read) so later steps of the transaction see the new values. Never lets what is paid pass
  * the charge's amount, nor go below zero.
  */
-const writeEntries = async (charges, entries, session, sign = 1) => {
+const writeEntries = async (scope, charges, entries, session, sign = 1) => {
   const byId = new Map(charges.map((c) => [idOf(c._id), c]));
   const totals = new Map();
   entries.forEach((e) => {
@@ -160,7 +167,7 @@ const writeEntries = async (charges, entries, session, sign = 1) => {
     next.status = statusOf({ ...charge, ...next });
     const { matchedCount } = await Charge.updateOne(
       {
-        _id: charge._id, status: charge.status, paidAmount: charge.paidAmount, interestPaid: charge.interestPaid, discountApplied: charge.discountApplied,
+        _id: charge._id, ...scopeOf(scope), status: charge.status, paidAmount: charge.paidAmount, interestPaid: charge.interestPaid, discountApplied: charge.discountApplied,
       },
       { $set: next },
       { session },
@@ -197,14 +204,16 @@ const checkFirst = (firstChargeIds, open) => {
 /**
  * How a payment would be applied, without saving anything: `applied` (with each charge's concept and
  * month), `credit`, the open charges with their interest on that day, and `missingUsury` (maxLegal
- * without a usury rate: no interest charged those days).
+ * without a usury rate: no interest charged those days). A pending opening balance is shown as the
+ * charge registering the payment would turn it into (only in memory: its id is not kept).
  */
 export const previewPayment = async (scope, body) => {
   const input = readPayment(body, { register: false });
   const unit = await findUnit(scope, input.unitId);
-  await convertOpeningBalances(scope);
   const terms = await interestTerms(scope);
-  const { charges, payments } = await ledgerOf(scope, unit._id);
+  const ledger = await ledgerOf(scope, unit._id);
+  const charges = [...ledger.charges, ...openingBalanceChargesOf(scope, [unit.toObject()])];
+  const { payments } = ledger;
   const plan = planPayment({ charges, payments, terms, ...input });
   checkFirst(input.firstChargeIds, plan.open);
   return {
@@ -241,7 +250,7 @@ export const registerPayment = async (scope, body, { audit } = {}) => {
       const { charges, payments } = await ledgerOf(scope, unit._id, session);
       const plan = planPayment({ charges, payments, terms, ...input });
       checkFirst(input.firstChargeIds, plan.open);
-      await writeEntries(charges, plan.applied, session);
+      await writeEntries(scope, charges, plan.applied, session);
       const paidAt = parseBusinessDate(input.paidDay);
       const [payment] = await UnitPayment.create([{
         ...scopeOf(scope),
@@ -282,15 +291,60 @@ export const registerPayment = async (scope, body, { audit } = {}) => {
 // ---------------------------------------------------------------- reverse
 
 /**
+ * After reversing `payment`, the discounts with requiresNoDebt that other payments of the unit earned
+ * on or after its first day are judged again without it: if on that payment's day the unit owed
+ * something overdue that the payment itself did not cover, the discount goes (the charge owes it
+ * again, partial). Answers what it removed, for the audit.
+ */
+const recheckDiscounts = async (scope, payment, entries, terms, session) => {
+  if (!entries.length) return [];
+  const fromDay = entries.map((e) => dayOf(e.at)).sort()[0];
+  const { charges, payments } = await ledgerOf(scope, payment.unitId, session);
+  const others = payments.filter((p) => idOf(p._id) !== idOf(payment._id));
+  const byId = new Map(charges.map((c) => [idOf(c._id), c]));
+  const removed = [];
+  for (const other of others) {
+    for (const entry of other.applied) {
+      const charge = byId.get(idOf(entry.chargeId));
+      const day = dayOf(entry.at);
+      if (!(entry.discount > 0) || day < fromDay || !charge || charge.discount?.requiresNoDebt === false) continue;
+      const interest = chargeInterest({ charges, payments: others, asOf: day, ...terms });
+      const owed = overdueOn({ charges, payments: others, interest, day });
+      const debt = [...owed].reduce((sum, [key, v]) => (key === idOf(charge._id) ? sum : sum + v.capital + v.interest), 0);
+      if (!debt) continue;
+      const next = { discountApplied: charge.discountApplied - entry.discount };
+      next.status = statusOf({ ...charge, ...next });
+      const { matchedCount } = await Charge.updateOne(
+        { _id: charge._id, ...scopeOf(scope), paidAmount: charge.paidAmount, discountApplied: charge.discountApplied },
+        { $set: next },
+        { session },
+      );
+      if (matchedCount !== 1 || next.discountApplied < 0) throw new AppError(CHANGED, 409);
+      await UnitPayment.updateOne(
+        { _id: other._id, ...scopeOf(scope) },
+        { $set: { 'applied.$[entry].discount': 0 } },
+        { arrayFilters: [{ 'entry.chargeId': charge._id, 'entry.discount': { $gt: 0 } }], session },
+      );
+      removed.push({ chargeId: idOf(charge._id), amount: entry.discount, paymentId: idOf(other._id), reason: 'not_up_to_date' });
+      Object.assign(charge, next);
+      entry.discount = 0;
+    }
+  }
+  return removed;
+};
+
+/**
  * Reverses a payment, with a reason: every entry it applied (its own and those of its credit) is
  * taken back, so those charges owe again, and its credit is gone. A charge left unsettled loses its
- * early payment discount, also the one another payment earned on it. A reversed payment is a 409.
+ * early payment discount, also the one another payment earned on it, and the discounts that needed the
+ * unit up to date are judged again (recheckDiscounts). A reversed payment is a 409.
  * `audit(session, payment, details)` logs it inside the transaction.
  */
 export const reversePayment = async (scope, paymentId, { reason, audit } = {}) => {
   const why = textOf(reason, 'El motivo', 500);
   if (!why) throw new AppError('Escribe por qué reversas el pago', 400);
   if (!mongoose.isValidObjectId(paymentId)) throw new AppError(PAYMENT_NOT_FOUND, 404);
+  const terms = await interestTerms(scope);
   return inTransaction(async (session) => {
     const found = await UnitPayment.findOne({ _id: paymentId, ...scopeOf(scope) }).select('unitId status').session(session).lean();
     if (!found) throw new AppError(PAYMENT_NOT_FOUND, 404);
@@ -301,7 +355,7 @@ export const reversePayment = async (scope, paymentId, { reason, audit } = {}) =
     if (payment.status === 'reversed') throw new AppError('Este pago ya está reversado', 409);
     const entries = payment.applied.map((e) => e.toObject());
     const charges = await Charge.find({ _id: { $in: entries.map((e) => e.chargeId) }, ...scopeOf(scope) }).session(session).lean();
-    await writeEntries(charges, entries, session, -1);
+    await writeEntries(scope, charges, entries, session, -1);
 
     // A charge that no longer is settled has no discount: neither does any other payment on it
     const discountsRemoved = [];
@@ -309,18 +363,19 @@ export const reversePayment = async (scope, paymentId, { reason, audit } = {}) =
       if (!(charge.discountApplied > 0) || charge.paidAmount + charge.discountApplied >= charge.amount) continue;
       const removed = charge.discountApplied;
       const { matchedCount } = await Charge.updateOne(
-        { _id: charge._id, paidAmount: charge.paidAmount, discountApplied: removed },
+        { _id: charge._id, ...scopeOf(scope), paidAmount: charge.paidAmount, discountApplied: removed },
         { $set: { discountApplied: 0, status: statusOf({ ...charge, discountApplied: 0 }) } },
         { session },
       );
       if (matchedCount !== 1) throw new AppError(CHANGED, 409);
       await UnitPayment.updateMany(
-        { 'applied.chargeId': charge._id, status: 'approved', _id: { $ne: payment._id } },
+        { ...scopeOf(scope), 'applied.chargeId': charge._id, status: 'approved', _id: { $ne: payment._id } },
         { $set: { 'applied.$[entry].discount': 0 } },
         { arrayFilters: [{ 'entry.chargeId': charge._id, 'entry.discount': { $gt: 0 } }], session },
       );
-      discountsRemoved.push({ chargeId: idOf(charge._id), amount: removed });
+      discountsRemoved.push({ chargeId: idOf(charge._id), amount: removed, reason: 'unsettled' });
     }
+    discountsRemoved.push(...await recheckDiscounts(scope, payment, entries, terms, session));
 
     const creditReturned = payment.creditRemaining;
     payment.set({
@@ -378,17 +433,26 @@ export const applyCredits = async (scope, { runId, unitIds, audit } = {}) => {
   let used = 0;
   for (const unitId of withCredit) {
     used += await inTransaction(async (session) => {
-      const issuing = await BillingRun.findOneAndUpdate({ _id: runId, status: 'issuing' }, { $set: { issuingAt: new Date() } }, { session }).lean();
-      if (!issuing && !(await BillingRun.exists({ _id: runId, status: 'issued' }).session(session))) return 0;
+      const issuing = await BillingRun.findOneAndUpdate({ _id: runId, ...scopeOf(scope), status: 'issuing' }, { $set: { issuingAt: new Date() } }, { session }).lean();
+      if (!issuing && !(await BillingRun.exists({ _id: runId, ...scopeOf(scope), status: 'issued' }).session(session))) return 0;
       await lockUnit(scope, unitId, session);
       const { charges, payments } = await ledgerOf(scope, unitId, session);
       const today = bogotaYmd();
       const at = new Date();
       let usedHere = 0;
       for (const payment of payments.filter((p) => p.creditRemaining > 0)) {
-        const plan = planPayment({ charges, payments, terms, amount: payment.creditRemaining, paidDay: today });
+        // Interest on the real day; the discount as of when the money was there for that charge: the
+        // payment's day, or the day the charge was created if it came later
+        const paidOn = dayOf(payment.paidAt);
+        const discountOnOf = (c) => {
+          const created = c.createdAt ? dayOf(c.createdAt) : today;
+          return created > paidOn ? created : paidOn;
+        };
+        const plan = planPayment({
+          charges, payments, terms, amount: payment.creditRemaining, paidDay: today, discountOnOf,
+        });
         if (!plan.applied.length) break;
-        await writeEntries(charges, plan.applied, session);
+        await writeEntries(scope, charges, plan.applied, session);
         const entries = plan.applied.map((e) => ({ ...e, at, fromCredit: true, runId }));
         const { matchedCount } = await UnitPayment.updateOne(
           { _id: payment._id, status: 'approved', creditRemaining: payment.creditRemaining },

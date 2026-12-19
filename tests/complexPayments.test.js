@@ -267,6 +267,80 @@ describe('Complex payments, late interest and credit', () => {
     expect((await get('/payments', '', ctx.otherAdmin)).statusCode).toBeGreaterThanOrEqual(400);
   });
 
+  it('previews without writing: a pending opening balance is shown, and only registering converts it', async () => {
+    const [unit] = ctx.units;
+    await PropertyUnit.updateOne({ _id: unit._id }, { $set: { openingBalance: { amount: 250000, dueDate: noon('2026-09-30') }, openingBalanceChargeId: null } });
+    const preview = await post('/payments/preview', { unitId: String(unit._id), amount: 300000, paidAt: '2026-11-20' });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.body.data.applied).toEqual([expect.objectContaining({ capital: 250000, conceptName: 'Saldo anterior' })]);
+    expect(preview.body.data.credit).toBe(50000);
+    expect(await Charge.countDocuments({ unitId: unit._id })).toBe(0);
+    expect((await PropertyUnit.findById(unit._id).lean()).openingBalanceChargeId).toBeNull();
+
+    const res = await pay(unit, 300000, '2026-11-20');
+    expect(res.statusCode).toBe(201);
+    const opening = await Charge.findOne({ unitId: unit._id, origin: 'opening_balance' }).lean();
+    expect(opening).toMatchObject({ paidAmount: 250000, status: 'paid' });
+    expect(String(opening.createdBy)).toBe(String(ctx.accountId));
+    await PropertyUnit.updateOne({ _id: unit._id }, { $set: { openingBalance: null, openingBalanceChargeId: null } });
+  });
+
+  it('judges "up to date" on the payment date: a later-dated payment registered first does not count', async () => {
+    const [, unit] = ctx.units;
+    const oct = await charge(unit, { due: '2026-10-10' });
+    const nov = await charge(unit, { due: '2026-11-15', discount: { amount: 40000, until: noon('2026-11-10'), requiresNoDebt: true } });
+    expect((await pay(unit, 400000, '2026-11-20')).statusCode).toBe(201);
+    expect(await reload(oct)).toMatchObject({ status: 'paid' });
+    // Dated 9 November, when October was still owed: no discount
+    expect((await pay(unit, 360000, '2026-11-09')).statusCode).toBe(201);
+    expect(await reload(nov)).toMatchObject({ paidAmount: 360000, discountApplied: 0, status: 'partial' });
+  });
+
+  it('reversing a payment takes away a later discount that needed the unit up to date', async () => {
+    const unit = ctx.units[2];
+    const oct = await charge(unit, { due: '2026-10-10' });
+    const nov = await charge(unit, { due: '2026-11-15', discount: { amount: 40000, until: noon('2026-11-10'), requiresNoDebt: true } });
+    const first = await pay(unit, 400000, '2026-11-01');
+    const second = await pay(unit, 360000, '2026-11-09');
+    expect(await reload(nov)).toMatchObject({ discountApplied: 40000, status: 'paid' });
+    const reversed = await post(`/payments/${first.body.data.payment._id}/reverse`, { reason: 'Consignación devuelta' });
+    expect(reversed.statusCode).toBe(200);
+    expect(await reload(oct)).toMatchObject({ paidAmount: 0, status: 'pending' });
+    expect(await reload(nov)).toMatchObject({ paidAmount: 360000, discountApplied: 0, status: 'partial' });
+    expect((await UnitPayment.findById(second.body.data.payment._id).lean()).applied[0].discount).toBe(0);
+    const audit = await AuditLog.findOne({ action: 'REVERSE_UNIT_PAYMENT', targetId: String(first.body.data.payment._id) }).lean();
+    expect(audit.details.discountsRemoved).toEqual([
+      { chargeId: String(nov._id), amount: 40000, paymentId: String(second.body.data.payment._id), reason: 'not_up_to_date' },
+    ]);
+  });
+
+  it('a credit used at issue earns the discount only if the charge existed by its discount day', async () => {
+    const [unit, unit2] = ctx.units;
+    await ChargeConcept.create({
+      ...base(), name: 'Administración', kind: 'ordinary', rates: [{ from: '2026-12', amountMode: 'equal', equalAmount: 400000 }],
+      startsOn: '2026-12', dueDay: 10, earlyPayment: { mode: 'amount', value: 40000, untilDay: 5 },
+    });
+    // Both paid before December's discount day; December is issued after it, January before
+    const early = await pay(unit, 1000000, '2026-12-01');
+    const early2 = await pay(unit2, 1000000, '2026-12-01');
+    const dec = await draftRun(scope(), '2026-12');
+    await issueRun(scope(), dec._id);
+    expect(await Charge.findOne({ runId: dec._id, unitId: unit._id }).lean()).toMatchObject({ paidAmount: 400000, discountApplied: 0, status: 'paid' });
+    const jan = await draftRun(scope(), '2027-01');
+    await issueRun(scope(), jan._id);
+    expect(await Charge.findOne({ runId: jan._id, unitId: unit._id }).lean()).toMatchObject({ paidAmount: 360000, discountApplied: 40000, status: 'paid' });
+    expect((await UnitPayment.findById(early.body.data.payment._id).lean()).creditRemaining).toBe(240000);
+    expect((await UnitPayment.findById(early2.body.data.payment._id).lean()).creditRemaining).toBe(240000);
+  });
+
+  it('a charge with only a discount applied cannot be voided', async () => {
+    const [unit] = ctx.units;
+    const odd = await charge(unit, { discountApplied: 40000 });
+    const res = await post(`/charges/${odd._id}/void`, { reason: 'Error' });
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toBe(PAY_FIRST);
+  });
+
   it('opens the interest policy to the complex', async () => {
     const read = await request(app).get(`/api/interest/policy?${q()}`).set(ctx.viewer);
     expect(read.statusCode).toBe(200);
