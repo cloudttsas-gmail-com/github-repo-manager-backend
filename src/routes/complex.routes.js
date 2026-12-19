@@ -10,6 +10,9 @@ import {
 } from '../controllers/complexUnits.controller.js';
 import { MAX_IMPORT_BYTES } from '../services/complex/unitImport.service.js';
 import AppError from '../utils/AppError.js';
+import {
+  getConcepts, postConcept, postConceptPreview, putConcept, postConceptIncrease,
+} from '../controllers/complexBilling.controller.js';
 import { getPeople, postResident, putResident, postEndResident, postChangeOwner } from '../controllers/complexResidents.controller.js';
 
 // Residential complex: apartments, charges and payments. Only a residential_complex tenant can use it.
@@ -49,5 +52,10 @@ router.post('/units/:id/residents', checkPermission(PERMISSIONS.UNIDADES_MANAGE)
 router.post('/units/:id/change-owner', checkPermission(PERMISSIONS.UNIDADES_MANAGE), postChangeOwner);
 router.put('/residents/:id', checkPermission(PERMISSIONS.UNIDADES_MANAGE), putResident);
 router.post('/residents/:id/end', checkPermission(PERMISSIONS.UNIDADES_MANAGE), postEndResident);
+router.get('/concepts', checkPermission(PERMISSIONS.COBROS_VIEW), getConcepts);
+router.post('/concepts/preview', checkPermission(PERMISSIONS.COBROS_VIEW), postConceptPreview);
+router.post('/concepts', checkPermission(PERMISSIONS.COBROS_MANAGE), postConcept);
+router.put('/concepts/:id', checkPermission(PERMISSIONS.COBROS_MANAGE), putConcept);
+router.post('/concepts/:id/increase', checkPermission(PERMISSIONS.COBROS_MANAGE), postConceptIncrease);
 
 export default router;
