@@ -26,7 +26,7 @@ const unitOrder = (a, b) => String(a.block ?? '').localeCompare(String(b.block ?
   || String(a.number ?? '').localeCompare(String(b.number ?? ''), 'en', { sensitivity: 'base', numeric: true });
 
 /**
- * Units a concept applies to: active ones of the scope's kinds (apartments, houses and shops by
+ * Units a concept applies to: active ones (any, for a retroactive) of the scope's kinds (apartments, houses and shops by
  * default), of its blocks and types (without case or surrounding spaces), only the chosen ones when it
  * names them, never the excluded ones. Chosen units are taken whatever their kind unless the scope
  * names kinds. Sorted by block and number.
@@ -38,8 +38,10 @@ export const unitsInScope = (concept, units) => {
   const types = new Set(listOf(scope.unitTypes).map(norm));
   const chosen = new Set(listOf(scope.unitIds).map(idOf));
   const excluded = new Set(listOf(scope.excludedUnitIds).map(idOf));
+  // A retroactive charges debts already decided: its units keep it even if they became inactive
+  const anyStatus = concept.kind === 'retroactive';
   return units
-    .filter((u) => u.status === 'active')
+    .filter((u) => anyStatus || u.status === 'active')
     .filter((u) => (kinds.length ? kinds.includes(u.kind) : chosen.size > 0 || BILLABLE_KINDS.includes(u.kind)))
     .filter((u) => !blocks.size || blocks.has(norm(u.block)))
     .filter((u) => !types.size || types.has(norm(u.unitType)))
