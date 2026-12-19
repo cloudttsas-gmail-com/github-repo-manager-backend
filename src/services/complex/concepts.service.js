@@ -16,6 +16,7 @@ import { amountsFor, rateFor, unitsInScope } from './chargeAmounts.service.js';
 export const EQUAL_AMOUNT_MESSAGE = 'La ley reparte la administración por coeficiente. Confirma que así lo aprobó la asamblea';
 
 export const SCOPE_NARROWED_MESSAGE = 'Este cobro de administración no incluye a todas las unidades. Confirma que así lo aprobó la asamblea';
+const ONCE_MESSAGE = 'Un cobro de una sola vez no se aumenta; crea otro';
 export const CHANGED_MESSAGE = 'El cobro cambió mientras lo revisabas. Vuelve a revisar';
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -518,11 +519,12 @@ const compareMonth = (before, after, period, units) => {
   return { lines: withLabels(lines, units), total: { before: old.total, after: now.total } };
 };
 
-const lastFromOf = (concept) => listOf(concept.rates).reduce((max, r) => (r.from > max ? r.from : max), '');
+/** Version of a concept for confirmations: its last save time, which every change moves. */
+const versionOf = (concept) => (concept.updatedAt ? new Date(concept.updatedAt).toISOString() : null);
 
 /** A confirmation must come from a preview of the concept as it is now. */
-const checkUnchanged = (lastFrom, expectedLastFrom) => {
-  if (expectedLastFrom !== lastFrom) throw new AppError(CHANGED_MESSAGE, 409);
+const checkUnchanged = (version, expectedVersion) => {
+  if (!version || expectedVersion !== version) throw new AppError(CHANGED_MESSAGE, 409);
 };
 
 /**
@@ -576,8 +578,8 @@ export const createConcept = async (user, body, session) => {
  * rate, so the months already issued keep theirs. Kind, recurrence, installments and start are
  * fixed, and an extraordinary in installments keeps its amounts. A concept is never deleted;
  * `active: false` stops it. Changes that move amounts (a new rate, scope, quantities, rounding) are
- * only previewed (`confirmed: false`) unless they come with `confirm: true` and the `expectedLastFrom`
- * of that preview (`lastFrom`).
+ * only previewed (`confirmed: false`) unless they come with `confirm: true` and the `expectedVersion`
+ * of that preview (`version`): any change made meanwhile, by anyone, makes it a 409.
  */
 export const updateConcept = async (user, id, body = {}, session) => {
   const concept = await findConcept(user, id, session);
@@ -587,10 +589,11 @@ export const updateConcept = async (user, id, body = {}, session) => {
   });
   const ratesChange = RATE_KEYS.some((key) => has(body, key));
   if (ratesChange && concept.recurrence === 'installments') throw new AppError('Una cuota extraordinaria no se aumenta; crea otra', 409);
+  if (ratesChange && concept.recurrence === 'once') throw new AppError(ONCE_MESSAGE, 400);
   const fields = readFields(body, units, { partial: true });
   const amounts = readRate(body, units);
   const before = plain(concept);
-  const lastFrom = lastFromOf(before);
+  const version = versionOf(before);
   let newRate = null;
   const last = listOf(concept.rates).reduce((max, r) => (!max || r.from > max.from ? r : max), null);
   if (ratesChange) {
@@ -612,47 +615,47 @@ export const updateConcept = async (user, id, body = {}, session) => {
     : { retroactive: [], decreases: [], skipped: [] };
   const result = {
     newRate,
-    lastFrom,
+    version,
     period,
     ...(movesAmounts ? compareMonth(before, after, period, units) : {}),
     ...differences,
     warnings: await warningsOf(user, after, units, session, period),
   };
   if (movesAmounts && body.confirm !== true) return { confirmed: false, concept: after, ...result };
-  if (movesAmounts) checkUnchanged(lastFrom, body.expectedLastFrom);
+  if (movesAmounts) checkUnchanged(version, body.expectedVersion);
   await concept.save({ session });
   return { confirmed: true, concept, ...result };
 };
 
 /**
- * Raises a concept from a month (`{ from, change, confirm, expectedLastFrom }`): the new rate, what
+ * Raises a concept from a month (`{ from, change, confirm, expectedVersion }`): the new rate, what
  * each unit pays before and after, the retroactive of the months already issued, the units that would
  * pay less and the charged units left out. It is only a preview (`confirmed: false`) unless it comes
- * with `confirm: true` and the `expectedLastFrom` of that preview (`lastFrom`); then the rate is added.
+ * with `confirm: true` and the `expectedVersion` of that preview (`version`); then the rate is added.
  */
 export const raiseConcept = async (user, id, body = {}, session) => {
   const concept = await findConcept(user, id, session);
   if (concept.recurrence === 'installments') throw new AppError('Una cuota extraordinaria no se aumenta; crea otra', 409);
-  if (concept.recurrence === 'once') throw new AppError('Un cobro de una sola vez no se aumenta; crea otro', 400);
+  if (concept.recurrence === 'once') throw new AppError(ONCE_MESSAGE, 400);
   checkFrom(concept, body.from);
   const units = await unitsOf(user, session);
   const newRate = raisedRate(concept, body.from, body.change, units);
   checkAmounts(newRate, concept.unitQuantities);
 
   const current = plain(concept);
-  const lastFrom = lastFromOf(current);
+  const version = versionOf(current);
   const raised = { ...current, rates: [...current.rates, newRate] };
   const issued = await issuedChargesOf(scopeOf(user), concept._id, body.from);
   const result = {
     newRate,
-    lastFrom,
+    version,
     period: body.from,
     ...compareMonth(current, raised, body.from, units),
     ...issuedDifferences(current, newRate, issued, units),
     warnings: await warningsOf(user, raised, units, session, body.from),
   };
   if (body.confirm !== true) return { confirmed: false, concept: null, ...result };
-  checkUnchanged(lastFrom, body.expectedLastFrom);
+  checkUnchanged(version, body.expectedVersion);
   concept.rates.push(newRate);
   await validated(concept);
   await concept.save({ session });
