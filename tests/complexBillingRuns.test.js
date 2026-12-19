@@ -174,11 +174,11 @@ describe('Complex billing runs and charges', () => {
   it('refuses to issue a draft whose concepts changed after it was drafted', async () => {
     const concept = await administration();
     const { body } = await post('/runs/draft', { period: '2027-01' });
-    await new Promise((resolve) => { setTimeout(resolve, 5); });
-    concept.name = 'Administración ordinaria';
-    await concept.save();
+    expect((await put(`/concepts/${concept._id}`, { name: 'Administración ordinaria' })).statusCode).toBe(200);
     const res = await post(`/runs/${body.data._id}/issue`, {});
     expect(res.statusCode).toBe(409);
+    expect(res.body.message).toBe(STALE_DRAFT);
+    expect((await BillingRun.findById(body.data._id)).status).toBe('draft');
     expect(await Charge.countDocuments(base())).toBe(0);
     // Drafting again picks up the change
     const redraft = await post('/runs/draft', { period: '2027-01' });
@@ -477,16 +477,19 @@ describe('Complex billing runs and charges', () => {
     expect(await ChargeConcept.countDocuments({ ...base(), kind: 'retroactive' })).toBe(1);
   });
 
-  it('a raise that lands between the stale check and the claim stops the issue', async () => {
+  it('a raise made while a month is being drafted leaves that draft stale', async () => {
     const concept = await administration({ earlyPayment: null });
     await issueMonths(['2027-01', '2027-02', '2027-03']);
-    const april = await draftRun(scope(), '2027-04');
-    const exists = ChargeConcept.exists.bind(ChargeConcept);
-    jest.spyOn(ChargeConcept, 'exists').mockImplementationOnce(async (...args) => {
-      const answer = await exists(...args);
-      await raise(concept._id, '2027-03', 1200000);
-      return answer;
+    // The raise starts while the draft reads the concepts; it waits for the draft and commits after it
+    let raising;
+    const find = ChargeConcept.find.bind(ChargeConcept);
+    jest.spyOn(ChargeConcept, 'find').mockImplementationOnce((...args) => {
+      raising = raise(concept._id, '2027-03', 1200000);
+      return find(...args);
     });
+    const april = await draftRun(scope(), '2027-04');
+    await raising;
+    expect(april.lines.some((l) => l.kind === 'retroactive')).toBe(false);
     await expect(issueRun(scope(), april._id)).rejects.toThrow(STALE_DRAFT);
     expect((await BillingRun.findById(april._id)).status).toBe('draft');
     expect(await Charge.countDocuments({ ...base(), period: '2027-04' })).toBe(0);
@@ -496,19 +499,30 @@ describe('Complex billing runs and charges', () => {
     expect(await Charge.countDocuments({ ...base(), period: '2027-04', kind: 'retroactive' })).toBe(10);
   });
 
-  it('a raise while the month is being issued moves the retroactive to the next month', async () => {
+  it('a raise that would create a retroactive waits while a month is being issued', async () => {
     const concept = await administration({ earlyPayment: null });
     await issueMonths(['2027-01', '2027-02', '2027-03']);
     const april = await draftRun(scope(), '2027-04');
     const insertMany = Charge.insertMany.bind(Charge);
+    let during;
     jest.spyOn(Charge, 'insertMany').mockImplementationOnce(async (...args) => {
-      await raise(concept._id, '2027-03', 1200000);
+      const change = { mode: 'budget', value: 1200000 };
+      const preview = await post(`/concepts/${concept._id}/increase`, { from: '2027-03', change });
+      during = await post(`/concepts/${concept._id}/increase`, { from: '2027-03', change, confirm: true, expectedVersion: preview.body.data.version });
       return insertMany(...args);
     });
     const issued = await issueRun(scope(), april._id);
+    expect(during.statusCode).toBe(409);
+    expect(during.body.message).toBe('Se está emitiendo un mes. Intenta de nuevo en un momento');
     expect(issued.status).toBe('issued');
     expect(await Charge.countDocuments({ ...base(), period: '2027-04' })).toBe(10);
-    expect(await ChargeConcept.findOne({ ...base(), kind: 'retroactive' }).lean()).toMatchObject({ startsOn: '2027-05' });
+    expect(await ChargeConcept.countDocuments({ ...base(), kind: 'retroactive' })).toBe(0);
+    // Once April is issued, the raise covers April too and goes to May
+    await raise(concept._id, '2027-03', 1200000);
+    const retro = await ChargeConcept.findOne({ ...base(), kind: 'retroactive' }).lean();
+    expect(retro.startsOn).toBe('2027-05');
+    expect(retro.rates[0].unitAmounts.every((e) => e.amount === 40000)).toBe(true);
+    expect([...new Set(retro.retroactiveFor.map((e) => e.period))].sort()).toEqual(['2027-03', '2027-04']);
   });
 
   it('shows a run stuck issuing and the scheduler resumes it', async () => {
@@ -536,8 +550,19 @@ describe('Complex billing runs and charges', () => {
     expect((await Company.findById(ctx.company._id).lean()).complexBilling.lastAutoDraftPeriod).toBeNull();
 
     // Drafted now; its issue fails before the claim
-    jest.spyOn(ChargeConcept, 'exists').mockImplementationOnce(async () => { throw new Error('connection lost'); });
+    const findOne = BillingRun.findOne.bind(BillingRun);
+    let failed = false;
+    jest.spyOn(BillingRun, 'findOne').mockImplementation((filter, ...rest) => {
+      // The issue reads the run by id first; exists() and the draft read by activeKey go through
+      if (filter?._id && !failed) {
+        failed = true;
+        throw new Error('connection lost');
+      }
+      return findOne(filter, ...rest);
+    });
     await draftDueRuns(new Date('2031-03-26T10:00:00-05:00'));
+    expect(failed).toBe(true);
+    jest.restoreAllMocks();
     const [draft] = await BillingRun.find({ ...base(), period: '2031-04' }).lean();
     expect(draft).toMatchObject({ status: 'draft', automatic: true });
     await draftDueRuns(new Date('2031-03-27T10:00:00-05:00'));
@@ -562,19 +587,57 @@ describe('Complex billing runs and charges', () => {
     expect(await AuditLog.countDocuments({ tenantId: ctx.tenant._id, action: 'ISSUE_BILLING_RUN' })).toBe(1);
   });
 
-  it('a voided opening balance can be corrected and charged again', async () => {
+  it('a voided opening balance is not charged nor owed again until an import brings a new one', async () => {
     const unit = ctx.units[0];
     await PropertyUnit.updateOne({ _id: unit._id }, { $set: { openingBalance: { amount: 500000, dueDate: new Date(noon('2026-12-05')) } } });
     await draftRun(scope(), '2027-01');
     const [first] = await chargesOf({ origin: 'opening_balance' });
     await voidCharge(scope(), first._id, { reason: 'El valor estaba mal' });
-    expect((await PropertyUnit.findById(unit._id)).openingBalanceChargeId).toBeNull();
+    const voided = await PropertyUnit.findById(unit._id).lean();
+    expect(voided.openingBalanceChargeId).toBeNull();
+    expect(voided.openingBalance.voidedAt).toBeInstanceOf(Date);
+    expect((await get(`/units/${unit._id}`)).body.data.balance).toBe(0);
+    // Nothing is owed: the unit can be inactivated (and back)
+    expect((await put(`/units/${unit._id}`, { status: 'inactive' })).statusCode).toBe(200);
+    expect((await put(`/units/${unit._id}`, { status: 'active' })).statusCode).toBe(200);
+    await draftRun(scope(), '2027-01');
+    expect(await Charge.countDocuments({ ...base(), origin: 'opening_balance' })).toBe(1);
+
     const row = { Torre: 'A', 'Número': '101', 'Saldo pendiente': 450000, 'Vencimiento del saldo': '2026-12-05' };
     await importUnits(scope(), [row], { dryRun: false, inTransaction });
+    await draftRun(scope(), '2027-01');
     await draftRun(scope(), '2027-01');
     const all = await chargesOf({ origin: 'opening_balance' });
     expect(all.map((c) => [c.status, c.amount]).sort()).toEqual([['pending', 450000], ['voided', 500000]]);
     expect(String((await PropertyUnit.findById(unit._id)).openingBalanceChargeId)).toBe(String(all.find((c) => c.status === 'pending')._id));
+  });
+
+  it('puts back an inactivation when a charge arrived meanwhile, and logs it', async () => {
+    await administration();
+    const run = await draftRun(scope(), '2027-01');
+    await issueRun(scope(), run._id);
+    const unit = ctx.units[2];
+    // The look inside the transaction misses the charge (as if it were inserted right after it)
+    jest.spyOn(Charge, 'exists').mockImplementationOnce(() => ({ session: async () => null }));
+    const res = await put(`/units/${unit._id}`, { status: 'inactive', unitType: 'Tipo B' });
+    expect(res.statusCode).toBe(409);
+    const after = await PropertyUnit.findById(unit._id).lean();
+    expect(after).toMatchObject({ status: 'active', unitType: '' });
+    expect(await AuditLog.countDocuments({ tenantId: ctx.tenant._id, action: 'REVERT_UNIT_UPDATE' })).toBe(1);
+  });
+
+  it('warns when a new concept starts in a month already issued', async () => {
+    await administration();
+    await issueMonths(['2027-01']);
+    const res = await post('/concepts', {
+      name: 'Parqueadero', kind: 'parking', amountMode: 'equal', equalAmount: 50000, startsOn: '2027-01', dueDay: 10,
+    });
+    expect(res.statusCode).toBe(201);
+    expect(res.body.data.warnings).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'MONTH_ALREADY_ISSUED' })]));
+    const later = await post('/concepts', {
+      name: 'Gimnasio', kind: 'other', amountMode: 'equal', equalAmount: 20000, startsOn: '2027-02', dueDay: 10,
+    });
+    expect(later.body.data.warnings.map((w) => w.code)).not.toContain('MONTH_ALREADY_ISSUED');
   });
 
   it('a retroactive keeps a unit that became inactive', async () => {
@@ -597,6 +660,7 @@ describe('Complex billing runs and charges', () => {
     expect((await get('/runs', '', ctx.viewer)).statusCode).toBe(200);
     expect((await get('/charges', '', ctx.viewer)).statusCode).toBe(200);
     expect((await post('/runs/draft', { period: '2027-02' }, ctx.viewer)).statusCode).toBe(403);
+    expect((await post(`/runs/${run._id}/issue`, {}, ctx.viewer)).statusCode).toBe(403);
     expect((await post(`/runs/${run._id}/void`, { reason: 'x' }, ctx.viewer)).statusCode).toBe(403);
     expect((await post('/charges', {}, ctx.viewer)).statusCode).toBe(403);
     expect((await post(`/charges/${charge._id}/void`, { reason: 'x' }, ctx.viewer)).statusCode).toBe(403);

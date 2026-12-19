@@ -4,6 +4,7 @@ import ChargeConcept, {
 } from '../../models/ChargeConcept.js';
 import PropertyUnit, { UNIT_KINDS } from '../../models/PropertyUnit.js';
 import BillingRun from '../../models/BillingRun.js';
+import { bumpBillingRevision } from './billingRevision.service.js';
 import AppError from '../../utils/AppError.js';
 import { bogotaYmd } from '../../utils/dates.js';
 import { scopeOf, textOf } from './units.service.js';
@@ -19,6 +20,8 @@ export const EQUAL_AMOUNT_MESSAGE = 'La ley reparte la administración por coefi
 export const SCOPE_NARROWED_MESSAGE = 'Este cobro de administración no incluye a todas las unidades. Confirma que así lo aprobó la asamblea';
 const ONCE_MESSAGE = 'Un cobro de una sola vez no se aumenta; crea otro';
 export const CHANGED_MESSAGE = 'El cobro cambió mientras lo revisabas. Vuelve a revisar';
+export const ISSUING_MESSAGE = 'Se está emitiendo un mes. Intenta de nuevo en un momento';
+export const MONTH_ALREADY_ISSUED_MESSAGE = 'Ese mes ya se emitió: este cobro no se cobrará en él. Si hace falta, haz un cargo ocasional';
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const NARROWING_KEYS = ['blocks', 'unitTypes', 'unitIds', 'excludedUnitIds'];
@@ -501,18 +504,6 @@ const nextOpenPeriod = async (user, session) => {
   return after > current ? after : current;
 };
 
-/**
- * Marks the complex's drafts stale, inside the transaction that changes a concept. An issue only
- * claims a draft whose staleAt is not after its draftedAt (billingRuns.service.js), and a draft being
- * claimed at the same time is a write conflict here, so a change and an issue never cross: either the
- * draft is issued first (and a retroactive moves to the next month) or it must be drafted again.
- */
-const markDraftsStale = (user, session) => BillingRun.updateMany(
-  { ...scopeOf(user), status: 'draft' },
-  { $set: { staleAt: new Date() } },
-  { session },
-);
-
 /** The difference each unit owes for each month: `[{ unitId, period, amount }]`, adding up to the retroactive lines. */
 const retroactiveMonths = (concept, newRate, issued, units, lines) => {
   const periods = [...new Set(lines.flatMap((l) => l.periods))].sort();
@@ -526,10 +517,14 @@ const retroactiveMonths = (concept, newRate, issued, units, lines) => {
  * A confirmed raise of months already issued becomes a concept of its own: kind retroactive, charged
  * once in the next month that can still be issued, per unit, with its own due day (no late interest
  * before it). It keeps the raised concept (`sourceConceptId`) and, per unit, the difference of each
- * month (`retroactiveFor`), which the charges copy. Null when no unit owes a difference.
+ * month (`retroactiveFor`), which the charges copy. Null when no unit owes a difference. While a month
+ * of the complex is being issued it is a 409: the retroactive could not know whether that month counts.
  */
 const createRetroactive = async (user, source, newRate, issued, units, lines, session) => {
   if (!lines.length) return null;
+  // Read in the change's transaction, which also writes the revision: an issue claiming a month at the
+  // same time is a write conflict, so the month is either seen issuing here or claimed after this
+  if (await BillingRun.exists({ ...scopeOf(user), status: 'issuing' }).session(session || null)) throw new AppError(ISSUING_MESSAGE, 409);
   const startsOn = await nextOpenPeriod(user, session);
   const [retroactive] = await ChargeConcept.create([{
     ...scopeOf(user),
@@ -632,8 +627,13 @@ export const createConcept = async (user, body, session) => {
   const units = await unitsOf(user, session);
   const concept = await validated(buildConcept(user, body || {}, units));
   await concept.save({ session });
-  await markDraftsStale(user, session);
-  return { concept, warnings: await warningsOf(user, concept, units, session) };
+  await bumpBillingRevision(scopeOf(user), session);
+  const warnings = await warningsOf(user, concept, units, session);
+  // A month already issued (or being issued) will not get this concept: said, not stopped
+  if (await BillingRun.exists({ ...scopeOf(user), period: concept.startsOn, status: { $in: ['issuing', 'issued'] } }).session(session || null)) {
+    warnings.push({ code: 'MONTH_ALREADY_ISSUED', message: MONTH_ALREADY_ISSUED_MESSAGE });
+  }
+  return { concept, warnings };
 };
 
 /**
@@ -691,7 +691,7 @@ export const updateConcept = async (user, id, body = {}, session) => {
   const retroactiveConcept = newRate
     ? await createRetroactive(user, after, newRate, issued, units, differences.retroactive, session)
     : null;
-  await markDraftsStale(user, session);
+  await bumpBillingRevision(scopeOf(user), session);
   return { confirmed: true, concept, retroactiveConcept, ...result };
 };
 
@@ -729,6 +729,6 @@ export const raiseConcept = async (user, id, body = {}, session) => {
   await validated(concept);
   await concept.save({ session });
   const retroactiveConcept = await createRetroactive(user, current, newRate, issued, units, result.retroactive, session);
-  await markDraftsStale(user, session);
+  await bumpBillingRevision(scopeOf(user), session);
   return { confirmed: true, concept, retroactiveConcept, ...result };
 };

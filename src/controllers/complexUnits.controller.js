@@ -30,7 +30,10 @@ export const postGenerateUnits = catchAsync(async (req, res) => {
 });
 
 export const putUnit = catchAsync(async (req, res) => {
-  const unit = await updateUnit(req.user, req.params.id, req.body);
+  const unit = await updateUnit(req.user, req.params.id, req.body, {
+    // A charge arrived while it was being inactivated: the change was put back
+    onReverted: (details) => logAudit(req, { action: 'REVERT_UNIT_UPDATE', module: 'COMPLEX_UNITS', targetId: String(req.params.id), details }),
+  });
   await logAudit(req, { action: 'UPDATE_UNIT', module: 'COMPLEX_UNITS', targetId: String(unit._id), details: { fields: Object.keys(req.body) } });
   res.json({ success: true, data: await unitWithBalance(req.user, unit) });
 });
