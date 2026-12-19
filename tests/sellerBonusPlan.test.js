@@ -231,6 +231,23 @@ describe('The seller bonus is a discount on the financing plan', () => {
     expect(sum(quotas)).toBe(TOTAL - BONUS);
   });
 
+  it('a contract that already has a bonus from the sale or the import asks to confirm it is not discounted twice', async () => {
+    const contract = await signedContract();
+    // A sale in Operix took the catalog bonus off the total: the contract value may already be net
+    await Contract.updateOne({ _id: contract._id }, { bonus: 'Bono lanzamiento', bonusValue: BONUS });
+    const res = await generate(planBody(contract._id, { bonus: bonus('firstQuota') }));
+    expect(res.statusCode).toBe(409);
+    expect(res.body.message).toMatch(/dos veces/);
+    expect(res.body.data).toMatchObject({ priorBonus: { name: 'Bono lanzamiento', value: BONUS } });
+    expect((await quotasOf(contract._id)).every((q) => !q.bonusDiscount)).toBe(true);
+
+    const confirmed = await generate(planBody(contract._id, { bonus: bonus('firstQuota', { confirmPriorBonus: true }) }));
+    expect(confirmed.statusCode).toBe(200);
+    expect(find(await quotasOf(contract._id), 'normal', 1)).toMatchObject({ value: 0, bonusDiscount: BONUS });
+    // Once the plan carries the bonus, structuring it again asks nothing
+    expect((await generate(planBody(contract._id, { bonus: bonus('firstQuota') }))).statusCode).toBe(200);
+  });
+
   it('bonus: null takes the bonus off: the quotas go back to their agreed value', async () => {
     const contract = await signedContract({ secondInitialPaid: 1500000 });
     expect((await generate(planBody(contract._id, { bonus: bonus('initialBalance') }))).statusCode).toBe(200);

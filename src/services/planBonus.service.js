@@ -33,6 +33,8 @@ export const normalizePlanBonus = (input) => {
   const reference = String(input.reference || '').trim();
   if (!reference) throw new AppError('Escribe la cláusula o la campaña del bono', 400);
   const bonus = { value: Math.round(value), target, reference };
+  // The user confirmed that the contract value does not already discount a bonus of the sale or the import
+  if (input.confirmPriorBonus === true) bonus.confirmPriorBonus = true;
   if (target === 'quota') {
     const number = Number(input.quota?.number);
     if (!Number.isInteger(number) || number < 1) throw new AppError('Elige la cuota a la que se aplica el bono', 400);
@@ -111,4 +113,22 @@ export const applyPlanBonus = ({ quotas, bonus, companyId }) => {
     remaining -= part;
   }
   return applied;
+};
+
+/**
+ * A sale in Operix takes a catalog bonus off the total, and the import keeps BONO / VALOR BONO: such a
+ * contract value may already be net. Applying a bonus on its plan could discount it twice, so the first
+ * time the user has to confirm it (409 with the bonus the contract already has).
+ */
+export const assertNoPriorBonus = (contract, bonus) => {
+  if (!bonus || bonus.target === 'other' || bonus.confirmPriorBonus) return;
+  if (contract.planBonus?.value) return;
+  const value = Number(contract.bonusValue) || 0;
+  if (!(value > 0)) return;
+  const name = contract.bonus || '';
+  throw new AppError(
+    `Este contrato ya registra un bono${name ? ` («${name}»)` : ''} de ${money(value)} desde la venta o la importación. Si el valor del contrato ya lo descuenta, aplicarlo en el plan lo descontaría dos veces: confirma que el valor del contrato no lo incluye`,
+    409,
+    { priorBonus: { name, value } },
+  );
 };

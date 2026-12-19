@@ -6,7 +6,7 @@ import AppError from '../utils/AppError.js';
 import { assertContractOpen } from './contractTermination.service.js';
 
 const CLOSED_PLAN = 'Este contrato está terminado: su plan de pagos ya no se puede cambiar.';
-import { normalizePlanBonus, applyPlanBonus, restoreBonusDiscount } from './planBonus.service.js';
+import { normalizePlanBonus, applyPlanBonus, restoreBonusDiscount, assertNoPriorBonus } from './planBonus.service.js';
 import { toCalendarDate, fromCalendarDate, addMonthsClamped } from './paymentPlanRules.js';
 
 const MAX_QUOTAS = 600;
@@ -327,6 +327,7 @@ export async function generateContractSchedule({
     const planBonus = requestedBonus === undefined
       ? (contract.planBonus?.value ? normalizePlanBonus(contract.planBonus.toObject ? contract.planBonus.toObject() : contract.planBonus) : null)
       : requestedBonus;
+    assertNoPriorBonus(contract, requestedBonus);
 
     // Existing quotas, back at their agreed value: a seller bonus is applied again below, so it is
     // never discounted twice. A quota the bonus alone had settled has no money and is replaced
@@ -466,7 +467,10 @@ export async function generateContractSchedule({
     contract.totalValue = parsedTotalValue - bonusApplied;
     if (planBonus) {
       contract.planBonus = {
-        ...planBonus,
+        value: planBonus.value,
+        target: planBonus.target,
+        quota: planBonus.quota,
+        reference: planBonus.reference,
         contractValue: parsedTotalValue,
         applied: bonusParts.map((p) => ({ type: p.quota.type, number: p.quota.number, amount: p.amount })),
         appliedAt: new Date(),

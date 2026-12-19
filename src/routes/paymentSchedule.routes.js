@@ -154,7 +154,7 @@ router.post('/generate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
     return res.json({ success: true, message: result.message, data: result });
   } catch (error) {
     console.error('[PAYMENT_SCHEDULE] Error generating schedule:', stackForLog(error));
-    return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+    return res.status(error.statusCode || 500).json({ success: false, message: error.message, ...(error.isOperational && error.data && { data: error.data }) });
   }
 });
 
