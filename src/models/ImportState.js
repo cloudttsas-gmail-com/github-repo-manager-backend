@@ -14,6 +14,9 @@ const importStateSchema = new mongoose.Schema({
   // The choices of the last anonymized copy (see ANONYMIZE_CHOICES); in an anonymized project, the ones in force
   anonymize: { type: mongoose.Schema.Types.Mixed, default: null },
   key: { type: String, select: false },
+  // The last two lists of data to complete given for this project (importTodo.service.js): what each one
+  // asked for, to say in the next one how much was corrected. { last, previous }: { hash, file, at, keys }
+  todo: { type: mongoose.Schema.Types.Mixed, default: null, select: false },
 }, { timestamps: true });
 
 export default mongoose.model('ImportState', importStateSchema);
