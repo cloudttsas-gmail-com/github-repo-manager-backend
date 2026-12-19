@@ -17,11 +17,13 @@ const MESSAGE = 'Esta función no está disponible para este tipo de negocio.';
 const CLOSED = [
   'category', 'transaction', 'import', 'dashboard', 'client', 'lot', 'payment', 'aiChat', 'knowledge',
   'escalation', 'portal', 'whatsapp', 'report', 'bonus', 'commissionPlan', 'commission', 'paymentSchedule',
-  'paymentPlan', 'contract', 'contractTemplate', 'collectionAction', 'campaign', 'interest', 'legalRequirement',
+  'paymentPlan', 'contract', 'contractTemplate', 'collectionAction', 'campaign', 'legalRequirement',
   'importReview', 'contractClauses', 'ai',
 ];
 // Only a residential complex can use them
 const COMPLEX_ONLY = ['complex'];
+// Their session routes serve real estate and residential complexes (the interest policy: late interest)
+const SHARED = ['interest'];
 // Open to every business type
 const OPEN = [
   'auth', 'admin', 'company', 'tenant', 'public', 'bank', 'limit', 'audit',
@@ -103,7 +105,7 @@ describe('routes closed by business type', () => {
     ['get', '/api/reports/sales'], ['get', '/api/bonuses'], ['get', '/api/commission-plans'], ['get', '/api/commissions'],
     ['post', '/api/payment-schedule/simulate'], ['get', '/api/payment-plan/policy'], ['get', '/api/contracts/terminated'],
     ['get', '/api/contract-templates'], ['get', '/api/collection-actions'], ['get', '/api/campaigns'],
-    ['get', '/api/interest/policy'], ['get', '/api/legal-requirement/settings'], ['get', '/api/import-review'],
+    ['get', '/api/legal-requirement/settings'], ['get', '/api/import-review'],
     ['get', '/api/contract-clauses/settings'], ['get', '/api/import/export'], ['post', '/api/import/excel'],
     ['post', '/api/import/update-columns'], ['post', '/api/import/excel-lots'],
   ];
@@ -190,9 +192,11 @@ describe('routes closed by business type', () => {
   it('keeps open what is not real estate only', async () => {
     expect((await request(app).get('/api/admin-users/all').set(ctx.resAdmin)).statusCode).toBe(200);
     expect((await request(app).get('/api/banks').set(ctx.resAdmin)).statusCode).toBe(200);
-    // the official usury rate is open
+    // the official usury rate is open, and the interest policy serves the complex's late interest
     const usury = await request(app).get('/api/interest/usury').set(ctx.resAdmin);
     expect(usury.body.code).not.toBe(WRONG);
+    const policy = await request(app).get(`/api/interest/policy?companyId=${ctx.resCompany._id}`).set(ctx.resAdmin);
+    expect(policy.statusCode).toBe(200);
   });
 
   it('closes the call logs to a residential tenant_admin and keeps them for a real estate one', async () => {
@@ -237,16 +241,16 @@ describe('every mounted router is classified', () => {
     expect(mounts.every((m) => m.file)).toBe(true);
   });
 
-  it('puts every mount in exactly one of CLOSED, OPEN or COMPLEX_ONLY', () => {
+  it('puts every mount in exactly one of CLOSED, OPEN, COMPLEX_ONLY or SHARED', () => {
     for (const { mount, file } of mounts) {
-      const lists = [CLOSED, OPEN, COMPLEX_ONLY].filter((list) => list.includes(file)).length;
+      const lists = [CLOSED, OPEN, COMPLEX_ONLY, SHARED].filter((list) => list.includes(file)).length;
       expect({ mount, file, lists }).toEqual({ mount, file, lists: 1 });
     }
   });
 
   it('lists no router twice or one that is not mounted', () => {
     const mounted = mounts.map((m) => m.file);
-    for (const file of [...CLOSED, ...OPEN, ...COMPLEX_ONLY]) expect(mounted).toContain(file);
+    for (const file of [...CLOSED, ...OPEN, ...COMPLEX_ONLY, ...SHARED]) expect(mounted).toContain(file);
   });
 
   it('closed routers use requireBusinessType and open ones do not', () => {
@@ -266,6 +270,10 @@ describe('every mounted router is classified', () => {
     for (const file of COMPLEX_ONLY) {
       const source = fs.readFileSync(path.join(root, 'routes', `${file}.routes.js`), 'utf8');
       expect({ file, closes: source.includes("requireBusinessType('residential_complex')") }).toEqual({ file, closes: true });
+    }
+    for (const file of SHARED) {
+      const source = fs.readFileSync(path.join(root, 'routes', `${file}.routes.js`), 'utf8');
+      expect({ file, closes: source.includes("requireBusinessType('real_estate', 'residential_complex')") }).toEqual({ file, closes: true });
     }
     for (const file of OPEN) {
       const source = fs.readFileSync(path.join(root, 'routes', `${file}.routes.js`), 'utf8');
