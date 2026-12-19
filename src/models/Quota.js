@@ -52,6 +52,20 @@ const quotaSchema = new mongoose.Schema({
   // A charge that is not part of the price (it is still owed and collected like a quota):
   // lot_transfer_fee = administrative fee of a lot transfer (contract clause)
   concept: { type: String, enum: ['lot_transfer_fee'] },
+  // The one quota the contract fixes at another value (e.g. the last one). Every other quota keeps the
+  // contract's value: a difference is never spread among them
+  special: { type: Boolean, default: undefined },
+  specialNote: { type: String, trim: true },
+  // «Corregir valor pagado»: each hand correction of amountPaid, with who made it and why
+  paidAmountCorrections: [{
+    _id: false,
+    from: Number,
+    to: Number,
+    reason: { type: String, trim: true },
+    by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    byName: String,
+    at: { type: Date, default: Date.now },
+  }],
 }, { timestamps: true });
 
 quotaSchema.index({ tenantId: 1, companyId: 1 });

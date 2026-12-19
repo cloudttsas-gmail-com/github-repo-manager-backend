@@ -39,6 +39,9 @@ export const PERMISSIONS = {
   PAGOS_RECEIPT: 'PAGOS_RECEIPT',
   PAGOS_PORTAL: 'PAGOS_PORTAL',
   PAGOS_EDIT: 'PAGOS_EDIT', // Correct an approved payment
+  // Correct by hand the paid amount of one quota. Only the superadmin for now; a role gets it by
+  // adding it to its list below
+  CUOTAS_EDIT_PAID: 'CUOTAS_EDIT_PAID',
 
   // CONTRATOS (legal state, initial deadline extension, otrosí)
   CONTRATOS_LEGAL: 'CONTRATOS_LEGAL',
@@ -95,6 +98,7 @@ export const PERMISSIONS = {
  */
 // Real estate admins take every permission but these: the platform ones and those of a residential complex
 const REAL_ESTATE_ADMIN_EXCLUDED = [
+  PERMISSIONS.CUOTAS_EDIT_PAID,
   PERMISSIONS.CONFIG_SUPER,
   PERMISSIONS.SYSTEM_LOGS,
   PERMISSIONS.UNIDADES_VIEW,

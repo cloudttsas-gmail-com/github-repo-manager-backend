@@ -315,7 +315,28 @@ const quotasOf = (row, { contractId, contractInfo, initialNumbers, base, mark })
       counts.normal++;
     }
   }
+  markSpecialQuota(quotas, contractInfo);
   return { quotas, counts };
+};
+
+/**
+ * The contract fixes the value of its quotas and may fix one at another value (e.g. a last quota of
+ * 812,932 among quotas of 773,000). When the plan lacks exactly what one paid quota received above
+ * its value, that quota is the special one and takes what was paid as its value. Otherwise no value
+ * changes: a difference is never spread among the quotas (the review shows it to be fixed).
+ */
+const markSpecialQuota = (quotas, { totalValue }) => {
+  if (!(totalValue > 0)) return;
+  const missing = totalValue - quotas.reduce((sum, q) => sum + (q.value || 0), 0);
+  if (Math.abs(missing) < 1) return;
+  const matches = quotas.filter((q) => q.type === 'normal' && q.amountPaid > 0 && q.value > 0
+    && Math.abs(q.amountPaid - (q.value + missing)) <= 1);
+  if (matches.length !== 1) return;
+  const [special] = matches;
+  special.value += missing;
+  special.special = true;
+  special.specialNote = 'Cuota especial: el contrato fija otro valor para esta cuota (importación)';
+  special.status = special.amountPaid >= special.value ? 'pagado' : 'pendiente';
 };
 
 /**

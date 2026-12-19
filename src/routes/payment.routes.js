@@ -7,6 +7,8 @@ import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
+import { correctQuotaPaidAmount } from '../services/quotaPaidAmount.service.js';
+import { logAudit } from '../utils/auditLogger.js';
 
 const router = express.Router();
 
@@ -44,6 +46,28 @@ router.post('/manual',
   checkPermission(PERMISSIONS.PAGOS_CREATE), 
   upload.single('capture'), 
   registerManualPayment
+);
+// «Corregir valor pagado» of one quota (superadmin for now: CUOTAS_EDIT_PAID)
+router.put('/quotas/:quotaId/paid-amount',
+  companyMiddleware,
+  checkPermission(PERMISSIONS.CUOTAS_EDIT_PAID),
+  async (req, res, next) => {
+    try {
+      const { tenantId, companyId } = req.user;
+      const { quota, from, to } = await correctQuotaPaidAmount({
+        quotaId: req.params.quotaId, tenantId, companyId, amountPaid: req.body?.amountPaid, reason: req.body?.reason, user: req.user,
+      });
+      await logAudit(req, {
+        action: 'CORRECT_QUOTA_PAID_AMOUNT',
+        module: 'PAYMENTS',
+        targetId: quota._id,
+        details: { contractId: quota.contract, cuotaNumber: quota.number, type: quota.type, value: quota.value, from, to, reason: req.body.reason.trim() },
+      });
+      res.json({ success: true, message: 'Valor pagado corregido', data: { quota } });
+    } catch (error) {
+      next(error);
+    }
+  }
 );
 router.put('/:id/approve', 
   companyMiddleware, 
