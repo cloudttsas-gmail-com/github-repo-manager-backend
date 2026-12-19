@@ -3,6 +3,8 @@ import { logAudit } from '../utils/auditLogger.js';
 import {
   listPayments, previewPayment, registerPayment, reversePayment,
 } from '../services/complex/unitPayments.service.js';
+import { paymentReceipt } from '../services/complex/unitStatement.service.js';
+import { buildUnitReceiptPdf } from '../utils/unitReceipt.js';
 
 const MODULE = 'COMPLEX_PAYMENTS';
 
@@ -33,4 +35,14 @@ export const postReversePayment = catchAsync(async (req, res) => {
     reason: req.body?.reason, audit: paymentAudit(req, 'REVERSE_UNIT_PAYMENT'),
   });
   res.json({ success: true, data });
+});
+
+/** The receipt of a payment: a PDF, or its data with `?format=json`. */
+export const getPaymentReceipt = catchAsync(async (req, res) => {
+  const { logo, ...data } = await paymentReceipt(req.user, req.params.id);
+  if (req.query.format === 'json') return res.json({ success: true, data });
+  const pdf = await buildUnitReceiptPdf({ ...data, logo });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename=recibo-${data.receiptNumber || data._id}.pdf`);
+  return res.send(pdf);
 });

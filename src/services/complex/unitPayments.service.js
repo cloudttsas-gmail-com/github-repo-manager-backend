@@ -7,6 +7,7 @@ import BillingRun from '../../models/BillingRun.js';
 import Company from '../../models/Company.js';
 import UsuryRate from '../../models/UsuryRate.js';
 import AuditLog from '../../models/AuditLog.js';
+import { ensureSequence, getNextSequence } from '../../models/Counter.js';
 import AppError from '../../utils/AppError.js';
 import { claimPaymentRequest } from '../../utils/idempotency.js';
 import { bogotaYmd, parseBusinessDate } from '../../utils/dates.js';
@@ -87,7 +88,7 @@ const readPayment = (body = {}, { register }) => {
 // ---------------------------------------------------------------- shared
 
 /** The complex's late interest terms: its policy, the usury rates (only when on), calendar and grace. */
-const interestTerms = async (scope) => {
+export const interestTerms = async (scope) => {
   const [policy, company] = await Promise.all([
     interestPolicyOf(scope.tenantId, scope.companyId),
     Company.findOne({ _id: scope.companyId, tenantId: scope.tenantId }).select('complexBilling').lean(),
@@ -235,13 +236,17 @@ export const previewPayment = async (scope, body) => {
 /**
  * Registers a payment of a unit and applies it, once per `requestId` (a repeated one is a 409). An
  * inactive unit is a 409. `audit(session, payment, details)` logs it inside the transaction. Answers
- * `{ payment, unitLabel, missingUsury, staleUsury }`; the receipt number comes later (task 9).
+ * `{ payment, unitLabel, missingUsury, staleUsury }`. Its receipt number is taken from the company's
+ * counter inside the transaction: two payments at the same time conflict on it and one retries, so a
+ * number is never repeated and only a committed payment uses one. Complexes and real-estate projects
+ * are different companies, so their numbers never mix.
  */
 export const registerPayment = async (scope, body, { audit } = {}) => {
   const input = readPayment(body, { register: true });
   const unit = await findUnit(scope, input.unitId);
   await convertOpeningBalances(scope);
   const terms = await interestTerms(scope);
+  await ensureSequence(scope.companyId, scope.tenantId, 'RECEIPT');
   const release = await claimPaymentRequest(`complex-payment:${scope.companyId}`, input.requestId);
   try {
     return await inTransaction(async (session) => {
@@ -252,6 +257,7 @@ export const registerPayment = async (scope, body, { audit } = {}) => {
       checkFirst(input.firstChargeIds, plan.open);
       await writeEntries(scope, charges, plan.applied, session);
       const paidAt = parseBusinessDate(input.paidDay);
+      const receiptNumber = String(await getNextSequence(scope.companyId, scope.tenantId, 'RECEIPT', { session }));
       const [payment] = await UnitPayment.create([{
         ...scopeOf(scope),
         unitId: unit._id,
@@ -266,6 +272,7 @@ export const registerPayment = async (scope, body, { audit } = {}) => {
         firstChargeIds: input.firstChargeIds.length ? input.firstChargeIds : undefined,
         applied: plan.applied.map((e) => ({ ...e, at: paidAt })),
         creditRemaining: plan.credit,
+        receiptNumber,
         createdBy: actorOf(scope),
       }], { session });
       await audit?.(session, payment, {
@@ -273,6 +280,7 @@ export const registerPayment = async (scope, body, { audit } = {}) => {
         amount: input.amount,
         paidAt: input.paidDay,
         method: input.method,
+        receiptNumber,
         applied: plan.applied.map((e) => ({ ...e, chargeId: idOf(e.chargeId) })),
         credit: plan.credit,
         firstChargeIds: input.firstChargeIds,

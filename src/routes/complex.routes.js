@@ -1,12 +1,12 @@
 import express from 'express';
 import multer from 'multer';
-import { protect, checkPermission } from '../middleware/auth.js';
+import { protect, checkPermission, checkAnyPermission } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import {
-  getUnits, getUnit, postUnit, postGenerateUnits, putUnit, getImportTemplate, postImportUnits,
+  getUnits, getUnit, getUnitStatement, postUnit, postGenerateUnits, putUnit, getImportTemplate, postImportUnits,
 } from '../controllers/complexUnits.controller.js';
 import { MAX_IMPORT_BYTES } from '../services/complex/unitImport.service.js';
 import AppError from '../utils/AppError.js';
@@ -16,7 +16,7 @@ import {
 } from '../controllers/complexBilling.controller.js';
 import { getPeople, postResident, putResident, postEndResident, postChangeOwner } from '../controllers/complexResidents.controller.js';
 import {
-  getPayments, postPaymentPreview, postPayment, postReversePayment,
+  getPayments, getPaymentReceipt, postPaymentPreview, postPayment, postReversePayment,
 } from '../controllers/complexPayments.controller.js';
 
 // Residential complex: apartments, charges and payments. Only a residential_complex tenant can use it.
@@ -48,6 +48,7 @@ router.get('/units', checkPermission(PERMISSIONS.UNIDADES_VIEW), getUnits);
 router.get('/units/import/template', checkPermission(PERMISSIONS.UNIDADES_VIEW), getImportTemplate);
 router.post('/units/import', checkPermission(PERMISSIONS.UNIDADES_MANAGE), uploadSheet, postImportUnits);
 router.get('/units/:id', checkPermission(PERMISSIONS.UNIDADES_VIEW), getUnit);
+router.get('/units/:id/statement', checkAnyPermission([PERMISSIONS.COBROS_VIEW, PERMISSIONS.RECAUDOS_VIEW]), getUnitStatement);
 router.post('/units/generate', checkPermission(PERMISSIONS.UNIDADES_MANAGE), postGenerateUnits);
 router.post('/units', checkPermission(PERMISSIONS.UNIDADES_MANAGE), postUnit);
 router.put('/units/:id', checkPermission(PERMISSIONS.UNIDADES_MANAGE), putUnit);
@@ -72,6 +73,7 @@ router.post('/charges/:id/void', checkPermission(PERMISSIONS.COBROS_MANAGE), pos
 router.get('/settings', checkPermission(PERMISSIONS.COBROS_VIEW), getSettings);
 router.put('/settings', checkPermission(PERMISSIONS.COBROS_MANAGE), putSettings);
 router.get('/payments', checkPermission(PERMISSIONS.RECAUDOS_VIEW), getPayments);
+router.get('/payments/:id/receipt', checkPermission(PERMISSIONS.RECAUDOS_VIEW), getPaymentReceipt);
 router.post('/payments/preview', checkPermission(PERMISSIONS.RECAUDOS_VIEW), postPaymentPreview);
 router.post('/payments', checkPermission(PERMISSIONS.RECAUDOS_MANAGE), postPayment);
 router.post('/payments/:id/reverse', checkPermission(PERMISSIONS.RECAUDOS_MANAGE), postReversePayment);
