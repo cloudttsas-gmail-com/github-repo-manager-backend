@@ -221,8 +221,9 @@ describe('concept model', () => {
     const errorsOf = (rates) => new ChargeConcept({ ...base, rates }).validate().then(() => ({}), (error) => error.errors);
     expect(await errorsOf([rate('2027-01'), rate('2027-03')])).toEqual({});
     expect((await errorsOf([rate('2026-12')]))['rates.0.from'].message).toBe('Un valor no puede regir antes de que empiece el cobro');
-    expect((await errorsOf([rate('2027-03'), rate('2027-03')]))['rates.1.from'].message).toBe('Cada valor debe regir después del anterior');
-    expect((await errorsOf([rate('2027-03'), rate('2027-02')]))['rates.1.from']).toBeDefined();
+    // Same month as the one before: a later raise of that month, allowed
+    expect(await errorsOf([rate('2027-03'), rate('2027-03')])).toEqual({});
+    expect((await errorsOf([rate('2027-03'), rate('2027-02')]))['rates.1.from'].message).toBe('Un valor no puede regir antes del anterior');
   });
 });
 
@@ -449,9 +450,13 @@ describe('Complex charge concepts', () => {
     expect(res.body.data.confirmed).toBe(true);
     expect(res.body.data.concept.name).toBe('Administración 2027');
     expect(res.body.data.concept.rates.map((r) => [r.from, r.totalBudget])).toEqual([['2027-01', 1000000], ['2027-04', 1200000]]);
-    for (const from of ['2027-04', '2027-02', '2026-12']) {
+    for (const from of ['2027-02', '2026-12']) {
       expect((await put(`/concepts/${created._id}`, { totalBudget: 1, from })).statusCode).toBe(400);
     }
+    const before = await put(`/concepts/${created._id}`, { totalBudget: 1, from: '2027-03' });
+    expect(before.body.message).toBe('El nuevo valor debe regir desde abril de 2027 o después');
+    // The month the current value started is allowed (only a preview here)
+    expect((await put(`/concepts/${created._id}`, { totalBudget: 1300000, from: '2027-04' })).body.data).toMatchObject({ confirmed: false, total: { before: 1200000, after: 1300000 } });
     const bad = await put(`/concepts/${created._id}`, { amountMode: 'equal', from: '2027-06' });
     expect(bad.statusCode).toBe(400);
     expect((await put(`/concepts/${created._id}`, { kind: 'parking' })).statusCode).toBe(400);
@@ -498,13 +503,46 @@ describe('Complex charge concepts', () => {
     expect(await AuditLog.countDocuments({ tenantId: ctx.tenant._id, action: 'RAISE_CHARGE_CONCEPT' })).toBe(1);
   });
 
+  it('raises from the month the current value started, and a second raise of that month asks only the new difference', async () => {
+    const created = (await post('/concepts', admin())).body.data.concept;
+    const own = (u, period, amount) => ({ unitId: u._id, conceptId: created._id, period, amount, status: 'pending' });
+    issued = [own(ctx.u1, '2027-01', 400000), own(ctx.u1, '2027-02', 400000), own(ctx.u2, '2027-01', 600000), own(ctx.u2, '2027-02', 600000)];
+    // Approved in March, in force from January, when the concept started
+    const raise = { from: '2027-01', change: { mode: 'percent', value: 10 } };
+    const preview = await post(`/concepts/${created._id}/increase`, raise);
+    expect(preview.statusCode).toBe(200);
+    expect(preview.body.data.retroactive).toEqual([
+      { unitId: String(ctx.u1._id), amount: 80000, periods: ['2027-01', '2027-02'] },
+      { unitId: String(ctx.u2._id), amount: 120000, periods: ['2027-01', '2027-02'] },
+    ]);
+    const done = await post(`/concepts/${created._id}/increase`, { ...raise, confirm: true, expectedVersion: preview.body.data.version });
+    expect(done.statusCode).toBe(200);
+    const saved = await ChargeConcept.findById(created._id).lean();
+    expect(saved.rates.map((r) => [r.from, r.totalBudget])).toEqual([['2027-01', 1000000], ['2027-01', 1100000]]);
+
+    // The first retroactive, as charged: the second raise of January compares with 440.000 and 660.000
+    const retro = (u, amount) => ({
+      unitId: u._id, conceptId: id(), sourceConceptId: created._id, status: 'pending', periods: ['2027-01', '2027-02'],
+      retroactiveFor: [{ period: '2027-01', amount }, { period: '2027-02', amount }],
+    });
+    issued = [...issued, retro(ctx.u1, 40000), retro(ctx.u2, 60000)];
+    const second = await post(`/concepts/${created._id}/increase`, { from: '2027-01', change: { mode: 'budget', value: 1200000 } });
+    expect(second.statusCode).toBe(200);
+    // The last rate appended rules January
+    expect(second.body.data.lines.find((l) => l.unitId === String(ctx.u1._id))).toMatchObject({ before: 440000, after: 480000 });
+    expect(second.body.data.retroactive).toEqual([
+      { unitId: String(ctx.u1._id), amount: 80000, periods: ['2027-01', '2027-02'] },
+      { unitId: String(ctx.u2._id), amount: 120000, periods: ['2027-01', '2027-02'] },
+    ]);
+  });
+
   it('refuses to raise an extraordinary in installments, and a bad from', async () => {
     const extra = (await post('/concepts', admin({ name: 'Fachada', kind: 'extraordinary', recurrence: 'installments', installments: 6 }))).body.data.concept;
     const res = await post(`/concepts/${extra._id}/increase`, { from: '2027-03', change: { mode: 'percent', value: 10 } });
     expect(res.statusCode).toBe(409);
     expect(res.body.message).toBe('Una cuota extraordinaria no se aumenta; crea otra');
     const created = (await post('/concepts', admin())).body.data.concept;
-    for (const from of ['2027-01', '2026-06', 'enero', undefined]) {
+    for (const from of ['2026-06', 'enero', undefined]) {
       expect((await post(`/concepts/${created._id}/increase`, { from, change: { mode: 'percent', value: 10 } })).statusCode).toBe(400);
     }
     const unknown = await post(`/concepts/${created._id}/increase`, { from: '2027-02', change: { mode: 'manual', unitAmounts: [{ unitId: ctx.foreign._id, amount: 1 }] } });

@@ -6,7 +6,7 @@ import PropertyUnit, { UNIT_KINDS } from '../../models/PropertyUnit.js';
 import BillingRun from '../../models/BillingRun.js';
 import { bumpBillingRevision } from './billingRevision.service.js';
 import AppError from '../../utils/AppError.js';
-import { bogotaYmd } from '../../utils/dates.js';
+import { bogotaYmd, monthText } from '../../utils/dates.js';
 import { scopeOf, textOf } from './units.service.js';
 import { amountsFor, rateFor, unitsInScope } from './chargeAmounts.service.js';
 
@@ -443,12 +443,16 @@ const validated = async (doc) => {
   return doc;
 };
 
-/** A new rate's month: on or after the concept's start and after the last rate. */
+/**
+ * A new rate's month: on or after the concept's start and never before the last rate. The same month
+ * as the last rate is allowed (an increase approved later that rules from the month the current value
+ * started): the new rate is appended and, among rates of the same month, the last one rules.
+ */
 const checkFrom = (concept, from) => {
   if (typeof from !== 'string' || !MONTH.test(from)) throw new AppError('Escribe desde qué mes rige el nuevo valor (AAAA-MM)', 400);
   if (from < concept.startsOn) throw new AppError('El nuevo valor no puede regir antes de que empiece el cobro', 400);
   const last = listOf(concept.rates).reduce((max, r) => (r.from > max ? r.from : max), '');
-  if (from <= last) throw new AppError(`El nuevo valor debe regir después de ${last}`, 400);
+  if (from < last) throw new AppError(`El nuevo valor debe regir desde ${monthText(last)} o después`, 400);
 };
 
 const unitsOf = (user, session) => PropertyUnit.find(scopeOf(user))
@@ -664,7 +668,8 @@ export const updateConcept = async (user, id, body = {}, session) => {
   const before = plain(concept);
   const version = versionOf(before);
   let newRate = null;
-  const last = listOf(concept.rates).reduce((max, r) => (!max || r.from > max.from ? r : max), null);
+  // The rate that rules last: the latest month, and the last appended among rates of that month
+  const last = listOf(concept.rates).reduce((max, r) => (!max || r.from >= max.from ? r : max), null);
   if (ratesChange) {
     if (!has(body, 'from')) throw new AppError('Escribe desde qué mes rige el nuevo valor (AAAA-MM)', 400);
     checkFrom(concept, body.from);

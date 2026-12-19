@@ -50,7 +50,7 @@ export const unitsInScope = (concept, units) => {
     .sort(unitOrder);
 };
 
-/** The rate in force in a month: the last one whose `from` is on or before it, or null. */
+/** The rate in force in a month: the last one whose `from` is on or before it (the last appended among rates of the same month), or null. */
 export const rateFor = (concept, period) => listOf(concept.rates)
   .filter((rate) => rate.from <= period)
   .reduce((last, rate) => (!last || rate.from >= last.from ? rate : last), null);
