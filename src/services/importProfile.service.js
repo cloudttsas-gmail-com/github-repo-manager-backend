@@ -15,6 +15,9 @@ const MAX_EXTRA = 400;
 const MAX_VALUES = 300;
 const MAX_VALUE_LENGTH = 200;
 const LIST_TYPES = ['choice', 'yesno'];
+const MAX_NOTE_LENGTH = 200;
+/** Where the note of a value goes: columns of the template that take free text about the sale */
+export const NOTE_TARGETS = ['notes', 'legal'];
 
 const whole = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 
@@ -97,11 +100,29 @@ export const parseProfile = (body = {}, catalog) => {
       values[key][plain(word)] = to;
     });
   });
+  // A note per value of a list column: a word of the file, the column it goes to and its text
+  if (body.valueNotes !== undefined && (!Array.isArray(body.valueNotes) || body.valueNotes.length > MAX_VALUES * 10)) {
+    throw new AppError('Las notas de los valores no son válidas', 400);
+  }
+  const seenNotes = new Set();
+  const valueNotes = (body.valueNotes || []).flatMap((item) => {
+    const field = mappable.get(item?.field);
+    const text = typeof item?.text === 'string' ? item.text.replace(/\s+/g, ' ').trim() : null;
+    const word = String(item?.key ?? '');
+    if (!field || !LIST_TYPES.includes(field.type) || !NOTE_TARGETS.includes(item.target) || text === null || word.length > MAX_VALUE_LENGTH) {
+      throw new AppError('Una nota de los valores no es válida', 400);
+    }
+    if (text.length > MAX_NOTE_LENGTH) throw new AppError(`La nota de «${word.slice(0, 40)}» pasa de ${MAX_NOTE_LENGTH} caracteres`, 400);
+    const id = `${field.key}|${plain(word)}`;
+    if (!text || seenNotes.has(id)) return [];
+    seenNotes.add(id);
+    return [{ field: field.key, key: plain(word), target: item.target, text }];
+  });
   const order = body.dates?.order ?? 'dmy';
   if (!['dmy', 'mdy'].includes(order)) throw new AppError('El orden de las fechas no es válido', 400);
 
   return {
-    template: catalog.template, sheet: { name: sheet.name.trim(), headerRow: sheet.headerRow }, fields, repeated, notes, ignored, values, dates: { order },
+    template: catalog.template, sheet: { name: sheet.name.trim(), headerRow: sheet.headerRow }, fields, repeated, notes, ignored, values, valueNotes, dates: { order },
   };
 };
 
@@ -110,6 +131,9 @@ const valuesList = (values = {}) => Object.entries(values).flatMap(([field, map]
 export const valuesOf = (profile) => (Array.isArray(profile?.values)
   ? profile.values.reduce((all, { field, key, to }) => ({ ...all, [field]: { ...all[field], [key]: to } }), {})
   : profile?.values || {});
+
+/** The notes of the values of a profile, as a list ({ field, key, target, text }) */
+export const valueNotesOf = (profile) => (profile?.valueNotes || []).map(({ field, key, target, text }) => ({ field, key, target, text }));
 
 /** Fields of the template a profile still lacks to read a file: the ones no row gets in right without. */
 export const missingFields = (profile, catalog) => {
@@ -146,6 +170,7 @@ export const profileView = (profile, catalog) => (profile ? {
   notes: profile.notes || [],
   ignored: profile.ignored || [],
   values: valuesOf(profile),
+  valueNotes: valueNotesOf(profile),
   dates: { order: profile.dates?.order || 'dmy' },
   missingFields: missingFields(profile, catalog),
   savedAt: profile.createdAt,

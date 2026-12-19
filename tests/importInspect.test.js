@@ -172,4 +172,48 @@ describe('small rules', () => {
     expect(fields.phone1).toEqual({ index: 1, confidence: 'medium', reason: 'content' });
     expect(fields.totalValue).toEqual({ index: 2, confidence: 'medium', reason: 'header' });
   });
+
+  // Any client writes its titles its own way: these are made-up titles, not the ones of one project
+  const list = (pairs) => pairs.map(([value, rows]) => ({ value, rows }));
+  const column = (index, header, kind, more = {}) => ({ index, header, kind, filled: 10, ...more });
+
+  test('a title with linking words, a number written N° 2 or a missing letter is still recognized', () => {
+    const fields = suggestFields([
+      column(0, 'Valor del Bono', 'money'), column(1, 'Teléfono N° 2', 'phone'), column(2, 'Numero de Cutoas', 'number'), column(3, 'CEL 2', 'phone'),
+    ], catalog);
+    expect(fields.bonusValue).toMatchObject({ index: 0, confidence: 'high' });
+    expect(fields.phone2).toMatchObject({ index: 1, confidence: 'high' });
+    expect(fields.quotaCount).toEqual({ index: 2, confidence: 'medium', reason: 'header' });
+    // A second phone column is not the first phone
+    expect(fields.phone1).toMatchObject({ index: 3, reason: 'content' });
+  });
+
+  test('an amount that is not round is money when its title says so', () => {
+    expect(suggestFields([column(0, 'Valor de las cuotas', 'id')], catalog).quotaValue).toMatchObject({ index: 0, confidence: 'medium' });
+    expect(suggestFields([column(0, 'Documento', 'id')], catalog).quotaValue).toBeUndefined();
+  });
+
+  test('the states of the unit are recognized by what the column holds, whatever its title', () => {
+    const states = list([['Vendido', 6], ['Disponible', 3], ['LIBRE/VENDIDO', 1]]);
+    const delays = list([['Al día', 7], ['En mora', 3]]);
+    const fields = suggestFields([column(0, 'Estado de cartera', 'text', { words: delays }), column(1, 'Situación', 'text', { words: states })], catalog);
+    expect(fields.unitState).toEqual({ index: 1, confidence: 'medium', reason: 'content' });
+    // Without a column of states, the word of the title still proposes it, to confirm
+    expect(suggestFields([column(0, 'Estado', 'text', { words: list([['Libre', 4], ['Ocupado', 6]]) })], catalog).unitState).toMatchObject({ index: 0, reason: 'header' });
+  });
+
+  test('a word that is only a whole title, and a yes-or-no column that holds yes or no', () => {
+    const yesNo = list([['SI', 8], ['NO', 1], ['EN FIRMA', 1]]);
+    const fields = suggestFields([column(0, 'Fecha', 'date'), column(1, 'Contrato', 'text', { words: yesNo }), column(2, 'Fecha último pago', 'date')], catalog);
+    expect(fields.contractDate).toMatchObject({ index: 0, confidence: 'medium' });
+    expect(fields.signed).toMatchObject({ index: 1, confidence: 'medium' });
+    expect(Object.values(fields).map((f) => f.index)).not.toContain(2);
+    // A column of contract numbers is not «Contrato firmado»
+    expect(suggestFields([column(0, 'Contrato', 'text', { words: list([['C-001', 5], ['C-002', 5]]) })], catalog).signed).toBeUndefined();
+  });
+
+  test('the values of each column are used to recognize it and are not sent back', () => {
+    const result = inspectWorkbook(clientFile(), { catalog });
+    expect(result.columns.every((c) => !('words' in c))).toBe(true);
+  });
 });
