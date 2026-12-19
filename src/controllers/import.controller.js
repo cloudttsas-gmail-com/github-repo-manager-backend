@@ -34,6 +34,7 @@ import {
   applyColumnUpdate, columnCatalog, parseColumnUpdateOptions, planColumnUpdate, planResponse,
 } from '../services/columnUpdate.service.js';
 import { errorForLog, stackForLog } from '../utils/logPrivacy.js';
+import { spreadOverpayments } from '../services/importOverpayment.service.js';
 
 const quotaSlot = (q) => `${q.contract}|${q.type}|${q.number}`;
 
@@ -53,9 +54,12 @@ async function assignImportReceipts(importedPayments, contractIds, { tenantId, c
     if (kept) quota.receiptNumber = kept;
     return !kept;
   });
-  if (missing.length === 0) return;
-  const first = await getSequenceBlock(companyId, tenantId, 'RECEIPT', missing.length);
-  missing.forEach(({ quota }, i) => { quota.receiptNumber = first + i; });
+  if (missing.length > 0) {
+    const first = await getSequenceBlock(companyId, tenantId, 'RECEIPT', missing.length);
+    missing.forEach(({ quota }, i) => { quota.receiptNumber = first + i; });
+  }
+  // A quota paid only by the excess of another carries the receipt of that payment, as in the app
+  importedPayments.forEach(({ quota, credited = [] }) => credited.forEach((target) => { target.receiptNumber = quota.receiptNumber; }));
 }
 
 /**
@@ -67,14 +71,21 @@ async function replaceImportedPayments(importedPayments, contractIds, { tenantId
   await PaymentAttempt.deleteMany({ companyId, contractId: { $in: contractIds }, source: 'import' });
   if (importedPayments.length === 0) return 0;
   const now = new Date();
-  const attempts = importedPayments.map(({ quota, clientId }) => ({
+  const attempts = importedPayments.map(({
+    quota, clientId, paid = quota.amountPaid, moves = [], unapplied = 0,
+  }) => ({
     tenantId,
     companyId,
     contractId: quota.contract,
     clientId,
-    quotas: [{ quotaId: quota._id, amount: quota.amountPaid }],
-    amount: quota.amountPaid,
-    paymentType: quota.amountPaid < quota.value ? 'PARCIAL' : 'TOTAL',
+    // What the cell says, on its quota and, for an excess, on the quotas it paid
+    quotas: [
+      { quotaId: quota._id, amount: paid - unapplied - moves.reduce((sum, m) => sum + m.amount, 0) },
+      ...moves.map((m) => ({ quotaId: m.to._id, amount: m.amount })),
+    ],
+    amount: paid,
+    ...(unapplied > 0 && { unappliedAmount: unapplied }),
+    paymentType: paid < quota.value ? 'PARCIAL' : 'TOTAL',
     quotaValue: quota.value,
     banco: quota.paymentBank,
     paymentMethod: quota.paymentMethod,
@@ -254,6 +265,8 @@ export const contractDataOf = (row) => {
 const quotasOf = (row, { contractId, contractInfo, initialNumbers, base, mark }) => {
   const quotas = [];
   const counts = { initial: 0, normal: 0, paid: 0 };
+  // The imported payment of each paid quota (what `mark` returns)
+  const payments = new Map();
   const initialQuotasCount = contractInfo.initialQuotasCount || 1;
   const initialQuotaTotalVal = (contractInfo.totalValue && contractInfo.initialQuotaPercentage)
     ? (contractInfo.totalValue * (contractInfo.initialQuotaPercentage / 100))
@@ -275,7 +288,7 @@ const quotasOf = (row, { contractId, contractInfo, initialNumbers, base, mark })
       amountPaid: val,
       status: isInitialPaid ? 'pagado' : 'pendiente',
     };
-    mark(initialQuota, { method: paymentMethodAfter(row, headerKey), date: contractInfo.contractDate || contractInfo.startDate });
+    payments.set(initialQuota, mark(initialQuota, { method: paymentMethodAfter(row, headerKey), date: contractInfo.contractDate || contractInfo.startDate }));
     quotas.push(initialQuota);
     counts.initial++;
     if (isInitialPaid) counts.paid++;
@@ -305,7 +318,7 @@ const quotasOf = (row, { contractId, contractInfo, initialNumbers, base, mark })
         dueDate,
         status: isFullyPaid ? 'pagado' : 'pendiente',
       };
-      mark(paidQuota, { method: paymentMethodAfter(row, `CUOTA #${j}`, `CUOTA ${j}`), date: dueDate });
+      payments.set(paidQuota, mark(paidQuota, { method: paymentMethodAfter(row, `CUOTA #${j}`, `CUOTA ${j}`), date: dueDate }));
       quotas.push(paidQuota);
       counts.normal++;
       if (isFullyPaid) counts.paid++;
@@ -315,8 +328,39 @@ const quotasOf = (row, { contractId, contractInfo, initialNumbers, base, mark })
       counts.normal++;
     }
   }
+  // First the special quota (what the plan lacks, paid on one quota), then the rest is a credit
   markSpecialQuota(quotas, contractInfo);
+  spreadExcess(quotas, payments);
+  counts.paid = quotas.filter((q) => q.status === 'pagado').length;
   return { quotas, counts };
+};
+
+/**
+ * What a quota received above its value is a credit to the next quotas that owe something, as a
+ * payment in the app: no quota changes its value. The payment of the cell keeps the whole amount,
+ * split among the quotas it paid (`moves`), and what is left once the contract is paid (`unapplied`).
+ */
+const spreadExcess = (quotas, payments) => {
+  const { moves, leftover } = spreadOverpayments(quotas);
+  moves.forEach(({ from, to, amount }) => {
+    const payment = payments.get(from);
+    if (payment) (payment.moves ||= []).push({ to, amount });
+    to.status = to.amountPaid >= to.value ? 'pagado' : 'pendiente';
+    to._id ||= new mongoose.Types.ObjectId();
+    // A quota with a payment of its own keeps its own details
+    if (payments.has(to)) return;
+    Object.assign(to, {
+      paymentMethod: from.paymentMethod,
+      paymentBank: from.paymentBank,
+      paymentDate: from.paymentDate,
+      paymentObservations: `${from.paymentObservations || ''} (Abono por excedente de la cuota #${from.number})`.trim(),
+    });
+    if (payment) (payment.credited ||= []).push(to);
+  });
+  leftover.forEach((amount, from) => {
+    const payment = payments.get(from);
+    if (payment) payment.unapplied = amount;
+  });
 };
 
 /**
@@ -537,7 +581,9 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
       paymentDate: date || new Date(),
       paymentObservations: 'Pago importado desde Excel',
     });
-    list.push({ quota, clientId });
+    const entry = { quota, clientId, paid: quota.amountPaid };
+    list.push(entry);
+    return entry;
   };
 
   const initialNumbers = initialQuotaNumbers(data[0]);
@@ -922,8 +968,19 @@ export const portfolioExportTable = async ({ tenantId, companyId }, { regularCol
   const initialColumns = Math.max(3, ...allQuotas.filter((q) => q.type === 'inicial').map((q) => q.number || 0));
   // 'all': as many CUOTA # columns as the contract with the most quotas
   const regularCount = regularColumns === 'all' ? Math.max(30, ...allQuotas.filter((q) => q.type === 'normal').map((q) => q.number || 0)) : regularColumns;
+  // What a payment left over once its contract was paid stays on the quota it was made for: the file
+  // keeps the whole amount, and importing it back leaves the same leftover
+  const leftovers = await PaymentAttempt.find({ contractId: { $in: contractIds }, status: 'APROBADO', unappliedAmount: { $gt: 0 } })
+    .select('quotas.quotaId unappliedAmount').lean();
+  const leftoverOf = new Map();
+  leftovers.forEach((a) => {
+    const id = a.quotas?.[0] && String(a.quotas[0].quotaId);
+    if (id) leftoverOf.set(id, (leftoverOf.get(id) || 0) + a.unappliedAmount);
+  });
   // What was paid on a quota, exact: the import reads these columns as paid amounts
-  const paidOf = (q) => (q ? (q.amountPaid > 0 ? q.amountPaid : (q.status === 'pagado' ? q.value || 0 : 0)) : 0);
+  const paidOf = (q) => (q
+    ? (q.amountPaid > 0 ? q.amountPaid : (q.status === 'pagado' ? q.value || 0 : 0)) + (leftoverOf.get(String(q._id)) || 0)
+    : 0);
 
   // 4. Prepare data for Excel
   const exportData = [];

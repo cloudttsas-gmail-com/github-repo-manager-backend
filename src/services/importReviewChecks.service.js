@@ -143,7 +143,7 @@ const missingInitial = (live, total, missing) => {
 };
 
 /** Problems of one contract, from its quotas and imported payments. */
-const contractProblems = (contract, { quotas, importedQuotas, repeated, sharedId, importedAt, rules }) => {
+const contractProblems = (contract, { quotas, importedQuotas, importedPaid, repeated, sharedId, importedAt, rules }) => {
   const problems = [];
   const id = String(contract._id);
   const add = (key, detail, data = [], extra = {}) => problems.push({ key, detail, fingerprint: [id, ...data], ...extra });
@@ -179,7 +179,8 @@ const contractProblems = (contract, { quotas, importedQuotas, repeated, sharedId
   // A plan that lacks quotas is already asked about: the large one may be what completes it
   if (usual.length > 2 && !problems.some((p) => p.key === 'sum_short')) {
     const middle = median(usual);
-    const sizeOf = (q) => Math.max(q.value || 0, importedQuotas.has(String(q._id)) ? q.amountPaid || 0 : 0);
+    // What the matrix says was paid on the quota (its imported payment), even if part of it went to the next quotas
+    const sizeOf = (q) => Math.max(q.value || 0, importedPaid.get(String(q._id)) || 0);
     const big = normal.filter((q) => sizeOf(q) > BIG_QUOTA_TIMES * middle);
     if (big.length) {
       const [first] = big;
@@ -237,6 +238,8 @@ export const evaluateImportReview = async (company, { contractIds, clientIds } =
 
   const quotasOf = groupBy(quotas, (q) => String(q.contract));
   const importedQuotas = new Set(attempts.flatMap((a) => a.quotas.map((q) => String(q.quotaId))));
+  // What each paid cell of the matrix said, on the quota of the cell (the first one of its payment)
+  const importedPaid = new Map(attempts.filter((a) => a.quotas.length).map((a) => [String(a.quotas[0].quotaId), a.amount || 0]));
   const repeated = repeatedPayments(attempts);
   const twins = { byId: groupBy(everyClient, (c) => idDigits(c.idNumber)), byName: groupBy(everyClient, (c) => nameKey(c.name)) };
   const markOf = new Map(marks.map((m) => [`${m.problem}:${m.fingerprint}`, m]));
@@ -270,7 +273,7 @@ export const evaluateImportReview = async (company, { contractIds, clientIds } =
     const found = [
       ...problemsOfClient.get(clientId),
       ...contractProblems(contract, {
-        quotas: quotasOf.get(id) || [], importedQuotas, repeated: repeated.get(id), sharedId: sharedOf.get(id), importedAt: contract.importedAt || fallbackDate, rules,
+        quotas: quotasOf.get(id) || [], importedQuotas, importedPaid, repeated: repeated.get(id), sharedId: sharedOf.get(id), importedAt: contract.importedAt || fallbackDate, rules,
       }),
     ].map((problem) => {
       const { level, scope: reach, label } = PROBLEMS[problem.key];
