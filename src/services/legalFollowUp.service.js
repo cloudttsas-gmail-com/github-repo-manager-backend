@@ -7,6 +7,7 @@ import Quota, { SETTLED_QUOTA_STATUSES } from '../models/Quota.js';
 import User from '../models/User.js';
 import UserCompany from '../models/UserCompany.js';
 import AppError from '../utils/AppError.js';
+import { authorIdOf, realRoleOf } from '../utils/actor.js';
 import { overdueCutoff, daysLate } from '../utils/businessDays.js';
 import { parseBusinessDate } from '../utils/dates.js';
 import { bogotaDay } from './statementSummary.service.js';
@@ -477,7 +478,7 @@ export const setLegalStage = async ({ contractId, tenantId, companyId, body = {}
 
   const entry = {
     stage, from: current, at, auto: false,
-    by: req?.user?.userId, byName: req?.user?.fullName, byRole: req?.user?.role,
+    by: authorIdOf(req?.user), byName: req?.user?.fullName, byRole: realRoleOf(req?.user),
     ...(note ? { note } : {}), ...(documentUrl ? { documentUrl } : {}),
     overdueQuotas: stats?.overdueQuotas || 0,
     recordedAt: now,

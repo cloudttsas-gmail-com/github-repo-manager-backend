@@ -14,7 +14,8 @@ router.use(protect);
 
 // Routes for Tenant Admin (managing their own Tenant)
 router.get('/me', getMyTenant);
-router.put('/me', restrictTo('tenant_admin'), updateMyTenant);
+// The superadmin can already edit any tenant (PUT /:id): here it is for «Ver como» the owner
+router.put('/me', restrictTo('tenant_admin', 'superadmin'), updateMyTenant);
 
 // Only superadmins can manage other tenants
 router.use(restrictTo('superadmin'));

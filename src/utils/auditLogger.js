@@ -1,5 +1,5 @@
 import AuditLog from '../models/AuditLog.js';
-import { clientIpOf } from './actor.js';
+import { clientIpOf, realRoleOf } from './actor.js';
 import { stackForLog } from './logPrivacy.js';
 
 /**
@@ -20,7 +20,8 @@ export const logAudit = async (req, { action, module, targetId, details, session
       userId: req.user.accountId || req.user._id,
       userFullName: req.user.fullName || 'Unknown',
       userEmail: req.user.email,
-      role: req.user.role,
+      role: realRoleOf(req.user),
+      ...(req.user.viewAs ? { viewAs: { role: req.user.viewAs.role, userId: req.user.viewAs.userId } } : {}),
       action,
       module,
       tenantId: req.user.tenantId,

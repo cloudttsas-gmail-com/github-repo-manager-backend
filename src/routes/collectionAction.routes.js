@@ -7,6 +7,7 @@ import { protect, checkPermission } from '../middleware/auth.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
+import { authorIdOf } from '../utils/actor.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { parseBusinessDate } from '../utils/dates.js';
 import { BROKEN_WINDOW_DAYS, MAX_PROMISE_DAYS, SELLER_ROLES, endOfBogotaDay, sellerClientIds, withPromiseStates } from '../services/collectionActions.service.js';
@@ -172,7 +173,7 @@ router.post('/', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_FOLLOWUP
       tenantId,
       companyId,
       clientId,
-      createdBy: userId,
+      createdBy: authorIdOf(req.user),
       channel,
       result,
       contractId: contractId || { $in: [null, undefined] },
@@ -192,7 +193,7 @@ router.post('/', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_FOLLOWUP
       result,
       notes: cleanNotes,
       promise: promiseData,
-      createdBy: userId,
+      createdBy: authorIdOf(req.user),
       createdByName: fullName,
     });
 
@@ -223,7 +224,7 @@ router.post('/:id/notes', companyMiddleware, checkPermission(PERMISSIONS.CARTERA
     }
     if ((action.followUps || []).length >= MAX_FOLLOW_UPS) return res.status(400).json({ success: false, message: `Esta gestión ya tiene ${MAX_FOLLOW_UPS} notas: registra una gestión nueva` });
 
-    const note = { text, createdBy: userId, createdByName: fullName, createdAt: new Date() };
+    const note = { text, createdBy: authorIdOf(req.user), createdByName: fullName, createdAt: new Date() };
     const updated = await CollectionAction.findOneAndUpdate(
       { _id: action._id, tenantId, companyId },
       { $push: { followUps: note } },

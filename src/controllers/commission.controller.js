@@ -1,6 +1,7 @@
 import Commission from '../models/Commission.js';
 import User from '../models/User.js';
 import AppError from '../utils/AppError.js';
+import { authorIdOf } from '../utils/actor.js';
 import { getNextSequence } from '../models/Counter.js';
 import { sendEmail } from '../utils/notifications.js';
 import { projectAccountants, sendTeamCommissionNotice } from '../services/commission.service.js';
@@ -198,7 +199,7 @@ export const radicarComision = async (req, res, next) => {
 
     installment.status = 'FILED';
     installment.filedAt = now;
-    installment.filedBy = userId;
+    installment.filedBy = authorIdOf(req.user);
     installment.billingNumber = billingSeq;
     installment.attachmentUrl = resolvedInvoice;
     installment.invoiceUrl = resolvedInvoice;
@@ -218,7 +219,7 @@ export const radicarComision = async (req, res, next) => {
     installment.rejectedBy = undefined;
     installment.rejectedAt = undefined;
     installment.rejectedReason = undefined;
-    addHistory(installment, 'FILED', userId);
+    addHistory(installment, 'FILED', authorIdOf(req.user));
     await commission.save();
     await logAudit(req, { action: 'FILE_COMMISSION', module: 'COMMISSIONS', targetId: commission._id, details: auditDetails(commission, installment) });
 

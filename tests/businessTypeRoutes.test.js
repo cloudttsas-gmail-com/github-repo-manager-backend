@@ -27,7 +27,7 @@ const SHARED = ['interest'];
 // Open to every business type
 const OPEN = [
   'auth', 'admin', 'company', 'tenant', 'public', 'bank', 'limit', 'audit',
-  'platformWhatsapp', 'platformMessages', 'platformPlans', 'platformSuperadmins', 'platformDataHealth',
+  'platformWhatsapp', 'platformMessages', 'platformPlans', 'platformSuperadmins', 'platformDataHealth', 'platformViewAs',
 ];
 
 describe('requireBusinessType (pure)', () => {

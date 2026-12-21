@@ -3,6 +3,7 @@ import Contract, { CONTRACT_TERMINATED, NOT_TERMINATED } from '../models/Contrac
 import Quota, { SETTLED_QUOTA_STATUSES } from '../models/Quota.js';
 import Lot from '../models/Lot.js';
 import AppError from '../utils/AppError.js';
+import { authorIdOf, realRoleOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { parseBusinessDate } from '../utils/dates.js';
 import { bogotaDay, lotLabel } from './statementSummary.service.js';
@@ -162,9 +163,9 @@ export const transferContractLot = async ({ contractId, tenantId, companyId, bod
       fee,
       ...(feeAdjusted ? { feeAdjustmentReason } : {}),
       ...(feeQuota ? { feeQuotaId: feeQuota._id, feeDueDate } : {}),
-      recordedBy: req?.user?.userId,
+      recordedBy: authorIdOf(req?.user),
       recordedByName: req?.user?.fullName,
-      recordedByRole: req?.user?.role,
+      recordedByRole: realRoleOf(req?.user),
       recordedAt: now,
     };
     const parts = [`Del ${transfer.fromLotLabel || 'lote anterior'} al ${transfer.toLotLabel} el ${displayDate(date)}`];

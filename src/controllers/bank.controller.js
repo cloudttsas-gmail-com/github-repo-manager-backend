@@ -29,12 +29,15 @@ export const getBanks = async (req, res, next) => {
       try {
         const { verifyAccessToken } = await import('../utils/jwt.js');
         const decoded = verifyAccessToken(token);
-        tenantId = decoded.tenantId;
+        // «Ver como»: the route already checked it and left the view's own data in req.user
+        const session = req.user?.viewAs ? req.user : decoded;
+        tenantId = session.tenantId;
+        if (!companyId && session.viewAs) companyId = session.viewAs.companyId;
         if (!companyId && decoded.companies && decoded.companies.length > 0) {
           const first = decoded.companies[0];
           companyId = first?.companyId || first?._id || first;
         }
-        req.user = decoded;
+        req.user = session;
       } catch (err) {
         // Ignore token errors for public fallback
       }

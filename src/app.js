@@ -37,6 +37,8 @@ import platformMessagesRoutes from './routes/platformMessages.routes.js';
 import platformPlansRoutes from './routes/platformPlans.routes.js';
 import platformSuperadminsRoutes from './routes/platformSuperadmins.routes.js';
 import platformDataHealthRoutes from './routes/platformDataHealth.routes.js';
+import platformViewAsRoutes from './routes/platformViewAs.routes.js';
+import { VIEW_AS_HEADERS } from './services/viewAs.service.js';
 import interestRoutes from './routes/interest.routes.js';
 import legalRequirementRoutes from './routes/legalRequirement.routes.js';
 import importReviewRoutes from './routes/importReview.routes.js';
@@ -120,7 +122,7 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', ...Object.values(VIEW_AS_HEADERS)],
 }));
 
 // Rate limiting
@@ -209,6 +211,7 @@ app.use('/api/platform/messages', platformMessagesRoutes);
 app.use('/api/platform/plans', platformPlansRoutes);
 app.use('/api/platform/superadmins', platformSuperadminsRoutes);
 app.use('/api/platform/data-health', platformDataHealthRoutes);
+app.use('/api/platform/view-as', platformViewAsRoutes);
 app.use('/api/interest', interestRoutes);
 app.use('/api/legal-requirement', legalRequirementRoutes);
 app.use('/api/import-review', importReviewRoutes);

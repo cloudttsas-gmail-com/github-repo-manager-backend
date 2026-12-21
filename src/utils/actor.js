@@ -12,13 +12,19 @@ export const clientIpOf = (req) => {
   return req?.ip;
 };
 
+/** The role of the person, also while they use «Ver como» another one */
+export const realRoleOf = (user) => user?.viewAs?.realRole || user?.role;
+
+/** The membership of the person, also while they see the records of someone else in «Ver como» */
+export const authorIdOf = (user) => user?.viewAs?.realUserId || user?.userId;
+
 export const actorOf = (req) => {
   const user = req?.user || {};
   return {
     accountId: user.accountId || user._id,
     name: user.fullName || user.name || user.email,
     email: user.email,
-    role: user.role,
+    role: realRoleOf(user),
     ip: clientIpOf(req),
   };
 };
