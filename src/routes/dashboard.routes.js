@@ -14,7 +14,7 @@ import { requireBusinessType } from '../middleware/businessType.js';
 import { companyMiddleware } from '../middleware/company.js';
 import mongoose from 'mongoose';
 import { bogotaMonth, lastBogotaMonths } from '../utils/dates.js';
-import { collectionLedger, collectedBetween, portfolioFigures, dueBetween, pesos } from '../services/collections.service.js';
+import { projectBalances, contractIdsOf, periodEntries, dueByPeriod, collectedBetween, portfolioFigures, pesos } from '../services/collections.service.js';
 import { buildPendingItems } from '../services/pending.service.js';
 
 const router = express.Router();
@@ -83,8 +83,8 @@ router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DA
 
     // Portfolio figures with the single rule (collections.service.js): paid includes partial payments
     // and Siigo's previous years; the balance splits into overdue, not yet due and unscheduled
-    const ledger = await collectionLedger(ledgerScope(req.user));
-    const portfolio = portfolioFigures(ledger, now);
+    const balances = await projectBalances(ledgerScope(req.user), now);
+    const portfolio = portfolioFigures(balances, now);
     const result = { valorTotalCartera: portfolio.totalValue, totalRecaudado: portfolio.paid };
     const totalPendiente = portfolio.balance;
     const porcentajeRecaudo = result.valorTotalCartera > 0
@@ -118,11 +118,12 @@ router.get('/summary', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_DA
 
     // Overdue, collected this month and operation figures
     // The contracts the dashboard reads (the project's, or the seller's own), terminated ones included
-    const contractIds = ledger.contracts.map((c) => c._id);
+    const contractIds = balances.contracts.map((c) => c._id);
     const overdue = await overdueByContract({ contract: { $in: contractIds } }, now, { companyId });
     const previousMonth = bogotaMonth(now, -1);
-    const mesActual = collectedBetween(ledger.entries, currentMonth.start, currentMonth.end);
-    const mesAnterior = collectedBetween(ledger.entries, previousMonth.start, previousMonth.end);
+    const entries = await periodEntries(contractIds, previousMonth.start, currentMonth.end);
+    const mesActual = collectedBetween(entries, currentMonth.start, currentMonth.end);
+    const mesAnterior = collectedBetween(entries, previousMonth.start, previousMonth.end);
     const companyScope = { tenantId, companyId };
     const [comprobantesPendientes, clientesEscalados, whatsappEnviadosMes, llamadasAIMes] = await Promise.all([
       PaymentAttempt.countDocuments({ contractId: { $in: contractIds }, status: 'PENDIENTE' }),
@@ -261,11 +262,16 @@ router.get('/recaudo-mensual', companyMiddleware, checkPermission(PERMISSIONS.CA
   try {
     // Collected (the ledger, by payment date) and the goal (what fell due, cancelled quotas aside)
     // per Bogotá month: the same rule as the financial report
-    const { entries, quotas } = await collectionLedger(ledgerScope(req.user));
-    const data = lastBogotaMonths(6).map((month) => ({
+    const months = lastBogotaMonths(6);
+    const contractIds = await contractIdsOf(ledgerScope(req.user));
+    const [entries, due] = await Promise.all([
+      periodEntries(contractIds, months[0].start, months.at(-1).end),
+      dueByPeriod(contractIds, months),
+    ]);
+    const data = months.map((month, i) => ({
       mes: month.name,
       recaudado: pesos(collectedBetween(entries, month.start, month.end)),
-      meta: pesos(dueBetween(quotas, month.start, month.end)),
+      meta: pesos(due[i]),
     }));
     res.json({ success: true, data: { data } });
   } catch (error) {
