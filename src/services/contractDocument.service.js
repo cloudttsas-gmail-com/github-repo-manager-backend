@@ -287,7 +287,7 @@ export const updateContractDocument = async ({ contractId, tenantId, companyId, 
   if (misplacedFields.length) throw new AppError(`${misplacedFields.map((f) => `{{${f}}}`).join(', ')} es una tabla o lista: ponla sola en su propio párrafo.`, 400);
 
   doc.updatedAt = new Date();
-  doc.updatedBy = req?.user?.userId;
+  doc.updatedBy = authorIdOf(req?.user);
   doc.updatedByName = req?.user?.fullName || '';
   contract.contractDocument = doc;
   await contract.save();
@@ -318,7 +318,7 @@ export const generateContractFile = async ({ contractId, tenantId, companyId, us
   const signature = plain(contract.signature) || {};
   const update = {
     'contractDocument.generatedAt': new Date(),
-    'contractDocument.generatedBy': req?.user?.userId,
+    'contractDocument.generatedBy': authorIdOf(req?.user),
     'contractDocument.generatedByName': req?.user?.fullName || '',
   };
   if (!signature.status) {

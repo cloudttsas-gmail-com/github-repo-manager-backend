@@ -208,7 +208,9 @@ describe('View as', () => {
     });
 
     it('sees nothing without a person', async () => {
-      expect(await names(viewAs('vendedor'))).toEqual([]);
+      await Client.create({ tenantId: ctx.estate.tenantId, companyId: ctx.estate.companyId, name: 'Creado por el superadmin', idNumber: '7003', phone: '3000000013', createdBy: ctx.superadmin.userId });
+      for (const role of ['vendedor', 'ejecutivo_comercial', 'agent']) expect(await names(viewAs(role))).toEqual([]);
+      await Client.deleteOne({ idNumber: '7003', tenantId: ctx.estate.tenantId });
     });
 
     it('reserves in the name of the chosen person, and not at all without one', async () => {
@@ -235,6 +237,27 @@ describe('View as', () => {
       expect(String(entry.userId)).toBe(ctx.superadmin.accountId);
       expect(entry.role).toBe('superadmin');
       expect(entry.viewAs).toEqual({ role: 'gerente' });
+    });
+
+    it('a change whose action writes no entry of its own is recorded too, without its data', async () => {
+      const url = `/api/admin-users/update/${ctx.manager.userId}?companyId=${ctx.estate.companyId}`;
+      const res = await viewAs('tenant_admin').put(url).send({ fullName: 'Otro nombre' });
+      expect([res.statusCode, res.body.message]).toEqual([200, res.body.message]);
+      let entry = null;
+      for (let i = 0; i < 40 && !entry; i += 1) {
+        await new Promise((resolve) => { setTimeout(resolve, 25); });
+        entry = await AuditLog.findOne({ action: 'VIEW_AS_CHANGE', tenantId: ctx.estate.tenantId }).lean();
+      }
+      expect([entry.role, entry.viewAs.role, String(entry.userId)]).toEqual(['superadmin', 'tenant_admin', ctx.superadmin.accountId]);
+      expect(entry.details).toEqual({ method: 'PUT', path: url.split('?')[0] });
+    });
+
+    it('the settings of a tenant change as its owner in the view, never those of Operix', async () => {
+      expect((await as(ctx.superadmin.token).put('/api/tenants/me').send({ name: 'Cambiado' })).statusCode).toBe(403);
+      expect((await viewAs('gerente').put('/api/tenants/me').send({ name: 'Cambiado' })).statusCode).toBe(403);
+      expect((await viewAs('tenant_admin').put('/api/tenants/me').send({ name: 'Nombre nuevo' })).statusCode).toBe(200);
+      expect((await Tenant.findById(ctx.estate.tenantId)).name).toBe('Nombre nuevo');
+      expect((await Tenant.findById(ctx.platform.tenantId)).name).not.toBe('Cambiado');
     });
 
     it('an entry outside a view has no view', async () => {

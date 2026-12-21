@@ -5,6 +5,7 @@ import Contract, { NOT_TERMINATED, LEGAL_STAGES } from '../models/Contract.js';
 import Quota from '../models/Quota.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
+import { authorIdOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { checkLotExpirations } from '../utils/lotExpiration.js';
 import { buildUnitKey, buildNomenclature, normalizePropertyType } from '../utils/propertyIdentifier.js';
@@ -996,7 +997,7 @@ export const sellLot = async (req, res, next) => {
           observations: 'Abono de separación del lote descontado de la cuota inicial',
           status: 'APROBADO',
           appliedToQuotas: true,
-          approvedBy: userId,
+          approvedBy: authorIdOf(req.user),
           approvedAt: new Date(),
           source: 'sale',
         });

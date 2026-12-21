@@ -10,7 +10,7 @@ import UserCompany from '../models/UserCompany.js';
 import { PERMISSIONS, ROLE_PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { SELLER_ROLES } from './collectionActions.service.js';
 import AppError from '../utils/AppError.js';
-import { authorIdOf } from '../utils/actor.js';
+import { authorIdOf, realRoleOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { visibleEmail } from '../utils/portalAccount.js';
 import { notifyDeadlineAuthorizer, noticeChannels } from './deadlineNotice.service.js';
@@ -367,7 +367,7 @@ export const changeInitialDeadline = async ({ contractId, tenantId, companyId, b
   const optionLabel = extraDays ? `+${extraDays} días` : DEADLINE_OPTION_LABELS[body.option];
   const signed = SIGNED_STATUSES.includes(contract.legalStatus);
   if (signed) contract.legalStatus = 'con_otrosi';
-  const recordedByRole = req?.user?.role;
+  const recordedByRole = realRoleOf(req?.user);
   const entry = {
     kind: 'deadline_change',
     summary: `Plazo de la cuota inicial cambiado del ${displayDate(deadline.from)} al ${displayDate(deadline.to)} (${optionLabel})`,

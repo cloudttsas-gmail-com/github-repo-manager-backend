@@ -805,13 +805,13 @@ export const exportSystemLogs = async (req, res, next) => {
     );
     const bogota = (date) => new Date(new Date(date).getTime() - 5 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19);
     const rows = logs.map((log) => [
-      bogota(log.createdAt), log.userFullName || '', log.userEmail || '', log.role || '',
+      bogota(log.createdAt), log.userFullName || '', log.userEmail || '', log.role || '', log.viewAs?.role || '',
       log.tenantName || '', log.companyName || '', log.module || '', log.action || '', log.targetId || '',
       log.details === undefined ? '' : JSON.stringify(log.details), log.ip || '', log.userAgent || '',
     ]);
-    const headers = ['Fecha (Bogotá)', 'Usuario', 'Correo', 'Rol', 'Inmobiliaria', 'Proyecto', 'Módulo', 'Acción', 'Registro afectado', 'Detalles', 'IP', 'Navegador'];
+    const headers = ['Fecha (Bogotá)', 'Usuario', 'Correo', 'Rol', 'Viendo como', 'Inmobiliaria', 'Proyecto', 'Módulo', 'Acción', 'Registro afectado', 'Detalles', 'IP', 'Navegador'];
     const worksheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
-    worksheet['!cols'] = [20, 24, 28, 16, 28, 24, 18, 32, 26, 80, 16, 40].map((wch) => ({ wch }));
+    worksheet['!cols'] = [20, 24, 28, 16, 16, 28, 24, 18, 32, 26, 80, 16, 40].map((wch) => ({ wch }));
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Logs');
 

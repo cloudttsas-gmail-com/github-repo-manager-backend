@@ -21,6 +21,9 @@ const rejected = (message) => new AppError(message, 403, { code: VIEW_AS_REJECTE
 /** Whether the request asks for a view: any of its headers counts, so a half-sent one is refused, never ignored */
 export const asksViewAs = (req) => Object.values(VIEW_AS_HEADERS).some((name) => req.headers[name] !== undefined);
 
+// Whose records a seller sees when no person is chosen: an id nobody has, so the lists come empty
+const NOBODY = '000000000000000000000000';
+
 const personFilter = ({ role, tenantId }) => ({ role, tenantId, status: 'active' });
 
 /**
@@ -49,8 +52,7 @@ export const resolveViewAs = async (req, { isSuperadmin, userId: realUserId }) =
     role,
     tenantId,
     businessType,
-    // Without a person, the superadmin's own membership: it has no sales in this project
-    userId: personId ? String(personId) : realUserId,
+    userId: personId ? String(personId) : (OWN_RECORDS_ROLES.includes(role) ? NOBODY : realUserId),
     companies: [{ id: String(company._id), role }],
     viewAs: { role, companyId: String(company._id), ...(personId ? { userId: String(personId) } : {}), realRole: 'superadmin', realUserId },
   };

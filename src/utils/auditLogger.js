@@ -15,6 +15,7 @@ import { stackForLog } from './logPrivacy.js';
 export const logAudit = async (req, { action, module, targetId, details, session }) => {
   try {
     if (!req.user) return;
+    req.audited = true;
 
     const doc = {
       userId: req.user.accountId || req.user._id,
