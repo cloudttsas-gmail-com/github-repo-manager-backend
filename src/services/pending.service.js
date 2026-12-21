@@ -13,7 +13,7 @@ import { unseenDeadlineChanges } from './paymentPlan.service.js';
 import { unseenLegalAlerts } from './legalFollowUp.service.js';
 import { unseenRefundAlerts } from './contractRefund.service.js';
 import { graceRules } from './businessCalendar.service.js';
-import { collectionLedger, incompletePlans } from './collections.service.js';
+import { projectBalances, incompletePlans } from './collections.service.js';
 import { reviewPending } from './importReviewRows.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -130,7 +130,7 @@ export const buildPendingItems = async ({ tenantId, companyId, role, userId, bus
     // Plans whose quotas don't reach the contract's balance (imports and old data): the same people
     // complete them in the contract's plan; the value is what no quota covers yet
     tasks.push((async () => {
-      const rows = incompletePlans(await collectionLedger({ tenantId, companyId }), now);
+      const rows = incompletePlans(await projectBalances({ tenantId, companyId }, now), now);
       const clientIds = [...new Set(rows.map((row) => String(row.client)))];
       const existing = await Client.countDocuments({ _id: { $in: clientIds.map(toId) }, tenantId, companyId });
       items.push({

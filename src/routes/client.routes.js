@@ -20,7 +20,7 @@ import { bogotaYmd } from '../utils/dates.js';
 import { sendClientStatement, shareClientStatementLink, getClientStatementDeliveries } from '../controllers/statement.controller.js';
 import { escapeRegex } from '../utils/regex.js';
 import { contractsWithoutPlan } from '../services/pending.service.js';
-import { collectionLedger, incompletePlans } from '../services/collections.service.js';
+import { projectBalances, incompletePlans } from '../services/collections.service.js';
 import { ARREARS_RANGES, LEGACY_ARREARS_RANGES } from '../services/arrears.service.js';
 import { LEGAL_STAGES } from '../models/Contract.js';
 import { graceRules } from '../services/businessCalendar.service.js';
@@ -280,7 +280,7 @@ router.get('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_VIEW), a
       aggregatePipeline.push({ $match: { _id: { $in: [...new Set(rows.map((row) => String(row.client)))].map((id) => new mongoose.Types.ObjectId(id)) } } });
     }
     if (incompletePlan) {
-      const rows = incompletePlans(await collectionLedger({ tenantId: req.user.tenantId, companyId: req.user.companyId }));
+      const rows = incompletePlans(await projectBalances({ tenantId: req.user.tenantId, companyId: req.user.companyId }));
       aggregatePipeline.push({ $match: { _id: { $in: [...new Set(rows.map((row) => String(row.client)))].map((id) => new mongoose.Types.ObjectId(id)) } } });
     }
 

@@ -21,6 +21,8 @@ const connectDB = async () => {
   try {
     const conn = await mongoose.connect(process.env.MONGODB_URI, {
       maxPoolSize: 10,
+      // The hosted plan limits how much data leaves the database: the answers travel compressed
+      compressors: ['zlib'],
       serverSelectionTimeoutMS: 5000,
       socketTimeoutMS: 45000,
     });

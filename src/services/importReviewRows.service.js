@@ -1,6 +1,13 @@
 import Company from '../models/Company.js';
 import Contract from '../models/Contract.js';
+import Client from '../models/Client.js';
 import ImportIssue, { ISSUE_KINDS } from '../models/ImportIssue.js';
+import ImportReviewMark from '../models/ImportReviewMark.js';
+import Lot from '../models/Lot.js';
+import PaymentAttempt from '../models/PaymentAttempt.js';
+import Quota from '../models/Quota.js';
+import { graceRules } from './businessCalendar.service.js';
+import { bogotaYmd } from '../utils/dates.js';
 import { evaluateImportReview, isUnderReview, PROBLEMS, reviewCounts } from './importReviewChecks.service.js';
 import { listedIssues } from './importIssues.service.js';
 import { rowFields } from './importRowFix.service.js';
@@ -37,13 +44,44 @@ const shownIssue = (issue) => ({
 const SHARED_MS = 500;
 const running = new Map();
 
+// The last check of each project, with the state of the data it was made from. The menu counters ask for it
+// every two minutes from every open tab, and reading it all again takes several MB
+const MAX_KEPT = 20;
+const kept = new Map();
+
+/**
+ * Changes whenever something the check reads does: how many documents there are and the sum of when each
+ * was last changed, worked out by the database (a corrected contract always gives a fresh check).
+ */
+const reviewStamp = async (company) => {
+  const companyId = company._id;
+  const states = await Promise.all([Contract, Quota, PaymentAttempt, Client, Lot, ImportIssue, ImportReviewMark].map((Model) => Model.aggregate([
+    { $match: { companyId } },
+    { $group: { _id: null, count: { $sum: 1 }, changed: { $sum: { $toLong: '$updatedAt' } } } },
+  ])));
+  const { pausedAt, activatedAt, lastImportAt } = company.importReview;
+  return JSON.stringify([states.map(([row]) => [row?.count, String(row?.changed)]), pausedAt, activatedAt, lastImportAt, graceRules(companyId), bogotaYmd()]);
+};
+
+const checkProject = async (company) => {
+  const key = String(company._id);
+  // Before reading: a change made while it checks leaves a stamp that no longer matches
+  const stamp = await reviewStamp(company);
+  if (kept.get(key)?.stamp === stamp) return kept.get(key).rows;
+  const rows = await evaluateImportReview(company);
+  kept.delete(key);
+  kept.set(key, { stamp, rows });
+  if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value);
+  return rows;
+};
+
 /** evaluateImportReview of the whole project for the screens; empty when it is not under review. */
 export const evaluateForScreens = (company) => {
   if (!isUnderReview(company.importReview)) return Promise.resolve(new Map());
   const key = String(company._id);
   const current = running.get(key);
   if (current && Date.now() - current.startedAt < SHARED_MS) return current.result;
-  const entry = { startedAt: Date.now(), result: evaluateImportReview(company) };
+  const entry = { startedAt: Date.now(), result: checkProject(company) };
   running.set(key, entry);
   const forget = () => { if (running.get(key) === entry) running.delete(key); };
   entry.result.then(forget, forget);
