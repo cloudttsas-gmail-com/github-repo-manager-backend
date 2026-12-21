@@ -1,6 +1,7 @@
 import TemplateVersion from '../models/TemplateVersion.js';
 import TemplateMedia from '../models/TemplateMedia.js';
 import AppError from '../utils/AppError.js';
+import { authorIdOf, realRoleOf } from '../utils/actor.js';
 
 /**
  * History of a project's WhatsApp templates. Every create, edit and restore made from Operix is
@@ -11,7 +12,7 @@ import AppError from '../utils/AppError.js';
 const key = (company, template) => ({ companyId: company._id, name: template.name, language: template.language });
 
 /** { userId, name, role } of the person acting, or undefined for Operix itself. */
-export const actorOf = (user) => (user ? { userId: user.userId, name: user.fullName || '', role: user.role || '' } : undefined);
+export const actorOf = (user) => (user ? { userId: authorIdOf(user), name: user.fullName || '', role: realRoleOf(user) || '' } : undefined);
 
 const mediaOf = async (company, template) => {
   const media = await TemplateMedia.findOne(key(company, template)).lean();

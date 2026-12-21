@@ -5,6 +5,7 @@ import Contract, { NOT_TERMINATED, LEGAL_STAGES } from '../models/Contract.js';
 import Quota from '../models/Quota.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import { uploadToR2, deleteFromR2 } from '../utils/storage.js';
+import { authorIdOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { checkLotExpirations } from '../utils/lotExpiration.js';
 import { buildUnitKey, buildNomenclature, normalizePropertyType } from '../utils/propertyIdentifier.js';
@@ -843,6 +844,10 @@ export const sellLot = async (req, res, next) => {
     if (isSellerRole && sellerId && String(sellerId) !== String(userId)) {
       return res.status(403).json({ success: false, message: 'Solo puedes registrar ventas a tu nombre' });
     }
+    // «Ver como» a seller without choosing whose: there is no seller of this team to put it under
+    if (isSellerRole && req.user.viewAs && !req.user.viewAs.userId) {
+      return res.status(400).json({ success: false, message: 'Para vender viendo como asesor, elige un asesor del proyecto en «Ver como»' });
+    }
     const effectiveSellerId = isSellerRole ? userId : (sellerId || null);
     if (effectiveSellerId && !isSellerRole) {
       const User = (await import('../models/User.js')).default;
@@ -992,7 +997,7 @@ export const sellLot = async (req, res, next) => {
           observations: 'Abono de separación del lote descontado de la cuota inicial',
           status: 'APROBADO',
           appliedToQuotas: true,
-          approvedBy: userId,
+          approvedBy: authorIdOf(req.user),
           approvedAt: new Date(),
           source: 'sale',
         });
@@ -1151,6 +1156,10 @@ export const reserveLot = async (req, res, next) => {
     const isSellerRole = SELLER_ROLES.includes(role);
     if (isSellerRole && sellerId && String(sellerId) !== String(userId)) {
       return res.status(403).json({ success: false, message: 'Solo puedes registrar reservas a tu nombre' });
+    }
+    // «Ver como» a seller without choosing whose: there is no seller of this team to put it under
+    if (isSellerRole && req.user.viewAs && !req.user.viewAs.userId) {
+      return res.status(400).json({ success: false, message: 'Para reservar viendo como asesor, elige un asesor del proyecto en «Ver como»' });
     }
     if (isSellerRole && isUpgrade && lot.sellerId && String(lot.sellerId) !== String(userId)) {
       return res.status(403).json({ success: false, message: 'Este inmueble está reservado a nombre de otro asesor' });

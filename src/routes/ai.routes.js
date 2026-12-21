@@ -13,6 +13,8 @@ const router = express.Router();
 const canSeeClient = async (user, client) => {
   if (client.tenantId.toString() !== user.tenantId) return false;
   if (['superadmin', 'tenant_admin'].includes(user.role)) return true;
+  // «Ver como» without a person: the project of the view, as someone of its team
+  if (user.viewAs && !user.viewAs.userId) return String(client.companyId) === user.viewAs.companyId;
   return Boolean(await UserCompany.exists({ userId: user.userId, companyId: client.companyId, tenantId: client.tenantId }));
 };
 

@@ -91,7 +91,8 @@ export const getRefunds = async (req, res, next) => {
 export const seeRefundAlerts = async (req, res, next) => {
   try {
     const { tenantId, companyId, userId } = req.user;
-    res.json({ success: true, data: { seen: await markRefundAlertsSeen({ tenantId, companyId, userId }) } });
+    // Looking at the panel as someone in «Ver como» does not mark their notices as seen
+    res.json({ success: true, data: { seen: req.user.viewAs?.userId ? 0 : await markRefundAlertsSeen({ tenantId, companyId, userId }) } });
   } catch (error) { next(error); }
 };
 

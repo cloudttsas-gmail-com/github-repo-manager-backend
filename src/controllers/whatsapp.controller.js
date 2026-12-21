@@ -35,7 +35,7 @@ import { SELLER_ROLES } from '../services/collectionActions.service.js';
 import AuditLog from '../models/AuditLog.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { assertPlatformSecretsKey, encryptSecret } from '../utils/secretBox.js';
-import { actorOf as fullActorOf } from '../utils/actor.js';
+import { actorOf as fullActorOf, authorIdOf } from '../utils/actor.js';
 import { errorForLog } from '../utils/logPrivacy.js';
 
 /**
@@ -478,7 +478,8 @@ export const sendMessage = async (req, res, next) => {
     }
 
     const { clientId, phone: directPhone, text, templateName, components, language } = req.body;
-    const { tenantId, companyId, userId: senderId } = req.user;
+    const { tenantId, companyId } = req.user;
+    const senderId = authorIdOf(req.user);
 
     let client = null;
     let phone = directPhone;

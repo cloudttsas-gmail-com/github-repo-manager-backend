@@ -25,6 +25,7 @@ import { ARREARS_RANGES, LEGACY_ARREARS_RANGES } from '../services/arrears.servi
 import { LEGAL_STAGES } from '../models/Contract.js';
 import { graceRules } from '../services/businessCalendar.service.js';
 import { errorForLog, stackForLog } from '../utils/logPrivacy.js';
+import { ownerIdOf } from '../utils/actor.js';
 
 const router = express.Router();
 
@@ -510,7 +511,7 @@ router.post('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_CREATE)
       behavior: behavior || 'INDECISO',
       tenantId,
       companyId,
-      createdBy: userId,
+      createdBy: ownerIdOf(req.user),
     });
 
     // Automatically register client to the portal and send validation token

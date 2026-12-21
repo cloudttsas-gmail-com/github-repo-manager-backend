@@ -393,6 +393,13 @@ export const TEAM_ROLES_BY_TYPE = {
   residential_complex: ['tenant_admin', 'administrador', 'auxiliar_cartera', 'contador'],
 };
 
+// The roles that only see their own sales and clients
+export const OWN_RECORDS_ROLES = ['ejecutivo_comercial', 'vendedor', 'agent'];
+
+/** Every role a team of that business type can have, never the platform's nor the buyer's */
+export const teamRolesOf = (businessType = 'real_estate') => TEAM_ROLES_BY_TYPE[businessType]
+  || Object.keys(ROLE_RANK).filter((role) => !['superadmin', 'cliente'].includes(role));
+
 const RESIDENTIAL_ADMIN = [
   PERMISSIONS.BANCOS_VIEW,
   PERMISSIONS.BANCOS_MANAGE,

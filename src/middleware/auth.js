@@ -1,3 +1,4 @@
+import { logAudit } from '../utils/auditLogger.js';
 import AppError from '../utils/AppError.js';
 import { isTokenReplaced, verifyAccessToken } from '../utils/jwt.js';
 import UserAccount from '../models/UserAccount.js';
@@ -5,10 +6,13 @@ import User from '../models/User.js';
 
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { businessTypeOf } from '../config/businessTypes.js';
+import { asksViewAs, resolveViewAs } from '../services/viewAs.service.js';
 
 /**
  * Protect middleware — verifies JWT and injects req.user.
  * req.user = { accountId, userId, tenantId, role, companies, businessType }
+ * In «Ver como» (services/viewAs.service.js) role, tenantId, companies and businessType are those of the
+ * view, and req.user.viewAs keeps the real ones; the account is always the real person's.
  */
 export const protect = async (req, res, next) => {
   try {
@@ -43,7 +47,7 @@ export const protect = async (req, res, next) => {
     // A deactivated access to the inmobiliaria ends the open session too, not when the token expires
     // The same query brings the business type of the tenant, which decides the permissions
     const membership = await User.findOne({ _id: decoded.userId, tenantId: decoded.tenantId, status: 'active' })
-      .select('tenantId').populate('tenantId', 'businessType');
+      .select('tenantId role').populate('tenantId', 'businessType');
     if (!membership) {
       return next(new AppError('Tu acceso a esta empresa está desactivado', 401));
     }
@@ -62,14 +66,34 @@ export const protect = async (req, res, next) => {
       email: account.email,
     };
 
+    if (asksViewAs(req)) {
+      const isSuperadmin = decoded.role === 'superadmin' && membership.role === 'superadmin';
+      Object.assign(req.user, await resolveViewAs(req, { isSuperadmin, userId: decoded.userId }));
+      recordChangesInView(req, res);
+    }
+
     next();
   } catch (error) {
+    if (error.isOperational) return next(error);
     return next(new AppError('Not authorized, invalid token', 401));
   }
 };
 
 /**
- * Restrict to specific roles within the tenant.
+ * Every change made in «Ver como» leaves a trace: the ones whose action writes no audit entry of its
+ * own get this one, with the route only (the body may carry a password or a buyer's data).
+ */
+function recordChangesInView(req, res) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return;
+  res.on('finish', () => {
+    if (res.statusCode >= 400 || req.audited) return;
+    logAudit(req, { action: 'VIEW_AS_CHANGE', module: 'PLATFORM', details: { method: req.method, path: req.originalUrl.split('?')[0] } });
+  });
+}
+
+/**
+ * Restrict to specific roles within the tenant. «Ver como» only takes permissions away, so there the
+ * real role must be on the list too.
  * @deprecated Use checkPermission instead for more granular control.
  */
 export const restrictTo = (...roles) => {
@@ -78,6 +102,9 @@ export const restrictTo = (...roles) => {
       return next(
         new AppError('You do not have permission to perform this action', 403)
       );
+    }
+    if (req.user.viewAs && !roles.includes(req.user.viewAs.realRole)) {
+      return next(new AppError('El superadministrador no puede hacer esto, tampoco en «Ver como»', 403));
     }
     next();
   };

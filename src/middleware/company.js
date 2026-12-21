@@ -47,6 +47,16 @@ export const companyMiddleware = async (req, res, next) => {
       return next();
     }
 
+    // «Ver como» without a person: the role works in the project it was opened for, and only there
+    if (req.user.viewAs && !req.user.viewAs.userId) {
+      if (req.user.viewAs.companyId !== String(company._id)) {
+        return next(new AppError('No tienes acceso a este proyecto. Elige otro.', 403));
+      }
+      req.user.companyId = company._id;
+      req.user.companyRole = req.user.role;
+      return next();
+    }
+
     // For other logged-in roles, verify user_company assignment
     const userCompany = await UserCompany.findOne({
       userId: userId,

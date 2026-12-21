@@ -6,6 +6,7 @@ import Quota from '../models/Quota.js';
 import StatementDelivery from '../models/StatementDelivery.js';
 import VerificationToken from '../models/VerificationToken.js';
 import AppError from '../utils/AppError.js';
+import { authorIdOf } from '../utils/actor.js';
 import { isValidPublicLink } from '../utils/publicLinks.js';
 import { sendEmail } from '../utils/notifications.js';
 import { agencyName, inProject } from '../utils/agency.js';
@@ -34,7 +35,7 @@ const snapshotOf = (summary) => ({
 /** Who sent it: the actor given (manual batch send) or the user of the request. */
 const sentByOf = ({ actor, req }) => {
   if (actor) return { userId: actor.accountId, name: actor.name, email: actor.email, role: actor.role, ip: actor.ip };
-  return req?.user ? { userId: req.user.userId || req.user.accountId, name: req.user.fullName } : undefined;
+  return req?.user ? { userId: authorIdOf(req.user) || req.user.accountId, name: req.user.fullName } : undefined;
 };
 
 const recordDelivery = async ({ loaded, channel, source, status = 'done', destination, error, req, actor, at }) => {

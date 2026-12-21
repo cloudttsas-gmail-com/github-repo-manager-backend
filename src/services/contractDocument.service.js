@@ -7,6 +7,7 @@ import Tenant from '../models/Tenant.js';
 import User from '../models/User.js';
 import ContractTemplateVersion from '../models/ContractTemplateVersion.js';
 import AppError from '../utils/AppError.js';
+import { authorIdOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { loadPdfImage } from '../utils/pdfImage.js';
 import { SELLER_ROLES } from './collectionActions.service.js';
@@ -39,7 +40,7 @@ export const FORMATS = {
 };
 
 const plain = (doc) => (doc && typeof doc.toObject === 'function' ? doc.toObject() : doc);
-const actor = (req) => ({ by: req?.user?.userId, byName: req?.user?.fullName || '' });
+const actor = (req) => ({ by: authorIdOf(req?.user), byName: req?.user?.fullName || '' });
 
 /** The contract in the caller's project; sellers only reach the contracts of their own sales. */
 export const findContractFor = async ({ contractId, tenantId, companyId, user }) => {
@@ -286,7 +287,7 @@ export const updateContractDocument = async ({ contractId, tenantId, companyId, 
   if (misplacedFields.length) throw new AppError(`${misplacedFields.map((f) => `{{${f}}}`).join(', ')} es una tabla o lista: ponla sola en su propio párrafo.`, 400);
 
   doc.updatedAt = new Date();
-  doc.updatedBy = req?.user?.userId;
+  doc.updatedBy = authorIdOf(req?.user);
   doc.updatedByName = req?.user?.fullName || '';
   contract.contractDocument = doc;
   await contract.save();
@@ -317,7 +318,7 @@ export const generateContractFile = async ({ contractId, tenantId, companyId, us
   const signature = plain(contract.signature) || {};
   const update = {
     'contractDocument.generatedAt': new Date(),
-    'contractDocument.generatedBy': req?.user?.userId,
+    'contractDocument.generatedBy': authorIdOf(req?.user),
     'contractDocument.generatedByName': req?.user?.fullName || '',
   };
   if (!signature.status) {

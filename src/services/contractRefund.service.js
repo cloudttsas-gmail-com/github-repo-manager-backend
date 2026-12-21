@@ -3,6 +3,7 @@ import Company from '../models/Company.js';
 import Contract, { CONTRACT_TERMINATED, REFUND_STATUSES } from '../models/Contract.js';
 import Client from '../models/Client.js';
 import AppError from '../utils/AppError.js';
+import { authorIdOf, realRoleOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { parseBusinessDate } from '../utils/dates.js';
 import { escapeRegex } from '../utils/regex.js';
@@ -139,9 +140,9 @@ export const recordRefundPayment = async ({ contractId, tenantId, companyId, bod
     date, amount, method,
     ...(note ? { note } : {}),
     ...(documentUrl ? { documentUrl } : {}),
-    recordedBy: req?.user?.userId,
+    recordedBy: authorIdOf(req?.user),
     recordedByName: req?.user?.fullName,
-    recordedByRole: req?.user?.role,
+    recordedByRole: realRoleOf(req?.user),
     recordedAt: now,
   };
   const updated = await Contract.findOneAndUpdate(
@@ -184,7 +185,7 @@ export const activePaidAmount = (payments = []) => payments.filter((p) => !p.voi
 const snapshot = (p) => ({
   date: bogotaDay(p.date), amount: p.amount, method: p.method, ...(p.note ? { note: p.note } : {}), ...(p.documentUrl ? { documentUrl: p.documentUrl } : {}),
 });
-const actor = (req) => ({ id: req?.user?.userId, name: req?.user?.fullName, role: req?.user?.role });
+const actor = (req) => ({ id: authorIdOf(req?.user), name: req?.user?.fullName, role: realRoleOf(req?.user) });
 const without = (object, key) => Object.fromEntries(Object.entries(object).filter(([k]) => k !== key));
 
 const requireReason = (value) => {
