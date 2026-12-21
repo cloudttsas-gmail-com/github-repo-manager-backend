@@ -18,6 +18,12 @@ export const realRoleOf = (user) => user?.viewAs?.realRole || user?.role;
 /** The membership of the person, also while they see the records of someone else in «Ver como» */
 export const authorIdOf = (user) => user?.viewAs?.realUserId || user?.userId;
 
+/**
+ * Whose record a new one is, for the records that decide what a seller sees (createdBy of a client):
+ * the person seen in «Ver como», or the real one when nobody was chosen.
+ */
+export const ownerIdOf = (user) => (user?.viewAs && !user.viewAs.userId ? user.viewAs.realUserId : user?.userId);
+
 export const actorOf = (req) => {
   const user = req?.user || {};
   return {

@@ -1,3 +1,4 @@
+import { logAudit } from '../utils/auditLogger.js';
 import AppError from '../utils/AppError.js';
 import { isTokenReplaced, verifyAccessToken } from '../utils/jwt.js';
 import UserAccount from '../models/UserAccount.js';
@@ -68,6 +69,7 @@ export const protect = async (req, res, next) => {
     if (asksViewAs(req)) {
       const isSuperadmin = decoded.role === 'superadmin' && membership.role === 'superadmin';
       Object.assign(req.user, await resolveViewAs(req, { isSuperadmin, userId: decoded.userId }));
+      recordChangesInView(req, res);
     }
 
     next();
@@ -76,6 +78,18 @@ export const protect = async (req, res, next) => {
     return next(new AppError('Not authorized, invalid token', 401));
   }
 };
+
+/**
+ * Every change made in «Ver como» leaves a trace: the ones whose action writes no audit entry of its
+ * own get this one, with the route only (the body may carry a password or a buyer's data).
+ */
+function recordChangesInView(req, res) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return;
+  res.on('finish', () => {
+    if (res.statusCode >= 400 || req.audited) return;
+    logAudit(req, { action: 'VIEW_AS_CHANGE', module: 'PLATFORM', details: { method: req.method, path: req.originalUrl.split('?')[0] } });
+  });
+}
 
 /**
  * Restrict to specific roles within the tenant. «Ver como» only takes permissions away, so there the
