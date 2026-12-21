@@ -12,6 +12,9 @@ import { stackForLog } from '../utils/logPrivacy.js';
 
 const roundMoney = (n) => Math.round(n);
 
+const activePlan = ({ tenantId, companyId }) => CommissionPlan.findOne({ tenantId, companyId, isActive: true })
+  .sort({ createdAt: -1 });
+
 /**
  * Creates the Commission for a contract based on the company's active plan.
  * - Plans with tiers: picks the tier matching the contract's initial quota
@@ -20,9 +23,9 @@ const roundMoney = (n) => Math.round(n);
  *   totalValue; split by milestone portions.
  * Returns the created Commission or null when there is no active plan / no match.
  */
-export const buildCommissionForContract = async ({ contract, tenantId, companyId }) => {
-  const plan = await CommissionPlan.findOne({ tenantId, companyId, isActive: true })
-    .sort({ createdAt: -1 });
+export const buildCommissionForContract = async ({ contract, tenantId, companyId, plan: known }) => {
+  // `plan`: the active plan, when the caller already read it for several contracts
+  const plan = known || await activePlan({ tenantId, companyId });
   if (!plan) return null;
 
   const ciPct = contract.initialQuotaPercentage || 0;
@@ -212,8 +215,39 @@ export const syncCommissionSeller = async ({ contract, sellerId, tenantId, compa
 };
 
 /**
+ * The contracts of some commissions that have a pending installment whose milestone is already met.
+ * Asked once for the whole project; `evaluateCommissionMilestones` checks each one again and applies it.
+ */
+const contractsWithMetMilestones = async (commissions) => {
+  const waiting = commissions.filter((c) => c.installments.some((i) => i.status === 'PENDING'));
+  if (!waiting.length) return [];
+  const numbers = [...new Set(waiting.flatMap((c) => c.installments
+    .filter((i) => i.status === 'PENDING' && i.milestoneKey === 'QUOTA_NUMBER').map((i) => i.quotaNumber)))];
+  const paid = { $eq: ['$status', 'pagado'] };
+  const rows = await Quota.aggregate([
+    { $match: { contract: { $in: waiting.map((c) => c.contractId) }, $or: [{ type: 'inicial' }, { status: 'pagado', number: { $in: numbers } }] } },
+    {
+      $group: {
+        _id: '$contract',
+        initial: { $sum: { $cond: [{ $eq: ['$type', 'inicial'] }, 1, 0] } },
+        initialPaid: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'inicial'] }, paid] }, 1, 0] } },
+        paidNumbers: { $addToSet: { $cond: [{ $and: [{ $ne: ['$type', 'inicial'] }, paid] }, '$number', null] } },
+      },
+    },
+  ]);
+  const stateOf = new Map(rows.map((row) => [String(row._id), row]));
+  return waiting.filter(({ contractId, installments }) => {
+    const state = stateOf.get(String(contractId));
+    return state && installments.some((i) => i.status === 'PENDING' && (i.milestoneKey === 'INITIAL_QUOTA'
+      ? state.initial > 0 && state.initial === state.initialPaid
+      : state.paidNumbers.includes(i.quotaNumber)));
+  }).map((c) => c.contractId);
+};
+
+/**
  * Synchronizes commissions retroactively for all existing contracts with a seller
- * that do not have a commission generated yet or need milestone evaluation.
+ * that do not have a commission generated yet or need milestone evaluation. The list of commissions
+ * runs it on every visit, so it only goes contract by contract where there is something to write.
  */
 export const syncRetroactiveCommissions = async ({ tenantId, companyId }) => {
   const Contract = (await import('../models/Contract.js')).default;
@@ -223,24 +257,27 @@ export const syncRetroactiveCommissions = async ({ tenantId, companyId }) => {
     sellerId: { $exists: true, $ne: null },
     // A terminated contract (desistimiento) gets no new commission
     status: { $ne: 'TERMINADO' },
-  });
+  }).select('_id sellerId totalValue initialQuotaPercentage').lean();
+  const existing = await Commission.find({ tenantId, companyId, contractId: { $in: contracts.map((c) => c._id) } })
+    .select('contractId installments.status installments.milestoneKey installments.quotaNumber').lean();
 
-  let createdCount = 0;
-  let evaluatedCount = 0;
-
-  for (const contract of contracts) {
-    let commission = await Commission.findOne({ contractId: contract._id, tenantId, companyId });
-    if (!commission) {
-      commission = await buildCommissionForContract({ contract, tenantId, companyId });
-      if (commission) createdCount++;
-    }
-    if (commission) {
-      await evaluateCommissionMilestones({ contractId: contract._id, tenantId, companyId });
-      evaluatedCount++;
+  const withCommission = new Set(existing.map((c) => String(c.contractId)));
+  const missing = contracts.filter((c) => !withCommission.has(String(c._id)));
+  const plan = missing.length ? await activePlan({ tenantId, companyId }) : null;
+  const created = [];
+  if (plan) {
+    for (const contract of missing) {
+      const commission = await buildCommissionForContract({ contract, tenantId, companyId, plan });
+      if (commission) created.push(commission);
     }
   }
 
-  return { createdCount, evaluatedCount, totalContracts: contracts.length };
+  const commissions = [...existing, ...created];
+  for (const contractId of await contractsWithMetMilestones(commissions)) {
+    await evaluateCommissionMilestones({ contractId, tenantId, companyId });
+  }
+
+  return { createdCount: created.length, evaluatedCount: commissions.length, totalContracts: contracts.length };
 };
 
 /**
