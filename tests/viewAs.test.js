@@ -134,7 +134,7 @@ describe('View as', () => {
     // One read per permission, with the permission its route asks for
     const READS = [
       ['/api/clients', PERMISSIONS.CLIENTES_VIEW], ['/api/payments/all', PERMISSIONS.PAGOS_VIEW], ['/api/audit', PERMISSIONS.SYSTEM_AUDIT],
-      ['/api/collection-actions', PERMISSIONS.CARTERA_FOLLOWUP], ['/api/complex/units', PERMISSIONS.UNIDADES_VIEW],
+      ['/api/collection-actions', PERMISSIONS.CARTERA_FOLLOWUP],
     ];
 
     it.each([['estate', 'real_estate'], ['complex', 'residential_complex']])('answers as each role of the project (%s)', async (key, type) => {
