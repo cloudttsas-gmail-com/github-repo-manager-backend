@@ -10,6 +10,7 @@ import UserCompany from '../models/UserCompany.js';
 import { PERMISSIONS, ROLE_PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { SELLER_ROLES } from './collectionActions.service.js';
 import AppError from '../utils/AppError.js';
+import { authorIdOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { visibleEmail } from '../utils/portalAccount.js';
 import { notifyDeadlineAuthorizer, noticeChannels } from './deadlineNotice.service.js';
@@ -70,7 +71,7 @@ export const updatePaymentPlanPolicy = async ({ tenantId, companyId, input, req 
 };
 
 export const historyAuthor = (req) => ({
-  recordedBy: req?.user?.userId,
+  recordedBy: authorIdOf(req?.user),
   recordedByName: req?.user?.fullName,
   recordedAt: new Date(),
 });

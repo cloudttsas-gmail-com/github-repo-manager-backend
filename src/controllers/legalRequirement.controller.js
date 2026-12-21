@@ -101,7 +101,8 @@ export const getContracts = async (req, res, next) => {
 export const seeAlerts = async (req, res, next) => {
   try {
     const { tenantId, companyId, userId } = req.user;
-    const seen = await markLegalAlertsSeen({ tenantId, companyId, userId });
+    // Looking at the panel as someone in «Ver como» does not mark their notices as seen
+    const seen = req.user.viewAs?.userId ? 0 : await markLegalAlertsSeen({ tenantId, companyId, userId });
     res.json({ success: true, data: { seen } });
   } catch (error) { next(error); }
 };

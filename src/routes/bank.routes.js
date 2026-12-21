@@ -13,11 +13,13 @@ import { protect, checkPermission } from '../middleware/auth.js';
 import { PERMISSIONS } from '../config/permissions.js';
 import { tenantMiddleware } from '../middleware/tenant.js';
 import { companyMiddleware } from '../middleware/company.js';
+import { asksViewAs } from '../services/viewAs.service.js';
 
 const router = express.Router();
 
 // Publicly accessible bank listing (context resolved inside controller via query params)
-router.get('/', getBanks);
+// In «Ver como» the list is the team's: the view is checked as in every other route
+router.get('/', (req, res, next) => (asksViewAs(req) ? protect(req, res, next) : next()), getBanks);
 
 // Management routes
 router.use(protect, tenantMiddleware, companyMiddleware);

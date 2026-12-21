@@ -17,6 +17,11 @@ const auditLogSchema = new mongoose.Schema({
     type: String,
     required: true,
   },
+  // «Ver como»: the role (and person) a superadmin was seeing the app as; `role` is always the real one
+  viewAs: {
+    type: new mongoose.Schema({ role: String, userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' } }, { _id: false }),
+    default: undefined,
+  },
   action: {
     type: String,
     required: true,

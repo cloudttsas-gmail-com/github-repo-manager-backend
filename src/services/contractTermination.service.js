@@ -7,6 +7,7 @@ import PaymentAttempt from '../models/PaymentAttempt.js';
 import ScheduledNotice from '../models/ScheduledNotice.js';
 import Commission from '../models/Commission.js';
 import AppError from '../utils/AppError.js';
+import { authorIdOf, realRoleOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { parseBusinessDate } from '../utils/dates.js';
 import { escapeRegex } from '../utils/regex.js';
@@ -194,9 +195,9 @@ export const terminateContract = async ({ contractId, tenantId, companyId, body 
       previousStatus: contract.status || 'ACTIVO',
       previousLotStatus: lot?.status,
       ...(documentUrl ? { documentUrl } : {}),
-      recordedBy: req?.user?.userId,
+      recordedBy: authorIdOf(req?.user),
       recordedByName: req?.user?.fullName,
-      recordedByRole: req?.user?.role,
+      recordedByRole: realRoleOf(req?.user),
       recordedAt: new Date(),
     };
 

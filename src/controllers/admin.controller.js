@@ -21,6 +21,7 @@ import { isSamePhone, opensAnotherTenant, SHARED_ACCOUNT_ERROR } from '../utils/
 import { INVITATION_PENDING_ERROR, invitationTo } from '../utils/teamInvitation.js';
 import { issueEmailChange, emailChangePath, emailNotice, escapeHtml, appUrl, EMAIL_CHANGE_HOURS } from '../utils/emailChange.js';
 import { stackForLog } from '../utils/logPrivacy.js';
+import { realRoleOf } from '../utils/actor.js';
 
 /**
  * The cédula sent for a member: { value } normalized ('' clears it), or { error } when it is not a
@@ -888,7 +889,7 @@ export const requestMyEmailChange = async (req, res, next) => {
       return next(new AppError('Ese correo ya tiene una cuenta en Operix', 409));
     }
 
-    const token = await issueEmailChange({ accountId: account._id, email, tenantId: req.user.tenantId, role: req.user.role });
+    const token = await issueEmailChange({ accountId: account._id, email, tenantId: req.user.tenantId, role: realRoleOf(req.user) });
     const link = `${appUrl()}/${emailChangePath(token)}`;
     const sent = await sendEmail(email, 'Confirma tu nuevo correo de Operix', emailNotice(
       account.fullName,
