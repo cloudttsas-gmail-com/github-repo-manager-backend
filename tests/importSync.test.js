@@ -343,6 +343,21 @@ describe('Import wizard: synchronizing a project with its spreadsheet', () => {
     expect((await send('/sync/baseline', DAY_2)).status).toBe(409);
   });
 
+  test('a lot finished in «Revisión de datos» does not count as the base of the project', async () => {
+    const photo = await ImportSnapshot.findOne({ companyId: org.companyId, row: 3 }).lean();
+    await Promise.all([ImportSync.deleteMany({ companyId: org.companyId }), ImportSnapshot.deleteMany({ companyId: org.companyId, _id: { $ne: photo._id } })]);
+    // One photo that is not of a fixed lot is an import: the project has a base
+    expect((await prepare(DAY_2)).mode).toBe('sync');
+    await ImportIssue.create({
+      tenantId: org.tenantId, companyId: org.companyId, key: `fixed-${stamp}`, kind: 'sold_without_buyer', message: 'Sin comprador', file: photo.file, row: photo.row, status: 'resolved',
+    });
+    expect(await prepare(DAY_2)).toMatchObject({ mode: 'baseline', sales: 6 });
+    expect((await send('/sync/baseline', DAY_2)).status).toBe(200);
+    expect(await ImportSnapshot.countDocuments({ companyId: org.companyId })).toBe(6);
+    expect((await ImportSnapshot.findById(photo._id).lean()).importedAt).toEqual(photo.importedAt);
+    expect((await prepare(DAY_2)).mode).toBe('sync');
+  });
+
   test('a row that the importer would not match to its sale is never imported whole', () => {
     const raw = (change) => ({
       ETAPA: 1, MANZANA: 'S', LOTE: 9, 'ESTADO DEL LOTE': 'Vendido', CEDULA: 70000009, NOMBRE: 'Comprador Sync 9', 'DIA DE PAGO': 5, 'CUOTA #1': 1000000, ...change,

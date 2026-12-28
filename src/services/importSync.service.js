@@ -311,7 +311,8 @@ export const applySync = async ({ req, normalized, propertyType, selection, file
 
 /**
  * The base of a project imported before Operix kept photos: saves the photo of the file it was
- * imported with and writes nothing else. Only for a project with sales and no photo.
+ * imported with and writes nothing else. Only for a project with sales and no photo, or only those of
+ * the lots finished in «Revisión de datos», which are kept: they are newer than the file.
  */
 export const saveBaseline = async ({ req, normalized, propertyType, fileName }) => {
   const { tenantId, companyId } = req.user;
@@ -324,7 +325,8 @@ export const saveBaseline = async ({ req, normalized, propertyType, fileName }) 
     .map((row) => ({ row: row.row, unitKey: row.key, cells: cellsOf(row.raw) }));
   const at = new Date();
   const actor = actorOf(req);
-  await saveImportSnapshot({ tenantId, companyId, file: fileName, importedAt: at, actor, rows });
+  const kept = new Set(await ImportSnapshot.distinct('unitKey', { companyId }));
+  await saveImportSnapshot({ tenantId, companyId, file: fileName, importedAt: at, actor, rows: rows.filter((row) => !kept.has(row.unitKey)) });
   await ImportSync.create({
     tenantId, companyId, mode: 'baseline', file: fileName, at, by: { accountId: actor.accountId, name: actor.name }, counts: { units: rows.length },
   });
