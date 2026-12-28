@@ -304,6 +304,33 @@ describe('Correcting an import in the spreadsheet', () => {
     await Client.deleteOne({ _id: other._id });
   });
 
+  test('the portfolio downloaded from Operix comes back with only what was changed in it', async () => {
+    // What was corrected in the panel is in the download, so it is not asked again
+    await Client.updateOne({ _id: (await saleOf(6)).client._id }, { $set: { email: 'panel@importfix.test' } });
+    const file = await auth(request(app).get(url('/import/export'))).buffer(true).parse(binary);
+    expect(file.status).toBe(200);
+    const workbook = XLSX.read(file.body, { type: 'buffer', cellDates: true });
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    const [header, ...rows] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: null });
+    const lot = header.findIndex((h) => String(h).trim() === 'LOTE');
+    const address = header.findIndex((h) => /^direcci[oó]n$/i.test(String(h).trim()));
+    rows.find((row) => String(row[lot]).endsWith('12'))[address] = 'Calle inventada 12';
+    const back = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(back, XLSX.utils.aoa_to_sheet([header, ...rows], { cellDates: true }), 'Datos');
+    const buffer = XLSX.write(back, { type: 'buffer', bookType: 'xlsx' });
+    const read = (await auth(request(app).post(url('/import/inspect'))).attach('file', buffer, 'operix.xlsx')).body;
+    const ref = (index) => { const c = read.columns.find((x) => x.index === index); return { header: c.header, occurrence: c.occurrence, index }; };
+    const own = {
+      ...profile,
+      sheet: { name: read.sheet, headerRow: read.headerRow },
+      fields: Object.fromEntries(Object.entries(read.suggestion.fields).map(([key, { index }]) => [key, ref(index)])),
+      repeated: Object.fromEntries(Object.entries(read.suggestion.repeated).map(([key, { start, size, count, parts }]) => [key, { start: ref(start), size, count, parts }])),
+    };
+    const res = await auth(request(app).post(url('/import/prepare'))).field('profile', JSON.stringify(own)).attach('file', buffer, 'operix.xlsx');
+    const applied = res.body.sync.units.flatMap((u) => u.changes.filter((c) => c.status !== 'match').map((c) => [u.row, c.id, c.status, c.after]));
+    expect(applied).toEqual([[expect.any(Number), 'address', 'clean', 'Calle inventada 12']]);
+  });
+
   test('a project with sales is not imported whole again; checking a file still works', async () => {
     const post = (query) => auth(request(app).post(url('/import/excel', query))).attach('file', book(fileWith()), { filename: 'matriz.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     const refused = await post(`&requestId=whole-${stamp}`);

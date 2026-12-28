@@ -51,7 +51,7 @@ const capital = (value) => (value ? value.charAt(0).toUpperCase() + value.slice(
 // The names the importer gives a buyer whose row has none
 const PLACEHOLDER_NAME = /^CLIENTE_(REF|CEDULA)_/;
 // The cédula the importer looks a buyer up by: the one of the row, or the one it makes up for a row without it
-const importerIdOf = ({ cedula, unit, row }) => cedula || `SIN_CEDULA_${unit.reference || unit.nomenclature || row}`;
+const importerIdOf = ({ writtenId, unit, row }) => writtenId || `SIN_CEDULA_${unit.reference || unit.nomenclature || row}`;
 const realId = (idNumber) => (idNumber && !String(idNumber).startsWith('SIN_CEDULA') ? String(idNumber) : null);
 
 // ---------------------------------------------------------------- the columns that are compared
@@ -111,6 +111,12 @@ const adopted = (source, { key, group }) => {
 
 const phonesOf = (client) => (client?.phones?.length ? client.phones : [client?.phone].filter(Boolean));
 
+// A file exported from Operix brings what stands in for a missing name or cédula: it is not a datum of the buyer
+const buyerNameOf = (row) => {
+  const name = text(getValMulti(row, 'CLIENTE', 'NOMBRE'));
+  return name && !PLACEHOLDER_NAME.test(name) ? name : null;
+};
+
 // The importer takes a row without a state as a signed sale. That is not something the file says: an emptied
 // cell must not turn a reservation into a sale
 const STATE_HEADERS = ['ESTADO DEL LOTE', 'CONTRATOS', 'ESTADO CONTRATO', 'ESTADO'];
@@ -122,6 +128,7 @@ export const SYNC_COLUMNS = [
   // The buyer
   column({
     key: 'buyerName', label: 'Nombre', group: 'buyer', target: 'client', path: 'name', headers: ['CLIENTE', 'NOMBRE'],
+    read: buyerNameOf,
     current: ({ client }) => (!client?.name || PLACEHOLDER_NAME.test(client.name) ? null : client.name),
   }),
   {
@@ -239,14 +246,15 @@ export const readSyncRow = (row, propertyType, rowNum) => {
   const unit = parseIdentity(row, propertyType, rowNum);
   if (!unit) return null;
   const state = parseSaleState(row);
-  const cedula = text(getValMulti(row, 'CEDULA'));
+  const writtenId = text(getValMulti(row, 'CEDULA'));
+  const cedula = realId(writtenId);
   const paid = paymentsOf(row);
   // As the importer: a sale is a unit with a state of sale and a buyer's cédula or payments
-  const sale = !state.error && Boolean(state.contractStatus) && Boolean(cedula || paid.size);
+  const sale = !state.error && Boolean(state.contractStatus) && Boolean(writtenId || paid.size);
   // Only a signed sale has quotas: the payments of any other row are left out by the importer
   const signed = sale && String(state.contractStatus).toUpperCase() === 'FIRMADO';
   return {
-    raw: row, row: rowNum, key: unit.unitKey || unit.lotKey, unit, label: unit.nomenclature, state, cedula, buyerName: text(getValMulti(row, 'CLIENTE', 'NOMBRE')), sale, signed, payments: signed ? paid : new Map(),
+    raw: row, row: rowNum, key: unit.unitKey || unit.lotKey, unit, label: unit.nomenclature, state, writtenId, cedula, buyerName: buyerNameOf(row), sale, signed, payments: signed ? paid : new Map(),
   };
 };
 
