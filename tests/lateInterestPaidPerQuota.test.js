@@ -166,4 +166,52 @@ describe('Late interest paid, matched to the quota that caused it', () => {
     });
     expect(await owedOn(contract)).toEqual({ accrued: 6667, paid: 0, total: 6667 });
   });
+
+  describe('payments made for the lot transfer fee', () => {
+    // Quota 1 is 30 days overdue ($20.000); the fee is a charge and causes no interest
+    const withFee = async () => {
+      const created = await newContract(-30, 20);
+      const fee = await Quota.create({
+        tenantId: org.tenantId, companyId: org.companyId, contract: created.contract._id, type: 'normal', number: 3,
+        value: 300000, status: 'mora', dueDate: at(bogota(-20)), concept: 'lot_transfer_fee',
+      });
+      return { ...created, fee };
+    };
+
+    it('the interest they covered is not charged again', async () => {
+      const { contract, first, fee } = await withFee();
+      expect(await pay(fee, 120000, 0)).toBe(20000);
+      expect((await Quota.findById(fee._id)).amountPaid).toBe(100000);
+      expect(await owedOn(contract)).toEqual({ accrued: 20000, paid: 20000, total: 0 });
+      expect(await pay(first, 100000, 0)).toBe(0);
+      expect((await Quota.findById(first._id)).amountPaid).toBe(100000);
+    });
+
+    it('it stays with the quota that caused it once that one is settled', async () => {
+      const { contract, first, fee } = await withFee();
+      // 20 days: $13.333; 10 days more: $6.667
+      expect(await pay(fee, 100000, -10)).toBe(13333);
+      expect(await pay(first, 1006667, 0)).toBe(6667);
+      expect((await Quota.findById(first._id)).status).toBe('pagado');
+      // Only quota 2, 10 days overdue then
+      expect(await owedOn(contract, 30)).toEqual({ accrued: 6667, paid: 0, total: 6667 });
+    });
+
+    it('a voided one pays nothing', async () => {
+      const { contract, fee } = await withFee();
+      await pay(fee, 120000, 0);
+      const payment = await PaymentAttempt.findOne({ contractId: contract._id });
+      expect((await put(payment, 'void', { reason: 'Pago repetido' })).statusCode).toBe(200);
+      expect(await owedOn(contract)).toEqual({ accrued: 20000, paid: 0, total: 20000 });
+    });
+  });
+
+  it('a payment of quotas that a new plan replaced gives no credit', async () => {
+    const { contract } = await newContract(-10, 20);
+    await PaymentAttempt.create({
+      tenantId: org.tenantId, companyId: org.companyId, contractId: contract._id, clientId: buyer._id, amount: 505000, lateInterestPaid: 5000,
+      quotas: [{ quotaId: contract._id, amount: 500000 }], banco: 'NEQUI', paymentMethod: 'Transferencia bancaria', fechaPago: at(bogota(-40)), status: 'APROBADO', appliedToQuotas: true,
+    });
+    expect(await owedOn(contract)).toEqual({ accrued: 6667, paid: 0, total: 6667 });
+  });
 });
