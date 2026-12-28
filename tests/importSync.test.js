@@ -226,7 +226,7 @@ describe('Import wizard: synchronizing a project with its spreadsheet', () => {
   const DAY_3 = [
     unitRow(1, { phone: 3001112222 }), // changed in the spreadsheet and in Operix
     free(2), // the sale is gone from the spreadsheet
-    unitRow(3, { day: 15, id: 79999999 }), // another cédula
+    unitRow(3, { day: 15, id: 79999999, name: 'Beatriz Otra Persona' }), // another buyer
     unitRow(4, { day: 20, paid: [1000000, 1000000, 1000000] }), // the plan (the sale has a payment of Operix), the payment Operix already has and a new one
     unitRow(5, { paid: [1000000, null, null], note: 'Llamar en enero' }),
     // unit 6 is not in the file any more
@@ -246,7 +246,7 @@ describe('Import wizard: synchronizing a project with its spreadsheet', () => {
     // Unit 2: Operix never ends a contract on its own
     expect(unitOf(diff, 2)).toMatchObject({ bucket: 'careful', apply: null });
     expect(unitOf(diff, 2).changes[0]).toMatchObject({ id: 'saleGone', status: 'manual', note: expect.stringMatching(/termina el contrato/) });
-    // Unit 3: another cédula is not a correction of data
+    // Unit 3: another cédula with another name is another buyer, not a correction
     expect(unitOf(diff, 3).changes).toEqual([expect.objectContaining({ id: 'buyerId', status: 'manual', before: '70000003', after: '79999999', operix: '70000003' })]);
     // Unit 4: the plan cannot be rebuilt (it has a payment of Operix), the new payment can be registered
     const four = unitOf(diff, 4);

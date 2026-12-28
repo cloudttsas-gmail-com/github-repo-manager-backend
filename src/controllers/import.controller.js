@@ -15,6 +15,7 @@ import { pauseForImport } from '../services/importReview.service.js';
 import { recordImportIssues } from '../services/importIssues.service.js';
 import { saveImportSnapshot } from '../services/importSnapshot.service.js';
 import { rememberProjectData } from '../services/importAnonymize.service.js';
+import { syncModeOf } from '../services/importSyncDiff.service.js';
 import { ISSUE_KINDS } from '../models/ImportIssue.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
@@ -416,6 +417,11 @@ export const importExcel = async (req, res) => {
       pauseNotices: req.query.pauseNotices !== 'false',
     });
     const importFile = async () => {
+      // Importing everything again would rewrite what was corrected and paid in Operix: a project with sales is
+      // synchronized by the wizard, which only applies what changed. Checked here, so the same request sent
+      // twice still gets the answer of its import
+      const { sales } = await syncModeOf(req.user);
+      if (sales > 0) throw new AppError('Este proyecto ya tiene ventas en Operix. Sube la matriz en «Emparejar columnas»: solo se aplica lo que cambió.', 409);
       const answer = await run();
       const { clientsCreated, lotsCreated, contractsCreated, rowsProcessed } = answer.body.summary || {};
       if (answer.body.success) {

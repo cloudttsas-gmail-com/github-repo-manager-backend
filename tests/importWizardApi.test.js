@@ -2,6 +2,7 @@ import 'dotenv/config';
 import request from 'supertest';
 import XLSX from 'xlsx';
 import app from '../src/app.js';
+import engine from './helpers/importEngine.js';
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import UserCompany from '../src/models/UserCompany.js';
@@ -318,7 +319,7 @@ describe('Import wizard: columns, file and profile', () => {
   test('the importer of the template leaves its photo too', async () => {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['ETAPA', 'MANZANA', 'LOTE', 'ESTADO DEL LOTE'], [9, 'Z', 1, 'Disponible'], [9, 'Z', 2, 'Disponible']]), 'Plantilla');
-    const res = await request(app).post(url('/excel')).set('Authorization', `Bearer ${org.token}`)
+    const res = await request(engine).post(url('/excel')).set('Authorization', `Bearer ${org.token}`)
       .attach('file', XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), { filename: 'plantilla.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     expect(res.status).toBe(200);
     const photos = await ImportSnapshot.find({ companyId: org.companyId, file: 'plantilla.xlsx' }).sort({ row: 1 }).lean();

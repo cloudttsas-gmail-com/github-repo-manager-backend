@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import XLSX from 'xlsx';
 import Company from '../models/Company.js';
 import ImportIssue, { ISSUE_KINDS } from '../models/ImportIssue.js';
 import Contract from '../models/Contract.js';
@@ -18,6 +19,8 @@ import {
 } from '../services/importReviewChecks.service.js';
 import { listedIssues, resolveIssue } from '../services/importIssues.service.js';
 import { evaluateForScreens, FORM_KINDS, hasProblem, importReviewRows, rowCounts, rowProblems, ROW_LEVELS } from '../services/importReviewRows.service.js';
+import { reviewTodo } from '../services/importReviewTodo.service.js';
+import { todoWorkbook } from '../services/importTodo.service.js';
 import { mergeBuyers, moveContractToBuyer } from '../services/buyerMerge.service.js';
 import { editImportedDates } from '../services/importedContractDates.service.js';
 import { evaluateContractLegalFollowUp } from '../services/legalFollowUp.service.js';
@@ -25,6 +28,7 @@ import { kickNotices, planProjectReminders } from '../services/automaticNotices.
 import { kickCampaigns } from '../services/campaignSender.service.js';
 import { applyRowFix, completeFromProject, parseRowFix, rowFields, rowOfIssue } from '../services/importRowFix.service.js';
 import { importCorrectedRow } from './import.controller.js';
+import { fileNameOf, longDay, sendFile, XLSX_TYPE } from './importWizard.controller.js';
 
 /**
  * Review of the active project after an import: what is wrong in the imported data, which contracts get no
@@ -154,6 +158,22 @@ export const listReviewRows = async (req, res, next) => {
       problems: rowProblems(inLevel),
       pagination: paginationOf(paging, found.length),
     });
+  } catch (error) { next(error); }
+};
+
+/**
+ * GET /api/import-review/todo: everything left to correct as a spreadsheet, with the row and the column of
+ * the project's own file, to correct it there and upload it again. Never a buyer's data.
+ */
+export const downloadReviewTodo = async (req, res, next) => {
+  try {
+    const company = await loadCompany(req);
+    const todo = await reviewTodo(company);
+    if (!todo.points) throw new AppError('No queda nada por corregir en este proyecto.', 409);
+    const { project, name } = await fileNameOf(req, 'PENDIENTES');
+    await logAudit(req, { action: 'IMPORT_FILE_DOWNLOAD', module: 'IMPORT', targetId: company._id, details: { file: name, data: 'pending', points: todo.points } });
+    const workbook = todoWorkbook(todo, { project, file: todo.file, date: longDay(new Date()) });
+    sendFile(res, name, XLSX_TYPE, XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
   } catch (error) { next(error); }
 };
 

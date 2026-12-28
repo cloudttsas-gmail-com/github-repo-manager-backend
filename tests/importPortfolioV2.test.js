@@ -2,6 +2,7 @@ import 'dotenv/config';
 import request from 'supertest';
 import XLSX from 'xlsx';
 import app from '../src/app.js';
+import engine from './helpers/importEngine.js';
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import UserCompany from '../src/models/UserCompany.js';
@@ -70,7 +71,7 @@ describe('Full import v2', () => {
   let org;
   const q = () => `companyId=${org.companyId}`;
   const auth = (req) => req.set('Authorization', `Bearer ${org.token}`);
-  const upload = (buffer, query = '') => auth(request(app).post(`/api/import/excel?${q()}${query}`)).attach('file', buffer, 'cartera.xlsx');
+  const upload = (buffer, query = '') => auth(request(engine).post(`/api/import/excel?${q()}${query}`)).attach('file', buffer, 'cartera.xlsx');
   const lotOf = (n) => Lot.findOne({ companyId: org.companyId, stage: 'Etapa V2', lotNumber: String(n) });
   const contractOf = async (n, status) => {
     const lot = await lotOf(n);

@@ -15,6 +15,7 @@ import { errorForLog } from '../utils/logPrivacy.js';
 import { isBlank, normalizeHeader } from '../utils/portfolioSheet.js';
 import { publicLinkUrl } from '../utils/publicLinks.js';
 import { evaluateCommissionMilestones } from './commission.service.js';
+import { applyBuyerFixes } from './importBuyerFix.service.js';
 import { normalizedWorkbook } from './importNormalize.service.js';
 import { saveImportSnapshot } from './importSnapshot.service.js';
 import { diffImport, importerRows, readSyncRow, syncModeOf } from './importSyncDiff.service.js';
@@ -197,6 +198,10 @@ export const applySync = async ({ req, normalized, propertyType, selection, file
     const updates = { client: new Map(), contract: new Map(), lot: new Map() };
     const payments = [];
     const parts = [];
+    // The corrected cédulas go first: the rest of their rows is written on the buyer they end with
+    const fixesBuyer = (unit) => unit.changes.some((change) => change.id === 'buyerId' && change.status === 'clean');
+    const { clientOf, failed } = await applyBuyerFixes(req, diff.units.filter((unit) => chosen.get(unit.key)?.token === unit.token && fixesBuyer(unit)));
+    const targetOf = (unit, target) => (target === 'client' && clientOf.get(unit.key)) || unit.ids[target];
     diff.units.forEach((unit) => {
       if (unit.bucket === 'same') {
         unit.changes.forEach((change) => note(unit, change, 'match'));
@@ -208,15 +213,24 @@ export const applySync = async ({ req, normalized, propertyType, selection, file
         counts.pending++;
         return skipped.push({ unit: unit.unit, row: unit.row, why: 'Cambió en Operix mientras lo revisabas. Vuelve a Revisión para verlo.' });
       }
+      if (failed.has(unit.key)) {
+        counts.pending++;
+        unit.changes.forEach((change) => note(unit, change, 'skipped', failed.get(unit.key)));
+        return skipped.push({ unit: unit.unit, row: unit.row, why: failed.get(unit.key) });
+      }
       if (unit.apply === 'row') return toImport.push(unit);
       const state = { unit, pending: [] };
       unit.changes.forEach((change) => {
         const decision = pick.decisions[change.id];
         if (change.status === 'match') return note(unit, change, 'match');
+        if (change.id === 'buyerId' && change.status === 'clean') {
+          counts.fields++;
+          return note(unit, change, 'applied');
+        }
         const useFile = change.status === 'clean' || (change.status === 'conflict' && decision === 'matrix' && Boolean(change.column?.write));
         if (useFile && change.payment) return payments.push({ state, change });
         if (useFile) {
-          Object.entries(change.column.write(change.value, { req })).forEach(([target, update]) => mergeUpdate(updates[target], unit.ids[target], update));
+          Object.entries(change.column.write(change.value, { req })).forEach(([target, update]) => mergeUpdate(updates[target], targetOf(unit, target), update));
           counts.fields++;
           return note(unit, change, 'applied');
         }

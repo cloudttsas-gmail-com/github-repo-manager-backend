@@ -192,24 +192,24 @@ const importerCheck = async (req, normalized) => {
 };
 
 /** «ALICANTE-PRUEBA-18dic.xlsx»: every file the wizard gives is named by its project, its use and the day */
-const fileNameOf = async (req, use, extension = 'xlsx') => {
+export const fileNameOf = async (req, use, extension = 'xlsx') => {
   const company = await Company.findOne({ _id: req.user.companyId, tenantId: req.user.tenantId }).select('name').lean();
   const project = String(company?.name || 'PROYECTO').normalize('NFD').replace(/[^A-Za-z0-9 ]/g, '').trim().replace(/\s+/g, '-').toUpperCase().slice(0, 40) || 'PROYECTO';
   const today = new Date(Date.now() - 5 * 3600 * 1000);
   return { project: company?.name || 'Proyecto', name: `${project}-${use}-${today.getUTCDate()}${MONTHS[today.getUTCMonth()]}.${extension}` };
 };
 // «18 dic 2026», in Bogotá
-const longDay = (date) => {
+export const longDay = (date) => {
   const day = new Date(new Date(date).getTime() - 5 * 3600 * 1000);
   return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]} ${day.getUTCFullYear()}`;
 };
-const sendFile = (res, name, type, buffer) => {
+export const sendFile = (res, name, type, buffer) => {
   res.setHeader('Content-Type', type);
   res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
   res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
   res.send(buffer);
 };
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+export const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 const diffOf = (req, { catalog, normalized }) => diffImport({
   tenantId: req.user.tenantId, companyId: req.user.companyId, propertyType: catalog.propertyType, normalized,
