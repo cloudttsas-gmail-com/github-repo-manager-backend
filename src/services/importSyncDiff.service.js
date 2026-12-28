@@ -2,7 +2,9 @@ import crypto from 'crypto';
 import XLSX from 'xlsx';
 import Client from '../models/Client.js';
 import Contract, { CONTRACT_TERMINATED, NOT_TERMINATED } from '../models/Contract.js';
+import ImportIssue, { ISSUE_KINDS } from '../models/ImportIssue.js';
 import ImportSnapshot from '../models/ImportSnapshot.js';
+import ImportSync from '../models/ImportSync.js';
 import Lot from '../models/Lot.js';
 import PaymentAttempt from '../models/PaymentAttempt.js';
 import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
@@ -572,13 +574,23 @@ const tokenOf = (unit) => crypto.createHash('sha1')
   .update(JSON.stringify([unit.apply, unit.changes.map((c) => [c.id, c.status, c.before, c.after, c.operix])]))
   .digest('hex').slice(0, 16);
 
+// A lot finished in «Revisión de datos» imports its row alone and leaves its photo (importReview.controller.js, fixIssue)
+const onlyFixedRows = async (companyId, photos) => {
+  const fixed = await ImportIssue.find({ companyId, status: 'resolved', kind: { $nin: [ISSUE_KINDS.SHARED_ID, ISSUE_KINDS.WARNING] } }).select('file row').lean();
+  if (photos > fixed.length || await ImportSync.exists({ companyId })) return false;
+  const keyOf = (file, row) => `${file || ''}|${row || 2}`;
+  const rows = new Set(fixed.map((issue) => keyOf(issue.file, issue.row)));
+  return (await ImportSnapshot.find({ companyId }).select('file row').lean()).every((photo) => rows.has(keyOf(photo.file, photo.row)));
+};
+
 /** Whether a project is imported for the first time, synchronized with its last photo, or has data without a photo */
 export const syncModeOf = async ({ tenantId, companyId }) => {
   const [photos, sales] = await Promise.all([
     ImportSnapshot.countDocuments({ companyId }),
     Contract.countDocuments({ tenantId, companyId, status: NOT_TERMINATED }),
   ]);
-  return { mode: photos > 0 ? 'sync' : sales > 0 ? 'baseline' : 'first', photos, sales };
+  const hasBase = photos > 0 && !(sales > 0 && await onlyFixedRows(companyId, photos));
+  return { mode: hasBase ? 'sync' : sales > 0 ? 'baseline' : 'first', photos, sales };
 };
 
 /**
