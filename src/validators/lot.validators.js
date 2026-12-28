@@ -51,6 +51,9 @@ export const sellLotValidation = z.object({
       .min(0, 'El porcentaje de cuota inicial debe estar entre 0 y 100')
       .max(100, 'El porcentaje de cuota inicial debe estar entre 0 y 100')
       .optional(),
+    initialQuotaAmount: z.coerce.number({ invalid_type_error: 'El valor de la cuota inicial debe ser un número' })
+      .min(0, 'El valor de la cuota inicial no puede ser negativo')
+      .optional(),
     contractDate: isoDate
       .optional(),
     paymentDay: z.coerce.number({ invalid_type_error: 'El día de pago debe ser un número' })

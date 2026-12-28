@@ -92,6 +92,7 @@ router.post('/generate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
       balloonValue,
       initialQuotasCount,
       initialQuotaValue,
+      initialQuotas,
       preserveExistingPayments,
       specialQuota,
       bonus,
@@ -125,6 +126,7 @@ router.post('/generate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
       balloonValue,
       initialQuotasCount,
       initialQuotaValue,
+      initialQuotas,
       preserveExistingPayments,
       specialQuota: specialQuota && typeof specialQuota === 'object'
         ? { type: specialQuota.type === 'inicial' ? 'inicial' : 'normal', number: Number(specialQuota.number) }
@@ -134,13 +136,14 @@ router.post('/generate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
       auditUser: userId
     });
 
-    // A seller bonus can complete the initial quota or a quota a commission milestone waits for
-    if (result.bonusApplied > 0) {
+    // A seller bonus, or an initial quota left at what it already received, can complete the quota a
+    // commission milestone waits for
+    if (result.bonusApplied > 0 || result.initialSettled) {
       try {
         const { evaluateCommissionMilestones } = await import('../services/commission.service.js');
         await evaluateCommissionMilestones({ contractId, tenantId, companyId });
       } catch (commissionError) {
-        console.error('[PAYMENT_SCHEDULE] Error evaluando hitos de comisión tras el bono:', stackForLog(commissionError));
+        console.error('[PAYMENT_SCHEDULE] Error evaluando hitos de comisión tras generar el plan:', stackForLog(commissionError));
       }
     }
 
@@ -148,7 +151,7 @@ router.post('/generate', checkPermission(PERMISSIONS.CLIENTES_EDIT || 'CLIENTES_
       action: 'GENERATE_PLAN_PAGOS',
       module: 'CONTRACTS',
       targetId: contractId,
-      details: { totalValue, installmentsCount, installmentValue, balloonInterval, balloonValue, bonus, bonusApplied: result.bonusApplied, reason: reason.trim() }
+      details: { totalValue, installmentsCount, installmentValue, balloonInterval, balloonValue, initialQuotas, bonus, bonusApplied: result.bonusApplied, reason: reason.trim() }
     });
 
     return res.json({ success: true, message: result.message, data: result });

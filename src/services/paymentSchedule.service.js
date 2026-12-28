@@ -6,8 +6,8 @@ import AppError from '../utils/AppError.js';
 import { assertContractOpen } from './contractTermination.service.js';
 
 const CLOSED_PLAN = 'Este contrato está terminado: su plan de pagos ya no se puede cambiar.';
-import { normalizePlanBonus, applyPlanBonus, restoreBonusDiscount, assertNoPriorBonus } from './planBonus.service.js';
-import { toCalendarDate, fromCalendarDate, addMonthsClamped } from './paymentPlanRules.js';
+import { normalizePlanBonus, applyPlanBonus, restoreBonusDiscount, assertNoPriorBonus, statusForAmount } from './planBonus.service.js';
+import { toCalendarDate, fromCalendarDate, addMonthsClamped, compareCalendar } from './paymentPlanRules.js';
 
 const MAX_QUOTAS = 600;
 
@@ -60,6 +60,24 @@ const validateAdjustment = (contract, existingQuotas, updatedQuotas) => {
   if (Math.abs(difference) >= 1) {
     throw new AppError(`El plan suma $${planTotal.toLocaleString('es-CO')} y el contrato vale $${(contract.totalValue || 0).toLocaleString('es-CO')}: ajuste las cuotas hasta que cuadre`, 400);
   }
+};
+
+/**
+ * The initial quotas of a request, each with its own value and due date (e.g. 500,000 to separate the
+ * unit and 2,800,000 a month later). Their numbers go up (an import may skip one) and so do their dates.
+ */
+const normalizeInitialQuotas = (rows) => {
+  if (rows === undefined || rows === null) return null;
+  if (!Array.isArray(rows) || rows.length > MAX_QUOTAS) throw new AppError('Las cuotas iniciales no son válidas', 400);
+  let last = 0;
+  return rows.map((row) => {
+    const number = Number(row?.number);
+    if (!isQuotaCount(row?.number, 1) || number <= last) throw new AppError('Las cuotas iniciales deben ir numeradas en orden', 400);
+    last = number;
+    if (!isAmount(row.value, { positive: true })) throw new AppError(`Indica el valor de la cuota inicial ${number}`, 400);
+    if (row.dueDate && !isDate(row.dueDate)) throw new AppError(`La fecha de la cuota inicial ${number} no es válida`, 400);
+    return { number, value: Number(row.value), dueDate: row.dueDate ? toCalendarDate(row.dueDate) : null };
+  });
 };
 
 /**
@@ -262,6 +280,8 @@ export async function applyScheduleAdjustment({ contractId, tenantId, companyId,
  * Generates or completely rebuilds a contract payment schedule from scratch.
  * Handles setting new totalValue, installment count, installment value,
  * optional initial quotas, and balloon/extraordinary quotas every N months.
+ * `initialQuotas` ([{ number, value, dueDate }]) gives each initial quota its own value and date; without
+ * it, initialQuotasCount equal quotas of initialQuotaValue, one per month.
  */
 export async function generateContractSchedule({
   contractId,
@@ -276,6 +296,7 @@ export async function generateContractSchedule({
   balloonValue,
   initialQuotasCount = 0,
   initialQuotaValue = 0,
+  initialQuotas,
   preserveExistingPayments = true,
   specialQuota,
   bonus,
@@ -321,6 +342,8 @@ export async function generateContractSchedule({
     const parsedInstallmentValue = Number(installmentValue);
     initialQuotasCount = Number(initialQuotasCount || 0);
     initialQuotaValue = Number(initialQuotaValue || 0);
+    const initialRows = normalizeInitialQuotas(initialQuotas);
+    if (initialRows) initialQuotasCount = initialRows.length;
 
     // undefined keeps the contract's bonus, null takes it off
     const requestedBonus = normalizePlanBonus(bonus);
@@ -359,9 +382,53 @@ export async function generateContractSchedule({
       addMonthsClamped(baseCalendar, monthOffset, paymentDay ? Number(paymentDay) : baseCalendar.d),
     );
     const quotasToInsert = [];
+    const keptChanged = [];
+    // Months from the start date to the first ordinary quota
+    let ordinaryOffset = initialQuotasCount || 0;
+    let initialSettled = false;
 
     // 1. Initial quotas if specified
-    if (initialQuotasCount > 0 && initialQuotaValue > 0) {
+    if (initialRows) {
+      let previous = null;
+      let latest = null;
+      for (const [index, row] of initialRows.entries()) {
+        const existing = paidOrPartialQuotas.find((q) => q.type === 'inicial' && !q.concept && q.number === row.number);
+        const paid = existing?.status === 'pagado';
+        if (paid && Math.abs((existing.value || 0) - row.value) >= 1) {
+          throw new AppError(`La cuota inicial ${row.number} ya está pagada: su valor no cambia`, 400);
+        }
+        if (existing && !paid && row.value < (existing.amountPaid || 0)) {
+          throw new AppError(`La cuota inicial ${row.number} no puede valer menos de lo que ya recibió ($${Math.round(existing.amountPaid).toLocaleString('es-CO')})`, 400);
+        }
+        const dueDate = paid
+          ? (existing.dueDate ? toCalendarDate(existing.dueDate) : null)
+          : row.dueDate || (existing?.dueDate ? toCalendarDate(existing.dueDate) : toCalendarDate(dueDateAt(index)));
+        if (dueDate && (!latest || compareCalendar(dueDate, latest) > 0)) latest = dueDate;
+        if (paid) continue;
+
+        if (previous && compareCalendar(dueDate, previous) < 0) {
+          throw new AppError(`La cuota inicial ${row.number} vence antes que la anterior: revisa las fechas`, 400);
+        }
+        previous = dueDate;
+        if (existing) {
+          // Part paid: it takes the agreed value and date, and is settled when that is what it received
+          existing.value = row.value;
+          existing.dueDate = fromCalendarDate(dueDate);
+          existing.status = statusForAmount(existing, companyId);
+          if (existing.status === 'pagado') initialSettled = true;
+          keptChanged.push(existing);
+        } else {
+          quotasToInsert.push({
+            tenantId, companyId, contract: contractId, number: row.number, type: 'inicial',
+            value: row.value, dueDate: fromCalendarDate(dueDate), status: 'pendiente', amountPaid: 0,
+          });
+        }
+      }
+      // The ordinary quotas start on the start date, or the month after the last initial quota if later
+      ordinaryOffset = latest
+        ? Math.max(0, (latest.y - baseCalendar.y) * 12 + latest.m - baseCalendar.m + 1)
+        : 0;
+    } else if (initialQuotasCount > 0 && initialQuotaValue > 0) {
       for (let i = 1; i <= initialQuotasCount; i++) {
         const existingPaid = paidOrPartialQuotas.find(q => q.type === 'inicial' && q.number === i);
         if (existingPaid) continue;
@@ -387,7 +454,7 @@ export async function generateContractSchedule({
       const existingPaid = paidOrPartialQuotas.find(q => q.type === 'normal' && q.number === i);
       if (existingPaid) continue;
 
-      const dueDate = dueDateAt((initialQuotasCount || 0) + (i - 1));
+      const dueDate = dueDateAt(ordinaryOffset + (i - 1));
 
       let qVal = parsedInstallmentValue;
       // If balloonInterval is provided and i is a multiple of balloonInterval
@@ -416,7 +483,6 @@ export async function generateContractSchedule({
     const newTotal = quotasToInsert.reduce((acc, q) => acc + q.value, 0);
     const difference = keptTotal + newTotal - parsedTotalValue;
     const money = (v) => `$${Math.round(v).toLocaleString('es-CO')}`;
-    const keptChanged = [];
     if (specialQuota) {
       const type = specialQuota.type || 'normal';
       const number = Number(specialQuota.number);
@@ -433,7 +499,7 @@ export async function generateContractSchedule({
         target.value = value;
         target.special = true;
         target.specialNote = `Cuota especial: el contrato vale ${money(parsedTotalValue)} y las demás cuotas conservan su valor`;
-        if (target._id) keptChanged.push(target);
+        if (target._id && !keptChanged.includes(target)) keptChanged.push(target);
       }
     } else if (Math.abs(difference) >= 1) {
       const roundingTolerance = Math.max(100, quotasToInsert.length);
@@ -486,6 +552,12 @@ export async function generateContractSchedule({
     if (startDate) contract.startDate = new Date(startDate);
     if (paymentDay) contract.paymentDay = paymentDay;
     if (initialQuotasCount) contract.initialQuotasCount = initialQuotasCount;
+    // A sale keeps the deadline of its initial quota: it follows the last date agreed here
+    const lastInitial = initialRows?.length
+      ? [...paidOrPartialQuotas, ...quotasToInsert].filter((q) => q.type === 'inicial' && q.dueDate)
+        .reduce((max, q) => (!max || q.dueDate > max ? q.dueDate : max), null)
+      : null;
+    if (contract.initialDeadline && lastInitial) contract.initialDeadline = lastInitial;
 
     if (reason) {
       const dateStr = new Date().toLocaleDateString('es-CO');
@@ -503,6 +575,7 @@ export async function generateContractSchedule({
       message: `Plan de financiación generado exitosamente con ${quotasToInsert.length} cuotas nuevas`,
       totalValue: parsedTotalValue - bonusApplied,
       bonusApplied,
+      initialSettled,
       quotasCreated: quotasToInsert.length
     };
   } catch (error) {
