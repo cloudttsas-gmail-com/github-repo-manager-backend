@@ -168,13 +168,14 @@ export const initialDueDates = ({ saleDate, deadlineDays, mode, count }) => {
   return dates;
 };
 
-const splitEvenly = (total, count) => {
+const splitEvenly = (total, count, { exact = false } = {}) => {
   // Same rounding as the original sale code: rounded quotas, the last one takes the rest
+  // (`exact`: the rest to the peso, for an initial quota agreed in pesos)
   const base = roundMoney(total / count);
   const values = [];
   let sum = 0;
   for (let i = 1; i <= count; i++) {
-    const value = i === count ? roundMoney(total - sum) : base;
+    const value = i === count ? (exact ? total - sum : roundMoney(total - sum)) : base;
     sum += value;
     values.push(value);
   }
@@ -189,6 +190,8 @@ export const buildSalePlan = ({
   saleDate,
   totalValue,
   initialQuotaPercentage = 0,
+  // The initial quota in pesos: it is kept exact and replaces the percentage
+  initialQuotaAmount,
   separationAmount = 0,
   installmentsCount = 0,
   paymentDay,
@@ -236,14 +239,25 @@ export const buildSalePlan = ({
   }
 
   const total = Number(totalValue) || 0;
-  const rawInitialAmountTotal = roundMoney(total * ((Number(initialQuotaPercentage) || 0) / 100));
+  const exact = initialQuotaAmount !== undefined && initialQuotaAmount !== null && initialQuotaAmount !== '';
+  if (exact && !(Number(initialQuotaAmount) >= 0)) throw new AppError('El valor de la cuota inicial no es válido', 400);
+  if (exact && Number(initialQuotaAmount) > total) {
+    throw new AppError('La cuota inicial no puede ser mayor que el valor de la venta', 400);
+  }
+  const rawInitialAmountTotal = exact
+    ? Math.round(Number(initialQuotaAmount))
+    : roundMoney(total * ((Number(initialQuotaPercentage) || 0) / 100));
+  // The commission tiers read the percentage: an amount leaves its equivalent
+  const percentage = exact
+    ? (total > 0 ? Math.round((rawInitialAmountTotal / total) * 1e6) / 1e4 : 0)
+    : (Number(initialQuotaPercentage) || 0);
   const separation = parseFloat(separationAmount) || 0;
   if (separation < 0) throw new AppError('La separación no puede ser negativa', 400);
   if (separation > rawInitialAmountTotal) {
     throw new AppError('La separación no puede ser mayor que la cuota inicial', 400);
   }
   const initialAmount = Math.max(0, rawInitialAmountTotal - separation);
-  const residualAmount = roundMoney(total - rawInitialAmountTotal);
+  const residualAmount = exact ? total - rawInitialAmountTotal : roundMoney(total - rawInitialAmountTotal);
   if (residualAmount > 0 && count <= 0) {
     throw new AppError('Indica el número de cuotas ordinarias para el saldo después de la cuota inicial', 400);
   }
@@ -261,7 +275,7 @@ export const buildSalePlan = ({
   let initialDeadline = null;
   if (initialAmount > 0) {
     const dates = initialDueDates({ saleDate: fromCalendarDate(sale), deadlineDays: policy.initialDeadlineDays, mode, count: fixedCount });
-    const values = splitEvenly(initialAmount, dates.length);
+    const values = splitEvenly(initialAmount, dates.length, { exact });
     dates.forEach((date, i) => {
       if (values[i] > 0) quotas.push({ number: i + 1, type: 'inicial', value: values[i], dueDate: fromCalendarDate(date), status: 'pendiente' });
     });
@@ -276,14 +290,15 @@ export const buildSalePlan = ({
     minDays: policy.minDaysBeforeFirstOrdinary,
     earlyStart: wantsEarlyStart,
   });
-  const ordinaryValues = count > 0 ? splitEvenly(residualAmount, count) : [];
+  const ordinaryValues = count > 0 ? splitEvenly(residualAmount, count, { exact }) : [];
   ordinaryDueDates({ first: fromCalendarDate(first), paymentDay: day, count }).forEach((date, i) => {
     if (ordinaryValues[i] > 0) quotas.push({ number: i + 1, type: 'normal', value: ordinaryValues[i], dueDate: fromCalendarDate(date), status: 'pendiente' });
   });
 
   // The plan must add up to the sale value: no money can be lost or invented
-  const planTotal = roundMoney(quotas.reduce((sum, q) => sum + q.value, 0));
-  if (Math.abs(planTotal - roundMoney(total)) > 1) {
+  const planSum = quotas.reduce((sum, q) => sum + q.value, 0);
+  const gap = exact ? planSum - total : roundMoney(planSum) - roundMoney(total);
+  if (Math.abs(gap) > 1) {
     throw new AppError('El plan de pagos no suma el valor de la venta. Revisa la cuota inicial, la separación y las cuotas', 400);
   }
 
@@ -292,6 +307,7 @@ export const buildSalePlan = ({
     initialQuotaMode: mode,
     initialQuotasCount: mode === 'fixed' ? fixedCount : 1,
     earlyStart: wantsEarlyStart,
+    initialQuotaPercentage: percentage,
     initialAmount,
     separationAmount: separation,
     residualAmount,
