@@ -10,7 +10,7 @@ import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
 import { clientDataOf, parseSaleState } from '../controllers/import.controller.js';
 import { parseExcelDate } from '../utils/date.js';
 import { parseNumStringWithLocalization } from '../utils/math.js';
-import { couldBeSamePerson } from '../utils/personName.js';
+import { couldBeSamePerson, isSamePerson } from '../utils/personName.js';
 import {
   buildLotIndex, findLot, getVal, getValMulti, isBlank, normalizeHeader, parseBehavior, parseIdentity, plain,
 } from '../utils/portfolioSheet.js';
@@ -111,6 +111,13 @@ const adopted = (source, { key, group }) => {
 
 const phonesOf = (client) => (client?.phones?.length ? client.phones : [client?.phone].filter(Boolean));
 
+// The importer takes a row without a state as a signed sale. That is not something the file says: an emptied
+// cell must not turn a reservation into a sale
+const STATE_HEADERS = ['ESTADO DEL LOTE', 'CONTRATOS', 'ESTADO CONTRATO', 'ESTADO'];
+const withoutState = (row) => isBlank(getValMulti(row, ...STATE_HEADERS));
+const contractStateOf = (row) => plain(parseSaleState(row).contractStatus) || null;
+const lotStateOf = (row) => parseSaleState(row).lotStatus || null;
+
 export const SYNC_COLUMNS = [
   // The buyer
   column({
@@ -161,8 +168,9 @@ export const SYNC_COLUMNS = [
     label: 'Estado de la venta',
     group: 'plan',
     target: 'contract',
-    headers: ['ESTADO DEL LOTE', 'CONTRATOS', 'ESTADO CONTRATO', 'ESTADO'],
-    read: (row) => plain(parseSaleState(row).contractStatus) || null,
+    headers: STATE_HEADERS,
+    read: (row) => (withoutState(row) ? null : contractStateOf(row)),
+    imported: contractStateOf,
     current: ({ contract }) => plain(contract?.status) || null,
     same: (a, b) => a === b,
     show: capital,
@@ -191,8 +199,9 @@ const LOT_STATE = {
   label: 'Estado de la unidad',
   group: 'unit',
   target: 'lot',
-  headers: ['ESTADO DEL LOTE', 'CONTRATOS', 'ESTADO CONTRATO', 'ESTADO'],
-  read: (row) => parseSaleState(row).lotStatus || null,
+  headers: STATE_HEADERS,
+  read: (row) => (withoutState(row) ? null : lotStateOf(row)),
+  imported: lotStateOf,
   current: ({ lot }) => lot?.status || null,
   same: (a, b) => a === b,
   show: capital,
@@ -347,7 +356,7 @@ const sameValue = (col, fileValue, other) => (empty(fileValue) && empty(other)) 
 export const diffUnit = (next, base, { lot, sales = [], ended, twin }) => {
   const changes = [];
   const ahead = [];
-  // Columns of the plan that Operix has and the row does not: the importer would clear them
+  // What Operix has and the row no longer does: importing the row whole would clear it
   const emptied = [];
   const tags = new Set();
   const out = { key: next.key, unit: next.label, row: next.row, changes, ahead, tags, apply: null, protect: null };
@@ -421,7 +430,7 @@ export const diffUnit = (next, base, { lot, sales = [], ended, twin }) => {
     }
     // An emptied cell never clears a datum in Operix
     if (empty(r)) {
-      if (!col.write && !empty(o)) emptied.push(col.label);
+      if (!empty(o)) emptied.push(col.label);
       return null;
     }
     if (sameValue(col, r, o)) return entry('match', b);
@@ -479,7 +488,8 @@ export const diffUnit = (next, base, { lot, sales = [], ended, twin }) => {
         const kept = !nameErased && (operixId
           ? Boolean(base) && base.cedula === operixId && couldBeSamePerson(base.buyerName, next.buyerName) && (sameBuyer || sale.buyerContracts > 1)
           : sameBuyer);
-        const taken = twin && !(next.buyerName && couldBeSamePerson(twin.name, next.buyerName));
+        // Joining two records cannot be undone: the names must be the same, and the other one must keep its cédula
+        const taken = twin && (twin.leaves || !isSamePerson(twin.name, next.buyerName));
         if (kept && !taken) {
           add({ id: 'buyerId', label: 'Cédula', status: 'clean', ...change });
           out.sameBuyer = sameBuyer;
@@ -493,6 +503,8 @@ export const diffUnit = (next, base, { lot, sales = [], ended, twin }) => {
           else if (base && base.cedula === operixId) note = MANUAL.buyerChanged;
           manual('buyerId', 'Cédula', note, change);
           if (operixId) return finish();
+          // Someone else's name and phone are not written on this buyer either
+          skipBuyer = !sameBuyer;
         }
       }
     }
@@ -580,6 +592,15 @@ export const diffImport = async ({ tenantId, companyId, propertyType, normalized
   // Who already has each cédula of the file in the project
   const cedulas = [...new Set(rows.map((r) => r.cedula).filter(Boolean))];
   const twinOf = new Map((await Client.find({ tenantId, companyId, idNumber: { $in: cedulas } }).select('name idNumber').lean()).map((c) => [c.idNumber, c]));
+
+  // A buyer whose own rows now say another cédula is not the owner of the one they have (two rows that swap them)
+  rows.forEach((next) => {
+    const lot = findLot(operix.lotIndex, next.unit);
+    (lot ? operix.salesOf.get(String(lot._id)) || [] : []).forEach(({ client }) => {
+      const twin = twinOf.get(String(client?.idNumber || ''));
+      if (twin && next.cedula && next.cedula !== twin.idNumber) twin.leaves = true;
+    });
+  });
 
   const last = snapshots.reduce((latest, s) => (!latest || s.importedAt > latest.importedAt ? s : latest), null);
   const units = [];
