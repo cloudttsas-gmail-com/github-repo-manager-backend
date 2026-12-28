@@ -4,7 +4,7 @@ import { clientDataOf } from '../controllers/import.controller.js';
 import AppError from '../utils/AppError.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { errorForLog } from '../utils/logPrivacy.js';
-import { couldBeSamePerson } from '../utils/personName.js';
+import { couldBeSamePerson, isSamePerson } from '../utils/personName.js';
 import { syncPortalAccount } from '../utils/portalAccount.js';
 import { mergeBuyers, moveContractToBuyer } from './buyerMerge.service.js';
 
@@ -19,10 +19,20 @@ export const ID_TAKEN = 'La cédula de la fila ya es de otro comprador del proye
 /** Contact data of a buyer who gets a record of their own: from the one they had, or from their row */
 const contactOf = (previous, sameBuyer, row) => {
   if (!sameBuyer) return clientDataOf(row.raw);
-  const { phone, phones, email, address, expeditionPlace, behavior, contactConsent } = previous;
-  return { phone, phones, email, address, expeditionPlace, behavior, contactConsent };
+  const { phone, phones, email, address, expeditionPlace, behavior, contactConsent, noticeExclusions } = previous;
+  return { phone, phones, email, address, expeditionPlace, behavior, contactConsent, noticeExclusions };
 };
 const withValue = (fields) => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined && value !== null && value !== ''));
+
+/** What a person asked not to receive goes with them to the record they already had */
+const keepOptOuts = async (scope, clientId, previous) => {
+  const kept = await Client.findOne({ _id: clientId, ...scope });
+  if (previous.contactConsent?.status === 'baja') kept.contactConsent = previous.contactConsent;
+  const known = new Set((kept.noticeExclusions || []).map((e) => e.notice));
+  const extra = (previous.noticeExclusions || []).filter((e) => !known.has(e.notice));
+  if (extra.length) kept.noticeExclusions = [...(kept.noticeExclusions || []), ...extra];
+  await kept.save({ validateModifiedOnly: true });
+};
 
 const portalFollows = (client, previousEmail) => syncPortalAccount(client, { previousEmail })
   .catch((error) => console.error('[IMPORT_SYNC] Could not update the portal account:', errorForLog(error)));
@@ -38,7 +48,7 @@ const correctBuyer = async (req, { clientId, idNumber, units }) => {
   ]);
   if (!client) throw new AppError('El comprador cambió en Operix mientras se sincronizaba.', 409);
   const names = units.map((unit) => unit.next.buyerName);
-  const onePerson = names.every((name) => couldBeSamePerson(names[0], name)) && (!twin || names.every((name) => name && couldBeSamePerson(twin.name, name)));
+  const onePerson = names.every((name) => couldBeSamePerson(names[0], name)) && (!twin || names.every((name) => isSamePerson(twin.name, name)));
   if (!onePerson) throw new AppError(ID_TAKEN, 409);
 
   const sameBuyer = units.every((unit) => unit.sameBuyer);
@@ -65,6 +75,7 @@ const correctBuyer = async (req, { clientId, idNumber, units }) => {
       ...scope, userId, contractId: unit.ids.contract, buyer: { name: unit.next.buyerName || client.name, idNumber },
     });
     if (created) await Client.updateOne({ _id: to._id, ...scope }, { $set: withValue(contactOf(client, unit.sameBuyer, unit.next)) });
+    else if (unit.sameBuyer) await keepOptOuts(scope, to._id, client);
     await logAudit(req, {
       action: 'CHANGE_CONTRACT_BUYER', module: 'CONTRACTS', targetId: contract._id, details: { from, to: to._id, name: to.name, idNumber: to.idNumber, created, source: 'import' },
     });

@@ -25,7 +25,8 @@ const stamp = Date.now();
 const password = 'Password123!';
 const HEAD = ['ETAPA', 'MANZANA', 'LOTE', 'ESTADO', 'VALOR TOTAL', 'DOCUMENTO CLIENTE', 'NOMBRE', 'TELEFONO', 'CORREO', 'NUMERO DE CUOTAS', 'FECHA INICIO', 'VALOR CUOTA', 'DIA DE PAGO', 'CUOTA 1', 'CUOTA 2', 'CUOTA 3'];
 const PEOPLE = ['Ana Prueba Rojas', 'Bruno Ensayo Mesa', 'Carla Ficticia Duarte', 'Darío Inventado Peña', 'Elena Supuesta Cano', 'Fabio Imaginario Luna', 'Gloria Simulada Vega', 'Hugo Postizo Marín',
-  'Irene Muestra Solano', 'Jorge Ejemplo Quiroz', 'Karen Modelo Tovar', 'Luis Demo Barrera'];
+  'Irene Muestra Solano', 'Jorge Ejemplo Quiroz', 'Karen Modelo Tovar', 'Luis Demo Barrera',
+  'Luz Marina Prueba Ruiz', 'Luz Maria Prueba Ruiz', 'Mario Reserva Pinto', 'Nora Ensayo Lara'];
 const unitRow = (n, change = {}) => {
   const d = {
     state: 'Vendido', total: 10000000, id: 71000000 + n * 1111, name: PEOPLE[n - 1], phone: 3105551000 + n, email: `fix${n}@example.test`, count: 10, start: '05/01/2026', quota: 1000000, day: 5,
@@ -59,6 +60,10 @@ const WRONG = {
   10: { name: PEOPLE[8], id: 71009999, phone: 3105551009, email: 'fix9@example.test' },
   11: {},
   12: {},
+  13: { id: 52700111 }, // 13 and 14: two people with almost the same name
+  14: { id: 1030444222 },
+  15: { state: 'Apartado', paid: [null, null, null] },
+  16: { id: null },
 };
 const fileWith = (changes = {}) => Object.keys(WRONG).map(Number).map((n) => unitRow(n, { ...WRONG[n], ...changes[n] }));
 
@@ -130,7 +135,7 @@ describe('Correcting an import in the spreadsheet', () => {
     const workbook = XLSX.read(res.body, { type: 'buffer' });
     const rows = XLSX.utils.sheet_to_json(workbook.Sheets['Datos por completar']);
     const of = (title) => rows.filter((row) => row.Problema === title).map((row) => [row['Fila en tu archivo'], row['Columna en tu archivo']]);
-    expect(of('Sin cédula')).toEqual([[2, 'DOCUMENTO CLIENTE'], [3, 'DOCUMENTO CLIENTE']]);
+    expect(of('Sin cédula')).toEqual([[2, 'DOCUMENTO CLIENTE'], [3, 'DOCUMENTO CLIENTE'], [17, 'DOCUMENTO CLIENTE']]);
     expect(of('Sin celular válido')).toEqual([[7, 'TELEFONO']]);
     expect(of('Sin fecha de inicio de cuotas')).toEqual([[3, 'FECHA INICIO']]);
     expect(of('Una cédula con dos nombres').map(([row]) => row)).toEqual([5, 6]);
@@ -195,11 +200,11 @@ describe('Correcting an import in the spreadsheet', () => {
 
   test('a buyer with two units: both rows correct the buyer, one row moves only its contract', async () => {
     const { client } = await saleOf(7);
-    await Client.updateOne({ _id: client._id }, { $set: { address: 'Calle inventada 1', contactConsent: { status: 'baja' } } });
+    await Client.updateOne({ _id: client._id }, { $set: { address: 'Calle inventada 1', contactConsent: { status: 'baja' }, noticeExclusions: [{ notice: 'all', mode: 'both', reason: 'Lo pidió', at: new Date() }] } });
     await upload(fileWith({ 7: { id: 71077777 } }));
     const [seven, eight] = [await saleOf(7), await saleOf(8)];
     // The same person: what Operix knows of them goes along, their opt-out included
-    expect(seven.client).toMatchObject({ idNumber: '71077777', address: 'Calle inventada 1', contactConsent: expect.objectContaining({ status: 'baja' }) });
+    expect(seven.client).toMatchObject({ idNumber: '71077777', address: 'Calle inventada 1', contactConsent: expect.objectContaining({ status: 'baja' }), noticeExclusions: [expect.objectContaining({ notice: 'all' })] });
     expect(eight.client.idNumber).toBe('71007777');
     WRONG[7] = { id: 71077777 };
 
@@ -216,6 +221,14 @@ describe('Correcting an import in the spreadsheet', () => {
     expect((await saleOf(8)).client.idNumber).toBe('71088888');
     WRONG[7] = { id: 71088888 };
     WRONG[8].id = 71088888;
+  });
+
+  test('an opt-out follows a contract to the record the same person already had', async () => {
+    const own = await Client.create({ tenantId: org.tenantId, companyId: org.companyId, name: PEOPLE[6], idNumber: '71099990' });
+    await upload(fileWith({ 7: { id: 71099990 } }));
+    expect((await saleOf(7)).client).toMatchObject({ _id: own._id, contactConsent: expect.objectContaining({ status: 'baja' }), noticeExclusions: [expect.objectContaining({ notice: 'all' })] });
+    expect((await saleOf(8)).client.idNumber).toBe('71088888');
+    WRONG[7] = { id: 71099990 };
   });
 
   test('one person typed with two cédulas becomes one buyer', async () => {
@@ -238,6 +251,43 @@ describe('Correcting an import in the spreadsheet', () => {
     expect((await prepare(both)).all.protected).toEqual(expect.arrayContaining([expect.objectContaining({ why: expect.stringMatching(/quedó sin fecha/) })]));
     await upload(fileWith({ 11: { day: 15 } }));
     expect((await saleOf(11)).contract).toMatchObject({ startDate: start, paymentDay: 15 });
+  });
+
+  test('two people with almost the same name are never joined', async () => {
+    const people = [await saleOf(13), await saleOf(14)];
+    const manual = expect.objectContaining({ id: 'buyerId', status: 'manual' });
+    const swapped = await upload(fileWith({ 13: { id: 1030444222 }, 14: { id: 52700111 } }));
+    expect([13, 14].map((n) => unitOf(swapped.diff, n).changes)).toEqual([[manual], [manual]]);
+    const chain = await upload(fileWith({ 13: { id: 1030444222 }, 14: { id: 1030555333 } }), [13]);
+    expect(unitOf(chain.diff, 13).changes).toEqual([manual]);
+    expect([await saleOf(13), await saleOf(14)].map((s) => [String(s.client._id), s.client.idNumber])).toEqual(people.map((s) => [String(s.client._id), s.client.idNumber]));
+  });
+
+  test('two rows of one person that swap cédulas are left for the person to decide', async () => {
+    // Same name and two records: the one that has the cédula is changing it too
+    await Client.updateOne({ _id: (await saleOf(14)).client._id }, { $set: { name: PEOPLE[12] } });
+    const diff = await prepare(fileWith({ 13: { id: 1030444222 }, 14: { id: 52700111, name: PEOPLE[12] } }));
+    expect(unitOf(diff, 13).changes).toEqual([expect.objectContaining({ id: 'buyerId', status: 'manual' })]);
+    await Client.updateOne({ _id: (await saleOf(14)).client._id }, { $set: { name: PEOPLE[13] } });
+  });
+
+  test('an emptied phone, name or state never goes in with a change of the plan', async () => {
+    const before = (await saleOf(12)).client;
+    const file = fileWith({ 12: { phone: null, name: null, day: 15 }, 15: { state: null, day: 15 } });
+    const { diff } = await upload(file);
+    expect(unitOf(diff, 12).changes).toEqual([expect.objectContaining({ id: 'paymentDay', status: 'manual', note: expect.stringMatching(/quedó sin nombre, teléfonos/) })]);
+    expect(unitOf(diff, 15).changes).toEqual([expect.objectContaining({ id: 'paymentDay', status: 'manual', note: expect.stringMatching(/quedó sin estado de la venta/) })]);
+    expect((await saleOf(12)).client).toMatchObject({ name: before.name, phone: before.phone });
+    const reserved = await saleOf(15);
+    expect(reserved.contract.status).toBe('APARTADO');
+    expect(reserved.quotas).toHaveLength(0);
+  });
+
+  test('a sale without cédula whose row names someone else keeps its buyer', async () => {
+    const { client } = await saleOf(16);
+    const { diff } = await upload(fileWith({ 16: { id: 71016666, name: 'Pedro Distinto Soto', phone: 3105550099 } }));
+    expect(unitOf(diff, 16).changes).toEqual([expect.objectContaining({ id: 'buyerId', status: 'manual' })]);
+    expect((await saleOf(16)).client).toMatchObject({ _id: client._id, name: client.name, phone: client.phone });
   });
 
   test('a cédula that cannot be corrected leaves its unit pending and the others go in', async () => {
