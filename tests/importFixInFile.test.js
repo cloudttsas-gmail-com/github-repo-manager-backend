@@ -1,0 +1,264 @@
+import 'dotenv/config';
+import request from 'supertest';
+import XLSX from 'xlsx';
+import app from '../src/app.js';
+import UserAccount from '../src/models/UserAccount.js';
+import User from '../src/models/User.js';
+import UserCompany from '../src/models/UserCompany.js';
+import Tenant from '../src/models/Tenant.js';
+import Company from '../src/models/Company.js';
+import Client from '../src/models/Client.js';
+import Contract from '../src/models/Contract.js';
+import Lot from '../src/models/Lot.js';
+import AuditLog from '../src/models/AuditLog.js';
+import Counter from '../src/models/Counter.js';
+import ImportIssue from '../src/models/ImportIssue.js';
+import ImportProfile from '../src/models/ImportProfile.js';
+import ImportSnapshot from '../src/models/ImportSnapshot.js';
+import ImportSync from '../src/models/ImportSync.js';
+import PaymentAttempt from '../src/models/PaymentAttempt.js';
+import Quota from '../src/models/Quota.js';
+
+// Correcting an import in the project's own spreadsheet (planes/2026-12-28-corregir-importacion-desde-excel.md):
+// the list of what is left, and what the corrected file changes. Every person and number is made up.
+const stamp = Date.now();
+const password = 'Password123!';
+const HEAD = ['ETAPA', 'MANZANA', 'LOTE', 'ESTADO', 'VALOR TOTAL', 'DOCUMENTO CLIENTE', 'NOMBRE', 'TELEFONO', 'CORREO', 'NUMERO DE CUOTAS', 'FECHA INICIO', 'VALOR CUOTA', 'DIA DE PAGO', 'CUOTA 1', 'CUOTA 2', 'CUOTA 3'];
+const PEOPLE = ['Ana Prueba Rojas', 'Bruno Ensayo Mesa', 'Carla Ficticia Duarte', 'Darío Inventado Peña', 'Elena Supuesta Cano', 'Fabio Imaginario Luna', 'Gloria Simulada Vega', 'Hugo Postizo Marín',
+  'Irene Muestra Solano', 'Jorge Ejemplo Quiroz', 'Karen Modelo Tovar', 'Luis Demo Barrera'];
+const unitRow = (n, change = {}) => {
+  const d = {
+    state: 'Vendido', total: 10000000, id: 71000000 + n * 1111, name: PEOPLE[n - 1], phone: 3105551000 + n, email: `fix${n}@example.test`, count: 10, start: '05/01/2026', quota: 1000000, day: 5,
+    paid: [1000000, null, null], ...change,
+  };
+  return [1, 'F', n, d.state, d.total, d.id, d.name, d.phone, d.email, d.count, d.start, d.quota, d.day, ...d.paid];
+};
+const book = (rows) => {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([HEAD, ...rows]), 'MATRIZ');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+};
+const binary = (response, done) => {
+  const chunks = [];
+  response.on('data', (chunk) => chunks.push(chunk));
+  response.on('end', () => done(null, Buffer.concat(chunks)));
+};
+const SHARED = 71990000;
+
+// One mistake per unit
+const WRONG = {
+  1: { id: null }, // no cédula
+  2: { id: null, start: null }, // no cédula and no start date
+  3: { id: 71003339 }, // a digit of the cédula is wrong
+  4: { id: SHARED }, // the cédula of 5, another person
+  5: { id: SHARED },
+  6: { phone: 12345 },
+  7: {}, // same buyer in 7 and 8, with the same wrong cédula
+  8: { name: PEOPLE[6], id: 71000000 + 7 * 1111, phone: 3105551007, email: 'fix7@example.test' },
+  9: { name: PEOPLE[8], id: 71009998 }, // the same person as 10, typed twice
+  10: { name: PEOPLE[8], id: 71009999, phone: 3105551009, email: 'fix9@example.test' },
+  11: {},
+  12: {},
+};
+const fileWith = (changes = {}) => Object.keys(WRONG).map(Number).map((n) => unitRow(n, { ...WRONG[n], ...changes[n] }));
+
+describe('Correcting an import in the spreadsheet', () => {
+  let org;
+  let profile;
+  let run = 0;
+  const auth = (req) => req.set('Authorization', `Bearer ${org.token}`);
+  const url = (path, query = '') => `/api${path}?companyId=${org.companyId}${query}`;
+  const send = (path, rows, { query = '', selection } = {}) => {
+    const req = auth(request(app).post(url(path, query))).field('profile', JSON.stringify(profile));
+    if (selection) req.field('selection', JSON.stringify(selection));
+    return req.attach('file', book(rows), 'matriz.xlsx');
+  };
+  const prepare = async (rows) => (await send('/import/prepare', rows)).body.sync;
+  const unitOf = (list, n) => list.units.find((u) => u.unit.endsWith(`Lote ${n}`));
+  /** Uploads the file and applies the units named (every one without `only`) */
+  const upload = async (rows, only) => {
+    const diff = await prepare(rows);
+    const units = diff.units.filter((u) => !only || only.some((n) => u.unit.endsWith(`Lote ${n}`))).map((u) => ({ key: u.key, token: u.token, decisions: {} }));
+    const res = await send('/import/sync', rows, { selection: { mode: 'changes', units }, query: `&requestId=fix-${stamp}-${run++}` });
+    expect(res.status).toBe(200);
+    return { diff, ...res.body.sync };
+  };
+  const saleOf = async (n) => {
+    const lot = await Lot.findOne({ companyId: org.companyId, lotNumber: String(n) }).lean();
+    const contracts = await Contract.find({ companyId: org.companyId, lot: lot._id, status: { $ne: 'TERMINADO' } }).populate('client').lean();
+    expect(contracts).toHaveLength(1);
+    const [contract] = contracts;
+    return { contract, client: contract.client, quotas: await Quota.find({ contract: contract._id }).sort({ number: 1 }).lean() };
+  };
+  const problemsOf = async () => {
+    const res = await auth(request(app).get(url('/import-review/rows', '&limit=100')));
+    return Object.fromEntries(res.body.data.map((row) => [Number(row.lot.match(/(\d+)$/)[1]), row.problems.map((p) => p.key)]));
+  };
+
+  beforeAll(async () => {
+    const res = await request(app).post('/api/auth/register').send({
+      name: 'Owner fix', fullName: 'Owner fix', email: `owner.${stamp}@importfix.test`, password, confirmPassword: password, tenantName: `Tenant fix ${stamp}`, companyName: `Company fix ${stamp}`,
+    });
+    org = { companyId: String(res.body.data.company._id), tenantId: String(res.body.data.company.tenantId), token: res.body.data.accessToken };
+    const inspected = await auth(request(app).post(url('/import/inspect'))).attach('file', book(fileWith()), 'matriz.xlsx');
+    const ref = (header) => ({ header, occurrence: 1, index: inspected.body.columns.find((c) => c.header === header).index });
+    profile = {
+      template: 'portfolio',
+      sheet: { name: inspected.body.sheet, headerRow: inspected.body.headerRow },
+      fields: {
+        stage: ref('ETAPA'), block: ref('MANZANA'), unit: ref('LOTE'), unitState: ref('ESTADO'), totalValue: ref('VALOR TOTAL'), buyerId: ref('DOCUMENTO CLIENTE'), buyerName: ref('NOMBRE'),
+        phone1: ref('TELEFONO'), email: ref('CORREO'), quotaCount: ref('NUMERO DE CUOTAS'), startDate: ref('FECHA INICIO'), quotaValue: ref('VALOR CUOTA'), paymentDay: ref('DIA DE PAGO'),
+      },
+      repeated: { quotas: { start: ref('CUOTA 1'), size: 1, count: 3, parts: { paid: 0 } } },
+      notes: [],
+      ignored: [],
+    };
+    expect((await auth(request(app).put(url('/import/profile'))).send(profile)).status).toBe(200);
+    expect((await send('/import/prepared', fileWith(), { query: `&requestId=first-${stamp}` })).status).toBe(200);
+  });
+  afterAll(async () => {
+    const own = { tenantId: org?.tenantId };
+    for (const Model of [ImportSync, ImportIssue, ImportProfile, ImportSnapshot, AuditLog, PaymentAttempt, Quota, Client, Contract, Lot, Counter, UserCompany, User, Company]) await Model.deleteMany(own);
+    await Tenant.deleteMany({ _id: org?.tenantId });
+    await UserAccount.deleteMany({ email: /importfix\.test$/ });
+  });
+
+  test('the list says the row and the column of the client\'s own file, without any buyer\'s data', async () => {
+    const res = await auth(request(app).get(url('/import-review/todo'))).buffer(true).parse(binary);
+    expect(res.status).toBe(200);
+    expect(res.headers['content-disposition']).toMatch(/PENDIENTES/);
+    const workbook = XLSX.read(res.body, { type: 'buffer' });
+    const rows = XLSX.utils.sheet_to_json(workbook.Sheets['Datos por completar']);
+    const of = (title) => rows.filter((row) => row.Problema === title).map((row) => [row['Fila en tu archivo'], row['Columna en tu archivo']]);
+    expect(of('Sin cédula')).toEqual([[2, 'DOCUMENTO CLIENTE'], [3, 'DOCUMENTO CLIENTE']]);
+    expect(of('Sin celular válido')).toEqual([[7, 'TELEFONO']]);
+    expect(of('Sin fecha de inicio de cuotas')).toEqual([[3, 'FECHA INICIO']]);
+    expect(of('Una cédula con dos nombres').map(([row]) => row)).toEqual([5, 6]);
+    expect(of('Mismo nombre y cédula casi igual').map(([row]) => row)).toEqual([10, 11]);
+    const everything = JSON.stringify(workbook.SheetNames.map((name) => XLSX.utils.sheet_to_json(workbook.Sheets[name], { header: 1 })));
+    PEOPLE.forEach((name) => expect(everything).not.toContain(name));
+    expect(everything).not.toMatch(/7100\d{4}|71990000|12345|SIN_CEDULA|@example/);
+    expect((await request(app).get(url('/import-review/todo'))).status).toBe(401);
+  });
+
+  test('a cédula that was missing is written, and the same row corrects its plan', async () => {
+    const file = fileWith({ 1: { id: 71001111 }, 2: { id: 71002222, start: '05/02/2026' } });
+    const before = [await saleOf(1), await saleOf(2)];
+    const { diff, counts } = await upload(file);
+    expect(diff.counts).toMatchObject({ changed: 2, careful: 0 });
+    expect(unitOf(diff, 1).changes).toEqual([expect.objectContaining({ id: 'buyerId', status: 'clean', after: '71001111', operix: '' })]);
+    expect(unitOf(diff, 2)).toMatchObject({ apply: 'row' });
+    expect(counts).toMatchObject({ skipped: 0, pending: 0 });
+    const [one, two] = [await saleOf(1), await saleOf(2)];
+    expect(one.client).toMatchObject({ idNumber: '71001111', name: PEOPLE[0] });
+    expect(String(one.client._id)).toBe(String(before[0].client._id));
+    expect(two.client.idNumber).toBe('71002222');
+    expect(String(two.contract._id)).toBe(String(before[1].contract._id));
+    expect(two.contract.startDate.toISOString().slice(0, 10)).toBe('2026-02-05');
+    expect(two.quotas[0]).toMatchObject({ amountPaid: 1000000, status: 'pagado' });
+    const left = await problemsOf();
+    expect(left[1] || []).not.toContain('no_id');
+    expect(left[2] || []).not.toEqual(expect.arrayContaining(['no_id']));
+    expect(left[2] || []).not.toEqual(expect.arrayContaining(['no_start_date']));
+    expect((await prepare(file)).counts).toMatchObject({ changed: 0, careful: 0 });
+    WRONG[1] = { id: 71001111 };
+    WRONG[2] = { id: 71002222, start: '05/02/2026' };
+  });
+
+  test('a corrected cédula stays on the same buyer; one of another person is never guessed', async () => {
+    const { client } = await saleOf(3);
+    const taken = await prepare(fileWith({ 3: { id: 71001111 } }));
+    expect(unitOf(taken, 3)).toMatchObject({ bucket: 'careful', changes: [expect.objectContaining({ id: 'buyerId', status: 'manual', note: expect.stringMatching(/ya es de otro comprador/) })] });
+    const sold = await prepare(fileWith({ 3: { id: 71003333, name: 'Marta Distinta Osorio' } }));
+    expect(unitOf(sold, 3).changes).toEqual([expect.objectContaining({ id: 'buyerId', status: 'manual', note: expect.stringMatching(/cesión/) })]);
+    const erased = await prepare(fileWith({ 3: { id: 71003333, name: null } }));
+    expect(unitOf(erased, 3).changes[0]).toMatchObject({ id: 'buyerId', status: 'manual' });
+
+    await upload(fileWith({ 3: { id: 71003333, phone: 3105559933 } }));
+    const three = await saleOf(3);
+    expect(three.client).toMatchObject({ idNumber: '71003333', phone: '3105559933' });
+    expect(String(three.client._id)).toBe(String(client._id));
+    WRONG[3] = { id: 71003333, phone: 3105559933 };
+  });
+
+  test('two people with one cédula: the corrected row gets its own buyer, with the data of the row', async () => {
+    expect(String((await saleOf(4)).client._id)).toBe(String((await saleOf(5)).client._id));
+    expect((await problemsOf())[4]).toContain('shared_id');
+    await upload(fileWith({ 4: { id: 71004444 } }));
+    const [four, five] = [await saleOf(4), await saleOf(5)];
+    expect(four.client).toMatchObject({ idNumber: '71004444', name: PEOPLE[3], phone: '3105551004', email: 'fix4@example.test' });
+    expect(five.client).toMatchObject({ idNumber: String(SHARED), name: PEOPLE[4] });
+    expect(await PaymentAttempt.countDocuments({ contractId: four.contract._id, clientId: four.client._id })).toBe(1);
+    expect((await problemsOf())[4] || []).not.toContain('shared_id');
+    WRONG[4] = { id: 71004444 };
+  });
+
+  test('a buyer with two units: both rows correct the buyer, one row moves only its contract', async () => {
+    const { client } = await saleOf(7);
+    await Client.updateOne({ _id: client._id }, { $set: { address: 'Calle inventada 1', contactConsent: { status: 'baja' } } });
+    await upload(fileWith({ 7: { id: 71077777 } }));
+    const [seven, eight] = [await saleOf(7), await saleOf(8)];
+    // The same person: what Operix knows of them goes along, their opt-out included
+    expect(seven.client).toMatchObject({ idNumber: '71077777', address: 'Calle inventada 1', contactConsent: expect.objectContaining({ status: 'baja' }) });
+    expect(eight.client.idNumber).toBe('71007777');
+    WRONG[7] = { id: 71077777 };
+
+    // The row that was left is corrected too: the two records become one
+    await upload(fileWith({ 8: { id: 71077777 } }));
+    expect(String((await saleOf(8)).client._id)).toBe(String((await saleOf(7)).client._id));
+    expect(await Client.countDocuments({ companyId: org.companyId, idNumber: { $in: ['71007777', '71077777'] } })).toBe(1);
+    WRONG[8].id = 71077777;
+
+    // And both rows at once keep the record
+    const { client: kept } = await saleOf(7);
+    await upload(fileWith({ 7: { id: 71088888 }, 8: { id: 71088888 } }));
+    expect(String((await saleOf(7)).client._id)).toBe(String(kept._id));
+    expect((await saleOf(8)).client.idNumber).toBe('71088888');
+    WRONG[7] = { id: 71088888 };
+    WRONG[8].id = 71088888;
+  });
+
+  test('one person typed with two cédulas becomes one buyer', async () => {
+    expect((await problemsOf())[9]).toContain('same_name');
+    await upload(fileWith({ 9: { id: 71009999 } }));
+    expect(String((await saleOf(9)).client._id)).toBe(String((await saleOf(10)).client._id));
+    expect((await problemsOf())[9] || []).not.toContain('same_name');
+    WRONG[9].id = 71009999;
+  });
+
+  test('an emptied cell clears nothing, not even with another change of the plan in its row', async () => {
+    const start = (await saleOf(11)).contract.startDate;
+    expect((await prepare(fileWith({ 11: { start: null } }))).counts).toMatchObject({ changed: 0, careful: 0 });
+    const both = fileWith({ 11: { start: null, day: 15 } });
+    expect(unitOf(await prepare(both), 11).changes).toEqual([expect.objectContaining({ id: 'paymentDay', status: 'manual', note: expect.stringMatching(/quedó sin fecha de inicio de cuotas/) })]);
+    await upload(both);
+    expect((await saleOf(11)).contract.startDate).toEqual(start);
+    expect((await saleOf(11)).contract.paymentDay).toBe(5);
+    // «Todo otra vez» does not clear it either
+    expect((await prepare(both)).all.protected).toEqual(expect.arrayContaining([expect.objectContaining({ why: expect.stringMatching(/quedó sin fecha/) })]));
+    await upload(fileWith({ 11: { day: 15 } }));
+    expect((await saleOf(11)).contract).toMatchObject({ startDate: start, paymentDay: 15 });
+  });
+
+  test('a cédula that cannot be corrected leaves its unit pending and the others go in', async () => {
+    const file = fileWith({ 5: { id: 71005555, phone: 3105558855 }, 11: { day: 15 }, 12: { phone: 3105558812 } });
+    const diff = await prepare(file);
+    // Between the review and the click, someone else gets that cédula
+    const other = await Client.create({ tenantId: org.tenantId, companyId: org.companyId, name: 'Zoila Aparte Nieto', idNumber: '71005555' });
+    const units = diff.units.map((u) => ({ key: u.key, token: u.token, decisions: {} }));
+    const res = await send('/import/sync', file, { selection: { mode: 'changes', units }, query: `&requestId=fail-${stamp}` });
+    expect(res.status).toBe(200);
+    expect(res.body.sync.skipped).toEqual([expect.objectContaining({ row: 6 })]);
+    expect((await saleOf(5)).client).toMatchObject({ idNumber: String(SHARED), phone: '3105551005' });
+    expect((await saleOf(12)).client.phone).toBe('3105558812');
+    await Client.deleteOne({ _id: other._id });
+  });
+
+  test('a project with sales is not imported whole again; checking a file still works', async () => {
+    const post = (query) => auth(request(app).post(url('/import/excel', query))).attach('file', book(fileWith()), { filename: 'matriz.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const refused = await post(`&requestId=whole-${stamp}`);
+    expect(refused.status).toBe(409);
+    expect(refused.body.message).toMatch(/Emparejar columnas/);
+    expect((await post('&dryRun=true')).status).toBe(200);
+  });
+});

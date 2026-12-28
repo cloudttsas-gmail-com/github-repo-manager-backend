@@ -3,6 +3,7 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import XLSX from 'xlsx';
 import app from '../src/app.js';
+import engine from './helpers/importEngine.js';
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import UserCompany from '../src/models/UserCompany.js';
@@ -108,8 +109,10 @@ describe('Review of imported data by levels', () => {
     await UserCompany.create({ userId: user._id, companyId: project._id, tenantId: org.tenantId, role });
     return generateAccessToken({ accountId: account._id, userId: user._id, tenantId: org.tenantId, role, companies: [String(project._id)] });
   };
-  const upload = (project, rows, query = '') => request(app).post(`/api/import/excel?companyId=${project._id}${query}`)
+  const upload = (project, rows, query = '', server = app) => request(server).post(`/api/import/excel?companyId=${project._id}${query}`)
     .set('Authorization', `Bearer ${org.token}`).attach('file', book(rows), 'cartera.xlsx');
+  // A project with sales only takes a row again through the wizard
+  const uploadAgain = (project, rows) => upload(project, rows, '', engine);
 
   beforeAll(async () => {
     const res = await request(app).post('/api/auth/register').send({
@@ -474,8 +477,10 @@ describe('Review of imported data by levels', () => {
       expect((await upload(project, rows, '&requestId=once')).body).toEqual(first.body);
       expect(await Contract.countDocuments({ companyId: project._id })).toBe(2);
       expect(await AuditLog.countDocuments({ action: 'IMPORT_PORTFOLIO', targetId: project._id })).toBe(1);
-      // Asking for it again on purpose is another import
-      expect((await upload(project, rows, '&requestId=again')).body.summary).toMatchObject({ lotsCreated: 0, contractsCreated: 0 });
+      // Asking for it again on purpose is another import, and a project with sales is synchronized instead
+      const again = await upload(project, rows, '&requestId=again');
+      expect(again.status).toBe(409);
+      expect(again.body.message).toMatch(/ya tiene ventas/);
     });
 
     it('two imports never run at once in a project', async () => {
@@ -484,7 +489,8 @@ describe('Review of imported data by levels', () => {
       expect(answers.map((r) => r.status).sort()).toEqual([200, 409]);
       expect(answers.find((r) => r.status === 409).body.message).toMatch(/Ya se está importando/);
       expect(await Contract.countDocuments({ companyId: project._id })).toBe(1);
-      expect((await upload(project, [row(2)])).status).toBe(200);
+      // Nothing is left running: the next one is answered by the project itself
+      expect((await upload(project, [row(2)])).body.message).toMatch(/ya tiene ventas/);
     });
 
     it('a typo in the name is not another person', async () => {
@@ -610,11 +616,11 @@ describe('Review of imported data by levels', () => {
       expect((await api('post', project, `/issues/${open[0].id}/resolve`).send({ note: 'Se registró a mano' })).status).toBe(200);
       expect((await api('post', project, `/issues/${open[0].id}/resolve`).send({ note: 'Otra vez' })).status).toBe(409);
 
-      await upload(project, rows);
+      await uploadAgain(project, rows);
       expect((await list()).map((i) => i.kind)).toEqual(['sold_without_buyer']);
       expect((await list('?status=resolved'))[0].note).toBe('Se registró a mano');
       // Corrected in the file: closed on its own
-      await upload(project, [row(6)]);
+      await uploadAgain(project, [row(6)]);
       expect(await list()).toHaveLength(0);
     });
 

@@ -2,6 +2,7 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import XLSX from 'xlsx';
 import app from '../src/app.js';
+import engine from './helpers/importEngine.js';
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import UserCompany from '../src/models/UserCompany.js';
@@ -143,7 +144,7 @@ describe('A special quota keeps the value of the contract in every other quota',
       XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([HEAD, row]), 'Datos');
       return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
     };
-    const upload = (file) => auth(request(app).post(`/api/import/excel?companyId=${owner.companyId}`)).attach('file', file, 'cartera.xlsx');
+    const upload = (file) => auth(request(engine).post(`/api/import/excel?companyId=${owner.companyId}`)).attach('file', file, 'cartera.xlsx');
     const quotasOfLot = async (lotNumber) => {
       const lot = await Lot.findOne({ companyId: owner.companyId, stage: 'Etapa Esp', lotNumber });
       const contract = await Contract.findOne({ lot: lot._id });

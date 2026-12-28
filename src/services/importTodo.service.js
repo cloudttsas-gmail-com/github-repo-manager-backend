@@ -15,6 +15,8 @@ import { PROBLEM_LEVELS, PROBLEM_TEXTS } from '../data/importProblems.js';
 export const TODO_LEVELS = {
   reject: { label: 'No entran a Operix', priority: 'Alta', hint: 'Operix no puede importar estas filas como están.' },
   critical: { label: 'Críticos', priority: 'Alta', hint: 'Entran, pero cambian dinero o dejan la venta mal.' },
+  // Only in the list of what was already imported (importReviewTodo.service.js)
+  lots: { label: 'Lotes incompletos', priority: 'Alta', hint: 'Falta el comprador, el contrato o sus pagos.' },
   confirm: { label: 'Por confirmar', priority: 'Media', hint: 'Entran como vienen; falta confirmar el dato.' },
   complete: { label: 'Por completar', priority: 'Baja', hint: 'Falta un dato; la fila entra sin él.' },
 };
@@ -105,11 +107,11 @@ export const compareTodo = async ({ tenantId, companyId }, { buffer, file, keys 
 export const todoWorkbook = ({ levels, groups, points, fixedAlone }, { project, file, sheet, date, compared }) => {
   const summary = XLSX.utils.aoa_to_sheet([
     ['Datos por completar en la matriz'],
-    [`${project} · archivo «${file}» · hoja «${sheet}» · ${date}`],
+    [[project, file && `archivo «${file}»`, sheet && `hoja «${sheet}»`, date].filter(Boolean).join(' · ')],
     [],
     ['Puntos pendientes', points],
     ...(compared ? [['Corregidos desde la revisión anterior', compared.fixed], ['Nuevos', compared.added]] : []),
-    ['Detalles de formato que Operix corrige solo', fixedAlone],
+    ...(fixedAlone === undefined ? [] : [['Detalles de formato que Operix corrige solo', fixedAlone]]),
     [],
     ['N.º', 'Prioridad', 'Nivel', 'Problema', 'Filas', 'Qué pasa', 'Qué hacer'],
     ...levels.flatMap((level) => level.groups.map((group) => [group.number, level.priority, level.label, group.title, group.count, group.what, group.todo])),

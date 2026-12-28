@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import XLSX from 'xlsx';
+import Client from '../models/Client.js';
 import Contract, { CONTRACT_TERMINATED, NOT_TERMINATED } from '../models/Contract.js';
 import ImportSnapshot from '../models/ImportSnapshot.js';
 import Lot from '../models/Lot.js';
@@ -9,11 +10,13 @@ import Quota, { QUOTA_CANCELLED } from '../models/Quota.js';
 import { clientDataOf, parseSaleState } from '../controllers/import.controller.js';
 import { parseExcelDate } from '../utils/date.js';
 import { parseNumStringWithLocalization } from '../utils/math.js';
+import { couldBeSamePerson } from '../utils/personName.js';
 import {
   buildLotIndex, findLot, getVal, getValMulti, isBlank, normalizeHeader, parseBehavior, parseIdentity, plain,
 } from '../utils/portfolioSheet.js';
 import { UPDATABLE_COLUMNS } from './columnUpdate.service.js';
 import { normalizedWorkbook } from './importNormalize.service.js';
+import { ID_TAKEN } from './importBuyerFix.service.js';
 import { bogotaDay } from './statementSummary.service.js';
 import { paidAfterSpread } from './importOverpayment.service.js';
 
@@ -33,6 +36,8 @@ import { paidAfterSpread } from './importOverpayment.service.js';
  * How a clean change is applied: a datum of the buyer, the contract or the unit changes only that
  * field; a new payment is registered on the quota that already exists; a change of the payment plan
  * imports the row again with the importer, and only when the sale has nothing of its own in Operix.
+ * A cédula corrected in a row that kept its buyer's name is written on the buyer before anything else
+ * (importBuyerFix.service.js). An emptied cell never clears what Operix has.
  * What cannot be applied safely is `manual`: it is explained and done by hand in Operix.
  */
 
@@ -232,7 +237,7 @@ export const readSyncRow = (row, propertyType, rowNum) => {
   // Only a signed sale has quotas: the payments of any other row are left out by the importer
   const signed = sale && String(state.contractStatus).toUpperCase() === 'FIRMADO';
   return {
-    raw: row, row: rowNum, key: unit.unitKey || unit.lotKey, unit, label: unit.nomenclature, state, cedula, sale, signed, payments: signed ? paid : new Map(),
+    raw: row, row: rowNum, key: unit.unitKey || unit.lotKey, unit, label: unit.nomenclature, state, cedula, buyerName: text(getValMulti(row, 'CLIENTE', 'NOMBRE')), sale, signed, payments: signed ? paid : new Map(),
   };
 };
 
@@ -284,6 +289,9 @@ export const loadOperix = async ({ tenantId, companyId, propertyType }) => {
   const paymentsOfContract = new Map();
   ownPayments.forEach((p) => paymentsOfContract.set(String(p.contractId), (paymentsOfContract.get(String(p.contractId)) || 0) + 1));
 
+  const contractsOf = new Map();
+  contracts.forEach(({ client }) => client && contractsOf.set(String(client._id), (contractsOf.get(String(client._id)) || 0) + 1));
+
   const salesOf = new Map();
   const endedOf = new Map();
   contracts.forEach((contract) => {
@@ -297,6 +305,7 @@ export const loadOperix = async ({ tenantId, companyId, propertyType }) => {
     salesOf.set(lot, [...(salesOf.get(lot) || []), {
       contract,
       client: contract.client || null,
+      buyerContracts: contract.client ? contractsOf.get(String(contract.client._id)) : 0,
       quotas: new Map(list.filter((q) => !q.concept).map((q) => [`${q.type}:${q.number}`, q])),
       movements: movementsOf(contract, list, paymentsOfContract.get(String(contract._id)) || 0),
     }]);
@@ -312,9 +321,10 @@ const MANUAL = {
   ended: 'En Operix esta venta ya está terminada. Lo que cambió en la matriz no se aplica.',
   unitTaken: (status) => `En Operix la unidad está ${status} y no tiene un contrato vigente. Revísala allá antes de subir esta venta.`,
   saleGone: 'En la matriz esta unidad quedó sin venta y en Operix tiene un contrato vigente. Si el comprador desistió, termina el contrato desde su ficha.',
-  buyerChanged: 'La matriz trae otra cédula para el comprador. Si es una corrección, cámbiala en la ficha del comprador; si la venta pasó a otra persona, haz la cesión desde el contrato.',
+  buyerChanged: 'La matriz trae otra cédula y otro nombre para el comprador. Si es una corrección, cámbiala en la ficha del comprador; si la venta pasó a otra persona, haz la cesión desde el contrato.',
   otherBuyer: 'En Operix esta unidad tiene una venta vigente a otra persona. La venta de la matriz no se sube.',
-  idAdded: 'La matriz ahora trae la cédula del comprador. Escríbela en la ficha del comprador en Operix.',
+  idAdded: 'La matriz ahora trae la cédula, pero el nombre no es el del comprador que tiene Operix. Revisa quién compró y escribe la cédula en su ficha.',
+  emptied: (labels) => `La fila quedó sin ${labels.join(', ').toLowerCase()}. Complétala en la matriz para cambiar el plan de pagos.`,
   noPhoto: 'Operix no tiene la foto de esta unidad en una importación anterior: no se sabe cuál de los dos valores es el más reciente.',
   paymentConflict: 'En Operix esta cuota tiene otro valor pagado.',
   planOtherBuyer: 'La fila no trae la misma cédula que el comprador de esta venta en Operix. El plan de pagos se corrige desde el contrato.',
@@ -334,9 +344,11 @@ const sameValue = (col, fileValue, other) => (empty(fileValue) && empty(other)) 
  * Operix has that the file does not (`ahead`), and `protect`: why the row must never be imported
  * whole again («Todo otra vez»), or null.
  */
-export const diffUnit = (next, base, { lot, sales = [], ended }) => {
+export const diffUnit = (next, base, { lot, sales = [], ended, twin }) => {
   const changes = [];
   const ahead = [];
+  // Columns of the plan that Operix has and the row does not: the importer would clear them
+  const emptied = [];
   const tags = new Set();
   const out = { key: next.key, unit: next.label, row: next.row, changes, ahead, tags, apply: null, protect: null };
   const add = (change) => { changes.push(change); if (change.group) tags.add(change.group); return change; };
@@ -364,7 +376,7 @@ export const diffUnit = (next, base, { lot, sales = [], ended }) => {
   const ctx = { lot, contract: sale?.contract, client: sale?.client, quotas: sale?.quotas };
   // The importer finds the sale of a row by its buyer: with another cédula (or none where Operix has one) it would
   // create a second buyer and a second contract on the unit, so that row never goes through it
-  const rowFindsSale = !sale || importerIdOf(next) === String(sale.client?.idNumber || '');
+  let rowFindsSale = !sale || importerIdOf(next) === String(sale.client?.idNumber || '');
   out.ids = { lot: lot._id, contract: sale?.contract._id, client: sale?.client?._id };
 
   /** How the unit is applied, once every change is known */
@@ -372,13 +384,16 @@ export const diffUnit = (next, base, { lot, sales = [], ended }) => {
     const plan = changes.filter((c) => c.group === 'plan' && c.status === 'clean');
     const stuck = changes.some((c) => ['manual', 'conflict'].includes(c.status));
     const movements = sale?.movements || [];
+    if (emptied.length) out.protect ||= `La fila quedó sin ${emptied.join(', ').toLowerCase()}`;
     if (plan.length) {
-      if (!movements.length && !ahead.length && !stuck && rowFindsSale) {
+      if (!movements.length && !ahead.length && !stuck && rowFindsSale && !emptied.length) {
         // Nothing of its own in Operix: the row is imported again, whole, as the first time
         out.apply = 'row';
         return out;
       }
-      plan.forEach((c) => Object.assign(c, { status: 'manual', note: rowFindsSale || movements.length ? MANUAL.plan(movements) : MANUAL.planOtherBuyer }));
+      let note = rowFindsSale || movements.length ? MANUAL.plan(movements) : MANUAL.planOtherBuyer;
+      if (emptied.length && !movements.length) note = MANUAL.emptied(emptied);
+      plan.forEach((c) => Object.assign(c, { status: 'manual', note }));
     }
     if (changes.some((c) => c.status === 'clean' || (c.status === 'conflict' && c.column?.write))) out.apply = 'parts';
     return out;
@@ -401,10 +416,14 @@ export const diffUnit = (next, base, { lot, sales = [], ended }) => {
     const untouched = sameValue(col, imported, o) || (empty(imported) && col.derived);
     if (sameValue(col, r, b)) {
       if (!untouched) ahead.push({ key: col.key, label: col.label, matrix: show(r), operix: show(o) });
+      if (!untouched && empty(r) && !col.write) emptied.push(col.label);
       return null;
     }
-    // An emptied cell never clears a datum in Operix; in the plan it is a change like any other
-    if (empty(r) && col.write) return null;
+    // An emptied cell never clears a datum in Operix
+    if (empty(r)) {
+      if (!col.write && !empty(o)) emptied.push(col.label);
+      return null;
+    }
     if (sameValue(col, r, o)) return entry('match', b);
     if (untouched) return entry('clean', b);
     return col.write ? entry('conflict', b) : entry('manual', b, { note: MANUAL.planConflict });
@@ -442,20 +461,42 @@ export const diffUnit = (next, base, { lot, sales = [], ended }) => {
       return finish();
     }
     const operixId = realId(client?.idNumber);
-    let buyerIsOperix = false;
+    // The buyer's data are not compared: Operix is ahead, or the row's buyer gets a record of their own
+    let skipBuyer = false;
     if (next.cedula && next.cedula !== operixId) {
       out.protect ||= operixId ? 'En Operix la venta vigente es de otra cédula' : 'El comprador no tiene cédula en Operix';
       if (base && base.cedula === next.cedula) {
         // The file says what it said: the buyer changed in Operix (a cession or a corrected cédula)
-        buyerIsOperix = true;
+        skipBuyer = true;
         ahead.push({ key: 'buyerId', label: 'Cédula', matrix: next.cedula, operix: operixId || '' });
       } else {
-        const note = !operixId ? MANUAL.idAdded : base && base.cedula === operixId ? MANUAL.buyerChanged : MANUAL.otherBuyer;
-        manual('buyerId', 'Cédula', note, { group: 'buyer', before: base?.cedula || '', after: next.cedula, operix: operixId || '' });
-        if (operixId) return finish();
+        const change = { group: 'buyer', before: base?.cedula || '', after: next.cedula, operix: operixId || '' };
+        const operixName = PLACEHOLDER_NAME.test(client?.name || '') ? '' : client?.name;
+        const sameBuyer = couldBeSamePerson(operixName, next.buyerName);
+        // The row kept its buyer: against the file it had, or against Operix when Operix had no cédula. A buyer
+        // with another name in Operix is right only when several rows shared the cédula (two people, one record)
+        const nameErased = !next.buyerName && Boolean(base?.buyerName);
+        const kept = !nameErased && (operixId
+          ? Boolean(base) && base.cedula === operixId && couldBeSamePerson(base.buyerName, next.buyerName) && (sameBuyer || sale.buyerContracts > 1)
+          : sameBuyer);
+        const taken = twin && !(next.buyerName && couldBeSamePerson(twin.name, next.buyerName));
+        if (kept && !taken) {
+          add({ id: 'buyerId', label: 'Cédula', status: 'clean', ...change });
+          out.sameBuyer = sameBuyer;
+          skipBuyer = !sameBuyer;
+          // Written before the row is imported: from then on the importer finds its sale
+          rowFindsSale = true;
+        } else {
+          let note = MANUAL.otherBuyer;
+          if (kept) note = ID_TAKEN;
+          else if (!operixId) note = MANUAL.idAdded;
+          else if (base && base.cedula === operixId) note = MANUAL.buyerChanged;
+          manual('buyerId', 'Cédula', note, change);
+          if (operixId) return finish();
+        }
       }
     }
-    SYNC_COLUMNS.filter((col) => !(buyerIsOperix && col.group === 'buyer') && ctx[col.target]).forEach(compare);
+    SYNC_COLUMNS.filter((col) => !(skipBuyer && col.group === 'buyer') && ctx[col.target]).forEach(compare);
 
     // Payments, quota by quota, as the importer leaves them: what a quota received above its value is
     // a credit on the next quotas that owe something
@@ -536,6 +577,10 @@ export const diffImport = async ({ tenantId, companyId, propertyType, normalized
   const raws = importerRows(normalized);
   const rows = raws.map((raw, i) => readSyncRow(raw, propertyType, normalized.rows[i].row)).filter(Boolean);
 
+  // Who already has each cédula of the file in the project
+  const cedulas = [...new Set(rows.map((r) => r.cedula).filter(Boolean))];
+  const twinOf = new Map((await Client.find({ tenantId, companyId, idNumber: { $in: cedulas } }).select('name idNumber').lean()).map((c) => [c.idNumber, c]));
+
   const last = snapshots.reduce((latest, s) => (!latest || s.importedAt > latest.importedAt ? s : latest), null);
   const units = [];
   const behind = [];
@@ -544,7 +589,7 @@ export const diffImport = async ({ tenantId, companyId, propertyType, normalized
     const photo = photoOf.get(next.key);
     const base = photo ? readSyncRow(Object.fromEntries(photo.cells), propertyType, photo.row) : null;
     const lot = findLot(operix.lotIndex, next.unit);
-    const unit = diffUnit(next, base, { lot, sales: lot ? operix.salesOf.get(String(lot._id)) : [], ended: lot ? operix.endedOf.get(String(lot._id)) : null });
+    const unit = diffUnit(next, base, { lot, sales: lot ? operix.salesOf.get(String(lot._id)) : [], ended: lot ? operix.endedOf.get(String(lot._id)) : null, twin: twinOf.get(next.cedula) });
     Object.assign(unit, { next, base, lotId: lot?._id, bucket: bucketOf(unit) });
     unit.token = tokenOf(unit);
     unit.ahead.forEach((item) => behind.push({ unit: unit.unit, row: unit.row, ...item }));

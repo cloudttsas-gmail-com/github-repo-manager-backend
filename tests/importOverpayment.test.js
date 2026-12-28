@@ -1,6 +1,7 @@
 import request from 'supertest';
 import XLSX from 'xlsx';
 import app from '../src/app.js';
+import engine from './helpers/importEngine.js';
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import UserCompany from '../src/models/UserCompany.js';
@@ -42,7 +43,7 @@ describe('The import carries what a quota received above its value to the next q
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([HEAD, ...rows]), 'Datos');
     return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
   };
-  const upload = (file) => auth(request(app).post(`/api/import/excel?companyId=${owner.companyId}`)).attach('file', file, 'cartera.xlsx');
+  const upload = (file) => auth(request(engine).post(`/api/import/excel?companyId=${owner.companyId}`)).attach('file', file, 'cartera.xlsx');
   const saleOf = async (lotNumber) => {
     const lot = await Lot.findOne({ companyId: owner.companyId, stage: 'Etapa Exc', lotNumber });
     const contract = await Contract.findOne({ lot: lot._id }).lean();

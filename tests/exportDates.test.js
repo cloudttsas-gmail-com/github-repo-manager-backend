@@ -2,6 +2,7 @@ import 'dotenv/config';
 import request from 'supertest';
 import XLSX from 'xlsx';
 import app from '../src/app.js';
+import engine from './helpers/importEngine.js';
 import UserAccount from '../src/models/UserAccount.js';
 import User from '../src/models/User.js';
 import UserCompany from '../src/models/UserCompany.js';
@@ -78,7 +79,7 @@ describe('Portfolio export dates', () => {
     const cell = sheet[XLSX.utils.encode_cell({ r: 1, c: headers.indexOf('FECHA INICIO CUOTAS') })];
     expect(cell.t).toBe('n');
 
-    const again = await auth(request(app).post(`/api/import/excel?${q()}`)).attach('file', file.body, 'export-cobranza.xlsx');
+    const again = await auth(request(engine).post(`/api/import/excel?${q()}`)).attach('file', file.body, 'export-cobranza.xlsx');
     expect(again.statusCode).toBe(200);
     expect(again.body.errors).toEqual([]);
     const after = await contractOf();
