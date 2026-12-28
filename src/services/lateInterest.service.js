@@ -194,9 +194,11 @@ export const contractLateInterest = async (contract, { now = new Date(), policy,
   if (!late.enabled) return { ...computeLateInterest({ late, today }), accrued: 0, paid: 0 };
 
   // A quota cancelled with its terminated contract owes nothing; a charge (the lot transfer fee)
-  // is not financed capital and causes no late interest
-  const quotas = await Quota.find({ contract: contract._id, status: { $ne: QUOTA_CANCELLED }, concept: { $in: [null, ''] } }).lean();
-  const ids = quotas.map((q) => q._id);
+  // is not financed capital and causes no late interest, but a payment made for it covers the interest
+  // owed first, so its payments count too. A payment of quotas that no longer exist does not
+  const owned = await Quota.find({ contract: contract._id, status: { $ne: QUOTA_CANCELLED } }).lean();
+  const ids = owned.map((q) => q._id);
+  const quotas = owned.filter((q) => !q.concept);
   const attempts = ids.length
     ? await PaymentAttempt.find({ 'quotas.quotaId': { $in: ids }, ...(excludeAttemptId ? { _id: { $ne: excludeAttemptId } } : {}) })
       .select('quotas fechaPago status appliedToQuotas quotaValue createdAt lateInterestPaid').lean()
