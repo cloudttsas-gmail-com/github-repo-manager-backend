@@ -425,7 +425,7 @@ export const getCompanyAccountsPublic = async (req, res, next) => {
   try {
     const { companySlug } = req.params;
 
-    const company = await Company.findOne({ slug: companySlug }).select('name logo nit address phone bankAccounts');
+    const company = await Company.findOne({ slug: companySlug }).select('name logo projectLogo nit address phone bankAccounts');
     if (!company) {
       return next(new AppError('Proyecto no encontrado', 404));
     }
@@ -434,7 +434,8 @@ export const getCompanyAccountsPublic = async (req, res, next) => {
       success: true,
       data: {
         name: company.name,
-        logo: company.logo || '',
+        // It goes next to the project's name; the inmobiliaria's only while the project has none (as in the contracts)
+        logo: company.projectLogo || company.logo || '',
         nit: company.nit || '',
         address: company.address || '',
         phone: company.phone || '',
