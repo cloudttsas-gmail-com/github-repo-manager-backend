@@ -76,6 +76,16 @@ export const readWorkbook = (buffer) => {
   }
 };
 
+/**
+ * The sheet of a file a name points at: the exact one or, when there is none, the only one that differs
+ * in the spaces around it (Excel keeps «MATRIZ », profiles saved before kept «MATRIZ»). undefined without one.
+ */
+export const findSheetName = (names, wanted) => {
+  if (names.includes(wanted)) return wanted;
+  const alike = names.filter((name) => name.trim() === String(wanted).trim());
+  return alike.length === 1 ? alike[0] : undefined;
+};
+
 const sheetSize = (sheet) => {
   if (!sheet?.['!ref']) return { rows: 0, columns: 0, cells: 0 };
   const range = XLSX.utils.decode_range(sheet['!ref']);
@@ -375,8 +385,8 @@ export const inspectWorkbook = (buffer, { catalog, sheet: sheetName, headerRow: 
   const workbook = readWorkbook(buffer);
   const sheets = describeSheets(workbook);
   if (sheets.length === 0 || sheets.every((s) => s.rows === 0)) throw new AppError('El archivo no tiene datos.', 400);
-  if (sheetName !== undefined && !workbook.SheetNames.includes(sheetName)) throw new AppError('Esa hoja no está en el archivo.', 400);
-  const name = sheetName ?? sheets.find((s) => s.suggested).name;
+  const name = sheetName === undefined ? sheets.find((s) => s.suggested).name : findSheetName(workbook.SheetNames, sheetName);
+  if (name === undefined) throw new AppError('Esa hoja no está en el archivo.', 400);
   const sheet = workbook.Sheets[name];
   const range = sheet['!ref'] ? XLSX.utils.decode_range(sheet['!ref']) : { s: { r: 0, c: 0 } };
   // Rows as arrays, from the first used cell of the sheet; raw values, so nothing is rounded or reformatted

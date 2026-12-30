@@ -122,7 +122,7 @@ export const parseProfile = (body = {}, catalog) => {
   if (!['dmy', 'mdy'].includes(order)) throw new AppError('El orden de las fechas no es válido', 400);
 
   return {
-    template: catalog.template, sheet: { name: sheet.name.trim(), headerRow: sheet.headerRow }, fields, repeated, notes, ignored, values, valueNotes, dates: { order },
+    template: catalog.template, sheet: { name: sheet.name, headerRow: sheet.headerRow }, fields, repeated, notes, ignored, values, valueNotes, dates: { order },
   };
 };
 
