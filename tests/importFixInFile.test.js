@@ -146,6 +146,84 @@ describe('Correcting an import in the spreadsheet', () => {
     expect((await request(app).get(url('/import-review/todo'))).status).toBe(401);
   });
 
+  test('the rows to correct are downloaded whole with the filter of the list, and come back without a profile', async () => {
+    const download = (query) => auth(request(app).get(url('/import-review/rows/file', query))).buffer(true).parse(binary);
+    const res = await download('&level=critical');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-disposition']).toMatch(/POR-CORREGIR/);
+    const listed = (await auth(request(app).get(url('/import-review/rows', '&level=critical&limit=100')))).body.data;
+    const workbook = XLSX.read(res.body, { type: 'buffer' });
+    const sheet = workbook.Sheets['Filas por corregir'];
+    const [header, ...rows] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: null });
+    const at = (title) => header.indexOf(title);
+    const lots = rows.map((row) => Number(row[at('LOTE')])).sort((a, b) => a - b);
+    expect(lots).toEqual(listed.map((row) => Number(row.lot.match(/(\d+)$/)[1])).sort((a, b) => a - b));
+    expect(lots.length).toBeLessThan(Object.keys(WRONG).length);
+    const six = rows.find((row) => Number(row[at('LOTE')]) === 6);
+    expect(six[at('QUÉ CORREGIR')]).toMatch(/celular/);
+    expect(six[at('FILA EN TU EXCEL')]).toBe(7);
+    expect([six[at('NOMBRE')], six[at('CUOTA #1')], six[at('ESTADO DEL LOTE')]]).toEqual([PEOPLE[5], 1000000, 'Vendido']);
+    expect(sheet[XLSX.utils.encode_cell({ r: rows.indexOf(six) + 1, c: at('FECHA INICIO CUOTAS') })].w).toBe('05/01/2026');
+
+    // The wizard reads it as it is, and the profile of the client's own file stays
+    const upload = async (cells) => {
+      const back = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(back, cells, 'Filas por corregir');
+      const buffer = XLSX.write(back, { type: 'buffer', bookType: 'xlsx' });
+      const read = (await auth(request(app).post(url('/import/inspect'))).attach('file', buffer, 'filas.xlsx')).body;
+      const { mapping, ...seen } = read.profile;
+      if (!seen.matches) return { seen };
+      const ref = (index) => { const c = read.columns.find((x) => x.index === index); return { header: c.header, occurrence: c.occurrence, index }; };
+      const own = {
+        template: 'portfolio', sheet: seen.sheet, values: [], notes: [], ignored: mapping.ignored.map(ref),
+        fields: Object.fromEntries(Object.entries(mapping.fields).map(([key, index]) => [key, ref(index)])),
+        repeated: Object.fromEntries(Object.entries(mapping.repeated).map(([key, block]) => [key, { ...block, start: ref(block.start) }])),
+      };
+      const call = (path, query = '') => auth(request(app).post(url(path, query))).field('profile', JSON.stringify(own));
+      return { seen, sync: (await call('/import/prepare').attach('file', buffer, 'filas.xlsx')).body.sync, apply: (selection) => call('/import/sync', `&requestId=rows-${stamp}`).field('selection', JSON.stringify(selection)).attach('file', buffer, 'filas.xlsx') };
+    };
+    const untouched = await upload(sheet);
+    expect(untouched.seen).toMatchObject({ matches: true, reviewRows: true });
+    expect(untouched.sync.counts).toMatchObject({ new: 0, changed: 0, careful: 0, same: lots.length });
+
+    // Corrected there, only that lot changes: the ones that are not in the file stay as they were
+    const others = async () => JSON.stringify(await Promise.all([Contract, Quota, PaymentAttempt, Lot].map((Model) => Model.find({ companyId: org.companyId }).sort({ _id: 1 }).lean())));
+    const before = await others();
+    six[at('TELEFONO N1')] = 3105551006;
+    const fixed = await upload(XLSX.utils.aoa_to_sheet([header, ...rows]));
+    expect(fixed.sync.units).toHaveLength(1);
+    const applied = await fixed.apply({ mode: 'changes', units: fixed.sync.units.map((u) => ({ key: u.key, token: u.token, decisions: {} })) });
+    expect(applied.body.sync.counts).toMatchObject({ fields: 1, rows: 0, skipped: 0 });
+    expect((await saleOf(6)).client.phone).toBe('3105551006');
+    expect(await others()).toBe(before);
+    expect((await problemsOf())[6] || []).not.toContain('no_phone');
+    WRONG[6] = {};
+    const own = (await auth(request(app).get(url('/import/profile')))).body.profile;
+    expect(own).toMatchObject({ version: 1, sheet: { name: 'MATRIZ' } });
+
+    // Without one of its columns it goes through the wizard like any other file
+    expect((await upload(XLSX.utils.aoa_to_sheet([header, ...rows].map((row) => row.slice(0, -1))))).seen.matches).toBe(false);
+
+    // A plan with a payment of Operix is corrected in its contract, and the file says so
+    const { contract, client, quotas } = await saleOf(2);
+    const attempt = await PaymentAttempt.create({
+      tenantId: org.tenantId, companyId: org.companyId, contractId: contract._id, clientId: client._id, quotas: [{ quotaId: quotas[1]._id, amount: 1 }], amount: 1, banco: 'Banco de prueba', paymentMethod: 'Transferencia',
+      fechaPago: new Date(), status: 'PENDIENTE',
+    });
+    const two = XLSX.read((await download('&problem=no_start_date')).body, { type: 'buffer' });
+    expect(XLSX.utils.sheet_to_json(two.Sheets['Filas por corregir']).map((row) => row['QUÉ CORREGIR'])).toEqual([expect.stringMatching(/1 pago registrado en Operix: el plan de pagos se corrige desde su contrato/)]);
+    await PaymentAttempt.deleteOne({ _id: attempt._id });
+
+    expect((await download('&q=nadie-con-este-nombre')).status).toBe(409);
+    expect((await request(app).get(url('/import-review/rows/file'))).status).toBe(401);
+    // Without the photo of the import there are no rows to give
+    const photos = await ImportSnapshot.find({ companyId: org.companyId }).lean();
+    await ImportSnapshot.deleteMany({ companyId: org.companyId });
+    const without = await download('&level=critical');
+    expect([without.status, JSON.parse(without.body).message]).toEqual([409, expect.stringMatching(/línea base/)]);
+    await ImportSnapshot.insertMany(photos);
+  });
+
   test('a cédula that was missing is written, and the same row corrects its plan', async () => {
     const file = fileWith({ 1: { id: 71001111 }, 2: { id: 71002222, start: '05/02/2026' } });
     const before = [await saleOf(1), await saleOf(2)];
