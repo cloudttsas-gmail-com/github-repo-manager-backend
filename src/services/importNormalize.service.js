@@ -3,7 +3,7 @@ import AppError from '../utils/AppError.js';
 import { METHOD_HEADER, ROW_NUMBER_HEADER } from '../data/portfolioFields.js';
 import { plain } from '../utils/portfolioSheet.js';
 import { knownValue } from '../utils/importListValues.js';
-import { readWorkbook, showCell } from './importInspect.service.js';
+import { findSheetName, readWorkbook, showCell } from './importInspect.service.js';
 import { PROBLEM_TEXTS, CLEANING_LABELS } from '../data/importProblems.js';
 
 /**
@@ -136,7 +136,7 @@ const money = (value) => `$ ${Math.round(value).toLocaleString('es-CO')}`;
  */
 const readSheet = (buffer, profile) => {
   const workbook = readWorkbook(buffer);
-  const sheet = workbook.Sheets[profile.sheet.name];
+  const sheet = workbook.Sheets[findSheetName(workbook.SheetNames, profile.sheet.name)];
   if (!sheet || !sheet['!ref']) throw new AppError(`La hoja «${profile.sheet.name}» ya no está en el archivo. Vuelve al paso Archivo.`, 400);
   const range = XLSX.utils.decode_range(sheet['!ref']);
   const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: null, raw: true, blankrows: true });

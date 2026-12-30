@@ -260,6 +260,28 @@ describe('Import wizard: columns, file and profile', () => {
     expect(await ImportSnapshot.countDocuments({ companyId: org.companyId })).toBe(0);
   });
 
+  test('a sheet whose name ends in a space is read in every step, also with a profile saved without it', async () => {
+    await ImportProfile.deleteMany({ companyId: org.companyId });
+    const file = book(HEAD, 'MATRIZ DE PRUEBA ');
+    const read = (await inspect(file)).body;
+    expect(read.sheet).toBe('MATRIZ DE PRUEBA ');
+    const body = profileOf(read);
+    expect((await prepared('/prepare', body, { file })).body.result).toMatchObject({ rowsRead: 4, sales: 4 });
+    expect((await save(body)).body.profile.sheet.name).toBe('MATRIZ DE PRUEBA ');
+    expect((await inspect(file)).body.profile.matches).toBe(true);
+
+    // The profiles saved before lost the space
+    await ImportProfile.updateMany({ companyId: org.companyId }, { $set: { 'sheet.name': 'MATRIZ DE PRUEBA' } });
+    expect((await inspect(file)).body).toMatchObject({ sheet: 'MATRIZ DE PRUEBA ', profile: { matches: true } });
+    const old = await prepared('/prepare', { ...body, sheet: { ...body.sheet, name: 'MATRIZ DE PRUEBA' } }, { file });
+    expect(old.status).toBe(200);
+    // Another name is still another sheet
+    const other = await prepared('/prepare', { ...body, sheet: { ...body.sheet, name: 'MATRIZ' } }, { file });
+    expect([other.status, other.body.message]).toEqual([400, expect.stringMatching(/ya no está en el archivo/)]);
+    await ImportProfile.deleteMany({ companyId: org.companyId });
+    await save(profileOf((await inspect()).body));
+  });
+
   test('a file that does not match what the request says is refused in plain words', async () => {
     const body = profileOf((await inspect()).body);
     const moved = await prepared('/prepare', body, { file: book(['No.', ...HEAD]) });

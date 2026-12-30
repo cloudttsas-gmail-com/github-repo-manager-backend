@@ -4,7 +4,7 @@ import { actorOf } from '../utils/actor.js';
 import { logAudit } from '../utils/auditLogger.js';
 import { portfolioFieldCatalog } from '../data/portfolioFields.js';
 import XLSX from 'xlsx';
-import { inspectWorkbook } from '../services/importInspect.service.js';
+import { findSheetName, inspectWorkbook } from '../services/importInspect.service.js';
 import { normalizeFile, normalizedWorkbook, previewOf } from '../services/importNormalize.service.js';
 import { importPreparedWorkbook } from './import.controller.js';
 import { answerOnce, runAlone } from '../utils/idempotency.js';
@@ -73,7 +73,7 @@ export const inspectImportFile = async (req, res, next) => {
       catalog, sheet: chosen(req.query.sheet) ? String(req.query.sheet) : undefined, headerRow: req.query.headerRow,
     });
     const reviewRows = matchRowsFile(result, catalog);
-    const match = profile && result.sheet === profile.sheet?.name ? matchProfile(profile, result.columns, result.suggestion.repeated) : null;
+    const match = profile?.sheet?.name && result.sheet === findSheetName(result.sheets.map(({ name }) => name), profile.sheet.name) ? matchProfile(profile, result.columns, result.suggestion.repeated) : null;
     res.json({
       success: true,
       file: { name: req.file.originalname, size: req.file.size },
