@@ -24,7 +24,7 @@ const CONFIRM = 'Si está mal, corrígelo en tu archivo. Si está bien, no lo ca
  * happens and what to do. `detail` marks the ones whose detail only has amounts, dates and numbers of
  * quotas: the others name people, so the row and the column are enough.
  */
-const IN_THE_FILE = {
+export const IN_THE_FILE = {
   no_phone: { columns: ['phone1'], what: 'El comprador no tiene un celular válido: no recibe avisos.', todo: 'Escribe su celular de 10 dígitos.' },
   no_id: { columns: ['buyerId'], what: 'El comprador entró sin cédula: no recibe avisos.', todo: 'Escribe su cédula, solo números.' },
   no_value: { columns: ['totalValue'], detail: true, what: 'El contrato entró sin valor.', todo: 'Escribe el valor total del contrato.' },
@@ -53,8 +53,8 @@ const IN_THE_FILE = {
 // A warning of the importer may quote an advisor's cédula
 const WITH_ID = /c[ée]dula/i;
 
-/** Lot → where it is in the last file that brought it: { row, unit, file } */
-const placesOf = async (company) => {
+/** Lot → where it is in the last file that brought it, and its row: { row, unit, file, cells } */
+export const placesOf = async (company) => {
   const propertyType = normalizePropertyType(company.propertyType);
   const [lots, photos] = await Promise.all([
     Lot.find({ tenantId: company.tenantId, companyId: company._id }).select('stage manzana tower floor lotNumber reference nomenclature propertyType unitKey isDeleted').sort({ isDeleted: -1 }).lean(),
@@ -65,7 +65,7 @@ const placesOf = async (company) => {
   photos.forEach(({ cells, row, file }) => {
     const read = readSyncRow(Object.fromEntries(cells), propertyType, row);
     const lot = read && findLot(index, read.unit);
-    if (lot) places.set(String(lot._id), { row, unit: read.label, file });
+    if (lot) places.set(String(lot._id), { row, unit: read.label, file, cells });
   });
   return places;
 };

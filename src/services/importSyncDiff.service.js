@@ -121,7 +121,7 @@ const buyerNameOf = (row) => {
 
 // The importer takes a row without a state as a signed sale. That is not something the file says: an emptied
 // cell must not turn a reservation into a sale
-const STATE_HEADERS = ['ESTADO DEL LOTE', 'CONTRATOS', 'ESTADO CONTRATO', 'ESTADO'];
+export const STATE_HEADERS = ['ESTADO DEL LOTE', 'CONTRATOS', 'ESTADO CONTRATO', 'ESTADO'];
 const withoutState = (row) => isBlank(getValMulti(row, ...STATE_HEADERS));
 const contractStateOf = (row) => plain(parseSaleState(row).contractStatus) || null;
 const lotStateOf = (row) => parseSaleState(row).lotStatus || null;
@@ -219,7 +219,7 @@ const LOT_STATE = {
 
 // ---------------------------------------------------------------- reading the rows
 
-const QUOTA_HEADERS = [['inicial', /^cuota inicial (\d+)$/], ['normal', /^cuota\s*#?\s*(\d+)$/]];
+export const QUOTA_HEADERS = [['inicial', /^cuota inicial (\d+)$/], ['normal', /^cuota\s*#?\s*(\d+)$/]];
 const slotLabel = (slot) => {
   const [type, number] = slot.split(':');
   return type === 'inicial' ? `Cuota inicial ${number}` : `Cuota ${number}`;

@@ -18,6 +18,7 @@ import {
 } from '../services/importAnonymize.service.js';
 import { PERMISSIONS, hasPermission } from '../config/permissions.js';
 import { compareTodo, todoOf, todoWorkbook } from '../services/importTodo.service.js';
+import { matchRowsFile } from '../services/importReviewFile.service.js';
 import { renderTodoPdf } from '../utils/importTodoPdf.js';
 import { clientFormatWorkbook } from '../services/importClientExport.service.js';
 
@@ -71,16 +72,18 @@ export const inspectImportFile = async (req, res, next) => {
     result ||= inspectWorkbook(req.file.buffer, {
       catalog, sheet: chosen(req.query.sheet) ? String(req.query.sheet) : undefined, headerRow: req.query.headerRow,
     });
+    const reviewRows = matchRowsFile(result, catalog);
     const match = profile && result.sheet === profile.sheet?.name ? matchProfile(profile, result.columns, result.suggestion.repeated) : null;
     res.json({
       success: true,
       file: { name: req.file.originalname, size: req.file.size },
       ...result,
-      profile: profile ? {
+      // The rows downloaded from «Revisión de datos» are read as the template, whatever the project's profile says
+      profile: reviewRows || (profile ? {
         version: profile.version, savedAt: profile.createdAt, savedBy: profile.savedBy?.name || '', sheet: profile.sheet,
         values: valuesOf(profile), valueNotes: valueNotesOf(profile), dates: { order: profile.dates?.order || 'dmy' },
         ...(match || { matches: false, missing: [], added: [], extended: [], mapping: null }),
-      } : null,
+      } : null),
     });
   } catch (error) {
     next(error);

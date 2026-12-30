@@ -19,6 +19,7 @@ import {
 } from '../services/importReviewChecks.service.js';
 import { listedIssues, resolveIssue } from '../services/importIssues.service.js';
 import { evaluateForScreens, FORM_KINDS, hasProblem, importReviewRows, rowCounts, rowProblems, ROW_LEVELS } from '../services/importReviewRows.service.js';
+import { reviewRowsWorkbook } from '../services/importReviewFile.service.js';
 import { reviewTodo } from '../services/importReviewTodo.service.js';
 import { todoWorkbook } from '../services/importTodo.service.js';
 import { mergeBuyers, moveContractToBuyer } from '../services/buyerMerge.service.js';
@@ -133,6 +134,16 @@ export const listReviewItems = async (req, res, next) => {
   } catch (error) { next(error); }
 };
 
+/** The rows of a level, and of them the ones that match the problem and the text of the request */
+const filterRows = (rows, { level, problem, q, marked }) => {
+  const search = plain(q || '');
+  const inLevel = rows.filter((row) => marked === '1' || !ROW_LEVELS.includes(level) || row.level === level);
+  const found = inLevel
+    .filter((row) => !problem || hasProblem(row, problem))
+    .filter((row) => !search || [row.name, row.fileBuyer, row.lot, row.idNumber, ...row.issues.map((issue) => issue.message)].some((text) => plain(text || '').includes(search)));
+  return { inLevel, found };
+};
+
 /**
  * GET /api/import-review/rows?level=&problem=&q=&marked=&page=&limit=: everything left to correct in one
  * list, a row per lot. `marked=1` lists what someone said is right or solved.
@@ -144,12 +155,7 @@ export const listReviewRows = async (req, res, next) => {
     const evaluated = await evaluateForScreens(company);
     const left = await importReviewRows(company, { evaluated });
     const rows = marked ? await importReviewRows(company, { evaluated, marked }) : left;
-    const { level, problem } = req.query;
-    const search = plain(req.query.q || '');
-    const inLevel = rows.filter((row) => marked || !ROW_LEVELS.includes(level) || row.level === level);
-    const found = inLevel
-      .filter((row) => !problem || hasProblem(row, problem))
-      .filter((row) => !search || [row.name, row.fileBuyer, row.lot, row.idNumber, ...row.issues.map((issue) => issue.message)].some((text) => plain(text || '').includes(search)));
+    const { inLevel, found } = filterRows(rows, req.query);
     const paging = pageOf(req);
     res.json({
       success: true,
@@ -174,6 +180,27 @@ export const downloadReviewTodo = async (req, res, next) => {
     await logAudit(req, { action: 'IMPORT_FILE_DOWNLOAD', module: 'IMPORT', targetId: company._id, details: { file: name, data: 'pending', points: todo.points } });
     const workbook = todoWorkbook(todo, { project, file: todo.file, date: longDay(new Date()) });
     sendFile(res, name, XLSX_TYPE, XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
+  } catch (error) { next(error); }
+};
+
+/**
+ * GET /api/import-review/rows/file?level=&problem=&q=: the lots the list shows with those filters, as whole
+ * rows to correct in Excel and upload again. An export of buyers' data.
+ */
+export const downloadReviewRows = async (req, res, next) => {
+  try {
+    const company = await loadCompany(req);
+    const { found } = filterRows(await importReviewRows(company), { ...req.query, marked: undefined });
+    if (!found.length) throw new AppError('Ningún lote por corregir coincide con estos filtros.', 409);
+    const { workbook, count, leftOut } = await reviewRowsWorkbook(company, found);
+    if (!count) throw new AppError('Operix no tiene las filas de estos lotes. Corrígelos en Revisión de datos.', 409);
+    const { name } = await fileNameOf(req, 'POR-CORREGIR');
+    const { level, problem } = req.query;
+    await logAudit(req, {
+      action: 'IMPORT_FILE_DOWNLOAD', module: 'IMPORT', targetId: company._id,
+      details: { file: name, data: 'real', rows: count, leftOut: leftOut.length, ...(ROW_LEVELS.includes(level) && { level }), ...(PROBLEMS[problem] && { problem }) },
+    });
+    sendFile(res, name, XLSX_TYPE, XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx', compression: true }));
   } catch (error) { next(error); }
 };
 
