@@ -129,7 +129,7 @@ describe('The import carries what a quota received above its value to the next q
     expect(sum(payments, (p) => p.amount)).toBe(TOTAL + LEFT);
 
     // The export keeps the leftover: what was collected is still what the matrix said
-    const table = await portfolioExportTable({ tenantId: owner.tenantId, companyId: owner.companyId }, { regularColumns: 'all' });
+    const table = await portfolioExportTable({ tenantId: owner.tenantId, companyId: owner.companyId });
     const lot = await Lot.findOne({ companyId: owner.companyId, stage: 'Etapa Exc', lotNumber: '3' });
     const row = table.rows[table.lots.findIndex((l) => String(l?._id) === String(lot._id))];
     expect(row[table.headers.indexOf('RECAUDADO')]).toBe(TOTAL + LEFT);

@@ -44,7 +44,7 @@ const exportLayout = (headers, catalog) => {
  * @returns {{ workbook, units, sales, leftOut }} `leftOut`: what Operix has and the client's format has no place for
  */
 export const clientFormatWorkbook = async (user, { catalog, profile, normalized }) => {
-  const { headers, rows, lots } = await portfolioExportTable(user, { regularColumns: 'all' });
+  const { headers, rows, lots } = await portfolioExportTable(user);
   const layout = exportLayout(headers, catalog);
   const fieldOf = new Map(catalog.fields.map((field) => [field.key, field]));
   const { sheet } = normalized;
