@@ -79,4 +79,14 @@ describe('Company secrets stay on the server', () => {
     expect(account.qrCode).toBe('https://files.test/qr.png');
     expect(account.accountingAccount).toBeUndefined();
   });
+
+  it('the public accounts page shows the logo of the project, and the inmobiliaria\'s only while it has none', async () => {
+    const logoWith = async (logos) => {
+      await Company.updateOne({ _id: owner.companyId }, { $set: logos });
+      return (await request(app).get(`/api/public/accounts/secrets-${stamp}`)).body.data.logo;
+    };
+    expect(await logoWith({ logo: 'data:agency', projectLogo: 'data:project' })).toBe('data:project');
+    expect(await logoWith({ logo: 'data:agency', projectLogo: '' })).toBe('data:agency');
+    expect(await logoWith({ logo: '', projectLogo: '' })).toBe('');
+  });
 });
