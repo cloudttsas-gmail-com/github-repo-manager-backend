@@ -89,6 +89,12 @@ describe('Portfolio export: every quota and the state of each unit', () => {
     expect(rowOf('2')).toMatchObject({ NOMBRE: 'Interesada Ficticia', OBSERVACIONES: 'Vuelve el lunes' });
   });
 
+  it('is compressed, so a big project stays under what the import accepts', async () => {
+    const { body } = await download();
+    // Method of the first entry of the zip: 8 is deflate, 0 is stored
+    expect(body.readUInt16LE(8)).toBe(8);
+  });
+
   it('imports back without losing payments or freeing a held unit', async () => {
     const { body } = await download();
     const again = await auth(request(engine).post(`/api/import/excel?${q()}`)).attach('file', body, 'export-cobranza.xlsx');

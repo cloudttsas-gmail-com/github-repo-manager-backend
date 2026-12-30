@@ -1138,8 +1138,8 @@ export const exportExcel = async (req, res) => {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Datos Exportados');
     
-    // 4. Generate buffer
-    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+    // 4. Generate buffer. Compressed: a big project with long plans would pass the 10 MB the import accepts
+    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx', compression: true });
     
     // 5. Send file with proper headers
     console.log('Enviando respuesta...');
