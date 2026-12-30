@@ -914,12 +914,15 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
 /** What was collected before Operix and reported in Siigo, per year: read by the import, written by the export and the template */
 const SIIGO_HEADERS = ['RECAUDADO SIIGO 2024', 'RECAUDADO SIIGO 2025'];
 
+/** CONTRATOS of a unit that has no contract, in the words the import reads: a held or sold unit is not an available one */
+const STATE_WITHOUT_CONTRACT = { apartado: 'APARTADO', separado: 'APARTADO', vendido: 'FIRMADO' };
+
 /**
  * The portfolio of a project as the rows of the Operix template: one per unit, with the sale in force,
- * its buyer and what was paid on each quota. `regularColumns` is how many CUOTA # columns it has ('all': every quota).
+ * its buyer and what was paid on each quota. It has a CUOTA # column for every quota of the longest plan (at least 30).
  * Used by the export and by the export in the client's own format (importClientExport.service.js).
  */
-export const portfolioExportTable = async ({ tenantId, companyId }, { regularColumns = 30 } = {}) => {
+export const portfolioExportTable = async ({ tenantId, companyId }) => {
   const company = await Company.findById(companyId).select('propertyType');
   const companyPropertyType = normalizePropertyType(company?.propertyType);
   const identityColumns = {
@@ -972,8 +975,8 @@ export const portfolioExportTable = async ({ tenantId, companyId }, { regularCol
   });
   // As many CUOTA INICIAL columns as the contract with the most (at least 3, as before)
   const initialColumns = Math.max(3, ...allQuotas.filter((q) => q.type === 'inicial').map((q) => q.number || 0));
-  // 'all': as many CUOTA # columns as the contract with the most quotas
-  const regularCount = regularColumns === 'all' ? Math.max(30, ...allQuotas.filter((q) => q.type === 'normal').map((q) => q.number || 0)) : regularColumns;
+  // As many CUOTA # columns as the contract with the most quotas: importing the file back keeps every payment
+  const regularCount = allQuotas.reduce((most, q) => (q.type === 'normal' ? Math.max(most, q.number || 0) : most), 30);
   // What a payment left over once its contract was paid stays on the quota it was made for: the file
   // keeps the whole amount, and importing it back leaves the same leftover
   const leftovers = await PaymentAttempt.find({ contractId: { $in: contractIds }, status: 'APROBADO', unappliedAmount: { $gt: 0 } })
@@ -1025,7 +1028,7 @@ export const portfolioExportTable = async ({ tenantId, companyId }, { regularCol
       ...identityValuesOf(lot),
       contract ? formatDate(contract.contractDate) : '',
       emptyIfZero(lot.area),
-      contract ? (contract.status || 'FIRMADO') : 'DISPONIBLE', // CONTRATOS
+      contract ? (contract.status || 'FIRMADO') : (STATE_WITHOUT_CONTRACT[lot.status] || 'DISPONIBLE'), // CONTRATOS
       contract ? ({ firmado: 'Si', sin_firmar: 'No' }[contract.legalStatus] || '') : '', // CONTRATO FIRMADO
       contract ? emptyIfEmpty(contract.appendix) : '',
       contract ? emptyIfEmpty(contract.negotiation) : '',
@@ -1061,7 +1064,7 @@ export const portfolioExportTable = async ({ tenantId, companyId }, { regularCol
     rowArr.push(emptyIfZero(totalInitialPaid)); // CUOTA INICIAL CONSOLIDADA
     rowArr.push(''); // METODO DE PAGO (Consolidado)
 
-    // Add Regular Quotas (#1 to #30) with METODO DE PAGO
+    // Add Regular Quotas (1 to N) with METODO DE PAGO
     for (let j = 1; j <= regularCount; j++) {
       const q = regularQuotas.find((rq) => rq.number === j);
       rowArr.push(emptyIfZero(paidOf(q)));
