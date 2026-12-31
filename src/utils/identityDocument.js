@@ -27,8 +27,8 @@ const plainWords = (value) => String(value ?? '').normalize('NFD').replace(/[\u0
 // separator: «CE123456» can be the number of a passport
 const WORDS = [
   ['PASAPORTE', 'PASAPORTE|PASSPORT', ''],
-  ['CE', 'CEDULA DE EXTRANJERIA', ''],
-  ['CC', 'CEDULA DE CIUDADANIA|CEDULA', ''],
+  ['CE', 'CEDULA (?:DE )?EXTRANJERIA', ''],
+  ['CC', 'CEDULA (?:DE )?CIUDADANIA|CEDULA', ''],
   ['TI', 'TARJETA DE IDENTIDAD', ''],
   ['PPT', 'PERMISO (?:POR|DE) PROTECCION TEMPORAL', ''],
   ['DOC_EXTRANJERO', 'DOCUMENTO EXTRANJERO|DOC\\.? EXTRANJERO', ''],
@@ -46,7 +46,11 @@ const AFFIXES = WORDS.flatMap(([type, words, times]) => {
     [type, new RegExp(`^\\(?(?:${words})${gap}${NUMBER_WORD}`)],
     [type, new RegExp(`${gap}(?:${words})\\)?\\.?$`)],
   ];
-});
+}).concat([
+  // Written together, only when it cannot be the number of a passport («CC123456» can)
+  ['NIT', /^NIT(?=\d)/],
+  ['CC', /^CC(?=\d{7,10}$)/],
+]);
 
 /** The text without the type written in it: { text, type } */
 const splitType = (raw) => {
@@ -59,20 +63,27 @@ const splitType = (raw) => {
 };
 
 const hasLetters = (text) => /[A-Z]/i.test(text);
+const compact = (text) => text.replace(/[\s.,]/g, '');
+/** Whether the text is the number of one document, and not two of them or a note («52345678 de Bogotá») */
+const isOneNumber = (text) => {
+  const number = compact(text);
+  return hasLetters(number) ? /^[A-Z0-9/-]{2,15}$/.test(number) && !/[A-Z]{4}/.test(number) : /^\d{1,12}(-\d)?$/.test(number);
+};
 
-/** The number as it is kept: without the type; only digits, or in capitals and without spaces */
+/** The number as it is kept: without the type, dots or spaces, in capitals. What is not one number stays as it was written */
 export const cleanDocumentNumber = (raw) => {
   const original = String(raw ?? '').trim();
   if (!original || isPlaceholderId(original) || !/\d/.test(original)) return original;
   const { text } = splitType(original);
-  return hasLetters(text) ? text.replace(/\s/g, '') : text.replace(/[\s.,]/g, '');
+  return isOneNumber(text) ? compact(text) : original;
 };
 
-/** The type a number has when nobody says it: with letters, a passport; otherwise, a cédula */
+/** The type a number has when nobody says it: with letters, a passport; otherwise, a cédula. null when it is not one number */
 export const inferDocumentType = (raw) => {
   const original = String(raw ?? '').trim();
   if (!/\d/.test(original) || isPlaceholderId(original)) return null;
   const { text, type } = splitType(original);
+  if (!isOneNumber(text)) return null;
   const letters = hasLetters(text);
   if (type && !(letters && typeOf(type).digits)) return type;
   return letters ? 'PASAPORTE' : DEFAULT_DOCUMENT_TYPE;
@@ -96,7 +107,7 @@ export const readDocument = (rawNumber, rawType) => {
   const idNumber = cleanDocumentNumber(rawNumber);
   const inferred = inferDocumentType(rawNumber);
   const given = parseDocumentType(rawType);
-  const possible = given && inferred && !(typeOf(given).digits && hasLetters(idNumber));
+  const possible = given && /\d/.test(idNumber) && !isPlaceholderId(idNumber) && !(typeOf(given).digits && hasLetters(idNumber));
   return { documentType: possible ? given : inferred, idNumber };
 };
 
@@ -143,6 +154,12 @@ export const legalDocumentName = (person) => (typeOf(documentTypeOf(person)) || 
 export const signatureDocumentName = (person) => {
   const type = typeOf(documentTypeOf(person)) || typeOf(DEFAULT_DOCUMENT_TYPE);
   return { CC: 'C.C.', CE: 'C.E.', TI: 'T.I.', PPT: 'P.P.T.', NIT: 'N.I.T.' }[type.value] || type.label;
+};
+
+/** Of the records found with documentSpellings, the one written exactly as the person typed it, or the first */
+export const exactFirst = (records, raw, field = 'idNumber') => {
+  const typed = String(raw ?? '').trim();
+  return records.find((record) => record[field] === typed) || records[0] || null;
 };
 
 /** What a person may type for the same document: as it is and as it is kept */

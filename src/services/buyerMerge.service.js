@@ -14,7 +14,7 @@ import User from '../models/User.js';
 import UserCompany from '../models/UserCompany.js';
 import VerificationToken from '../models/VerificationToken.js';
 import AppError from '../utils/AppError.js';
-import { documentProblem, documentSpellings } from '../utils/identityDocument.js';
+import { documentProblem, documentSpellings, exactFirst } from '../utils/identityDocument.js';
 import { assertContractOpen } from './contractTermination.service.js';
 
 /**
@@ -67,7 +67,7 @@ export const moveContractToBuyer = async ({ tenantId, companyId, contractId, cli
     const documentType = text(buyer.documentType) || undefined;
     const problem = documentProblem(idNumber, documentType);
     if (problem) throw new AppError(problem, 400);
-    target = await Client.findOne({ idNumber: { $in: documentSpellings(idNumber) }, ...scope }).session(session);
+    target = exactFirst(await Client.find({ idNumber: { $in: documentSpellings(idNumber) }, ...scope }).session(session), idNumber);
     if (!target) {
       [target] = await Client.create([{
         ...scope, name, documentType, idNumber, phone: text(buyer.phone) || undefined, email: text(buyer.email) || undefined, createdBy: userId,

@@ -1,5 +1,7 @@
 import UserAccount from '../models/UserAccount.js';
 import User from '../models/User.js';
+import { DataMigrationChange } from '../models/DataMigration.js';
+import { cleanDocumentNumber } from './identityDocument.js';
 import { isTeamAccount, opensAnotherTenant } from './sharedAccount.js';
 
 // A buyer without an email gets `<document>@portal.com` because the account needs one, and a team
@@ -13,6 +15,22 @@ export const isPlaceholderEmail = (email) => PLACEHOLDER_EMAIL.test(String(email
 export const visibleEmail = (email) => (isPlaceholderEmail(email) ? '' : email || '');
 
 export const MIN_PORTAL_PASSWORD = 8;
+
+/**
+ * Whether the password opens the account. The first password of a buyer is their document, and it was
+ * saved as the document was written then («52.345.678»): their own document opens it in any spelling.
+ */
+export const passwordMatches = async (account, password) => {
+  if (await account.comparePassword(password)) return true;
+  const own = account.documentoIdentidad;
+  const clean = cleanDocumentNumber(password);
+  if (!own || !clean || clean !== cleanDocumentNumber(own)) return false;
+  const before = await DataMigrationChange.find({ field: 'idNumber', to: clean }).distinct('from');
+  for (const spelling of new Set([clean, own, ...before.slice(0, 5)])) {
+    if (await account.comparePassword(spelling)) return true;
+  }
+  return false;
+};
 
 /**
  * After the team edits a buyer (or the buyer confirms their data), the account the buyer signs

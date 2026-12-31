@@ -126,7 +126,7 @@ export const applyRowFix = (rowData, fields) => {
 export const completeFromProject = async (fields, { companyId, lotId }) => {
   const contract = lotId && await Contract.findOne({ companyId, lot: lotId, status: { $ne: 'TERMINADO' } }).populate('client', 'name idNumber').lean();
   // Importing a row replaces the quotas of its contract: never over a sale that is already running
-  if (contract && (TERMINABLE_STATUSES.includes(contract.status) || contract.client?.idNumber !== fields.idNumber)) {
+  if (contract && (TERMINABLE_STATUSES.includes(contract.status) || cleanDocumentNumber(contract.client?.idNumber) !== fields.idNumber)) {
     throw new AppError(`Este lote ya tiene un contrato a nombre de ${contract.client?.name || 'otro comprador'}. Corrígelo desde ese contrato.`, 409);
   }
   if (!fields.idNumber) return [];
@@ -135,7 +135,7 @@ export const completeFromProject = async (fields, { companyId, lotId }) => {
   if (!couldBeSamePerson(buyer.name, fields.name)) {
     throw new AppError(`El documento ${fields.idNumber} ya es de ${buyer.name} en este proyecto. Revisa el número o el nombre.`, 409);
   }
-  const kept = { name: buyer.name, phone: fields.phone || buyer.phone || null, email: fields.email || buyer.email || null };
+  const kept = { name: buyer.name, documentType: buyer.documentType || fields.documentType, phone: fields.phone || buyer.phone || null, email: fields.email || buyer.email || null };
   Object.assign(fields, kept);
   const second = (buyer.phones || []).find((phone) => phone !== kept.phone);
   return [['TELEFONO N2', second], ['DIRECCION', buyer.address], ['LUGAR DE EXPEDICIÓN', buyer.expeditionPlace], ['COMPORTAMIENTO CLIENTE', buyer.behavior]]

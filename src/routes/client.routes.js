@@ -559,11 +559,15 @@ router.put('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_EDIT)
     }
     // Only a new document is checked: an old one that is not right never blocks a change of phone
     const chosen = req.body.documentType || undefined;
-    const idNumber = req.body.idNumber === undefined ? undefined : cleanDocumentNumber(req.body.idNumber);
+    const sent = req.body.idNumber === undefined ? undefined : String(req.body.idNumber ?? '').trim();
+    const idNumber = sent === undefined || sent === previous.idNumber ? undefined : cleanDocumentNumber(sent);
     const documentChanged = (idNumber !== undefined && idNumber !== previous.idNumber) || (chosen && chosen !== previous.documentType);
     if (documentChanged) {
       const problem = documentProblem(idNumber ?? previous.idNumber, chosen);
       if (problem) return res.status(400).json({ success: false, message: problem });
+    }
+    if (idNumber && idNumber !== previous.idNumber && await Client.exists({ idNumber, tenantId, companyId, _id: { $ne: id } })) {
+      return res.status(400).json({ success: false, message: 'Ya existe un cliente con este documento' });
     }
     const documentType = documentChanged ? documentTypeAfter(previous, idNumber ?? previous.idNumber, chosen) : previous.documentType;
     const client = await Client.findOneAndUpdate(

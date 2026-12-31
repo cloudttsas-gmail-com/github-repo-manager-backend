@@ -260,6 +260,7 @@ const signatureSchema = new mongoose.Schema({
     type: [{
       role: { type: String, enum: ['comprador', 'representante_legal'] },
       name: String,
+      documentType: String,
       documentNumber: String,
       email: String,
       phone: String,

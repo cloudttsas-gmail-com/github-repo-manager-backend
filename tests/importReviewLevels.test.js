@@ -77,7 +77,7 @@ describe('Review of imported data by levels', () => {
     seq += 1;
     const base = { tenantId: org.tenantId, companyId: project._id };
     const owner = buyer || await Client.create({
-      ...base, name: `Persona ${stamp.toString(36)} ${seq.toString(36)}x`, idNumber: `${stamp}${seq}`, phone: `31${String(stamp).slice(-5)}${String(seq).padStart(3, '0')}`, email: `p${seq}@importlevels.test`, ...client,
+      ...base, name: `Persona ${stamp.toString(36)} ${seq.toString(36)}x`, idNumber: `1${String(stamp).slice(-6)}${String(seq).padStart(3, '0')}`, phone: `31${String(stamp).slice(-5)}${String(seq).padStart(3, '0')}`, email: `p${seq}@importlevels.test`, ...client,
     });
     const unit = await Lot.create({ ...base, lotNumber: String(seq), manzana: 'L', status: 'vendido', ...lot });
     const total = quotas.reduce((sum, q) => sum + q[2], 0);

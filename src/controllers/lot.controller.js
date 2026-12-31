@@ -18,7 +18,7 @@ import { escapeRegex } from '../utils/regex.js';
 import { lotTerminationHistory, lotsWithTerminations } from '../services/contractTermination.service.js';
 import { lotTransferHistory } from '../services/lotTransfer.service.js';
 import { stackForLog } from '../utils/logPrivacy.js';
-import { documentProblem, documentSpellings } from '../utils/identityDocument.js';
+import { documentProblem, documentSpellings, exactFirst } from '../utils/identityDocument.js';
 
 // What a sale or a reservation may set on a new buyer: contact data only, never consent, verification
 // flags or ownership fields
@@ -897,7 +897,7 @@ export const sellLot = async (req, res, next) => {
       if (problem) return res.status(400).json({ success: false, message: problem });
       // Avoid creating duplicate clients if one with same ID number already exists
       if (clientData.idNumber) {
-        client = await Client.findOne({ idNumber: { $in: documentSpellings(clientData.idNumber) }, tenantId, companyId });
+        client = exactFirst(await Client.find({ idNumber: { $in: documentSpellings(clientData.idNumber) }, tenantId, companyId }), clientData.idNumber);
       }
       
       if (!client) {
@@ -1191,7 +1191,7 @@ export const reserveLot = async (req, res, next) => {
       const problem = documentProblem(clientData.idNumber, clientData.documentType);
       if (problem) return res.status(400).json({ success: false, message: problem });
       if (clientData.idNumber) {
-        client = await Client.findOne({ idNumber: { $in: documentSpellings(clientData.idNumber) }, tenantId, companyId });
+        client = exactFirst(await Client.find({ idNumber: { $in: documentSpellings(clientData.idNumber) }, tenantId, companyId }), clientData.idNumber);
       }
       if (!client) {
         client = await Client.create({ ...buyerFields(clientData), tenantId, companyId });

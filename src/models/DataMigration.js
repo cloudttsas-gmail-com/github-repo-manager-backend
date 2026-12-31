@@ -24,6 +24,7 @@ const dataMigrationChangeSchema = new mongoose.Schema({
   from: mongoose.Schema.Types.Mixed,
   to: mongoose.Schema.Types.Mixed,
 }, { timestamps: true });
+dataMigrationChangeSchema.index({ field: 1, to: 1 });
 
 export const DataMigrationChange = mongoose.model('DataMigrationChange', dataMigrationChangeSchema);
 export default mongoose.model('DataMigration', dataMigrationSchema);

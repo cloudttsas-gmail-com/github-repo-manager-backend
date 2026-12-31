@@ -74,7 +74,7 @@ const correctBuyer = async (req, { clientId, idNumber, documentType, units }) =>
   const owners = [];
   for (const unit of units) {
     const { contract, from, to, created } = await moveContractToBuyer({
-      ...scope, userId, contractId: unit.ids.contract, buyer: { name: unit.next.buyerName || client.name, documentType, idNumber },
+      ...scope, userId, contractId: unit.ids.contract, buyer: { name: unit.next.buyerName || client.name, documentType: unit.sameBuyer ? documentTypeAfter(client, idNumber, documentType) : documentType, idNumber },
     });
     if (created) await Client.updateOne({ _id: to._id, ...scope }, { $set: withValue(contactOf(client, unit.sameBuyer, unit.next)) });
     else if (unit.sameBuyer) await keepOptOuts(scope, to._id, client);
