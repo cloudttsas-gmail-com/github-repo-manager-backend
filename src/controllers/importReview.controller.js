@@ -15,7 +15,7 @@ import {
   ACTIVATION_MODES, importReviewOverdue, importReviewPreview, pauseAgain, resumeImportReview, setActivationMode,
 } from '../services/importReview.service.js';
 import {
-  evaluateImportReview, isUnderReview, PROBLEMS, reviewCounts, REVIEW_LEVELS,
+  evaluateImportReview, isUnderReview, PROBLEMS, canBeMarked, reviewCounts, REVIEW_LEVELS,
 } from '../services/importReviewChecks.service.js';
 import { listedIssues, resolveIssue } from '../services/importIssues.service.js';
 import { evaluateForScreens, FORM_KINDS, hasProblem, importReviewRows, rowCounts, rowProblems, ROW_LEVELS } from '../services/importReviewRows.service.js';
@@ -266,7 +266,7 @@ export const markAsRight = async (req, res, next) => {
     const { contractId, problem } = req.body || {};
     const note = noteOf(req);
     if (!PROBLEMS[problem]) throw new AppError('Ese aviso no existe', 400);
-    if (PROBLEMS[problem].level !== 'confirm') throw new AppError('Este dato hay que corregirlo: no se puede dejar así', 400);
+    if (!canBeMarked(problem)) throw new AppError('Este dato hay que corregirlo: no se puede dejar así', 400);
     const rows = isUnderReview(company.importReview)
       ? await evaluateImportReview(company, { contractIds: [idOf(contractId, 'Contrato no encontrado')] }) : new Map();
     const found = rows.get(String(contractId))?.problems.find((p) => p.key === problem && !p.mark);

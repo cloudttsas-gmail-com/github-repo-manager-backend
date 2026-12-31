@@ -186,6 +186,13 @@ describe('Document type of the buyer', () => {
     const flagged = [...review.values()].filter((row) => row.problems.some((p) => p.key === 'document_type'));
     expect(flagged.map((row) => [row.idNumber, row.held])).toEqual([[`733${tail}`, false]]);
 
+    // «Está bien así» settles it
+    const { contractId } = flagged[0];
+    await Company.updateOne({ _id: company._id }, { $set: { 'importReview.pausedAt': new Date() } });
+    expect((await auth(request(app).post(url('/import-review/marks'))).send({ contractId, problem: 'document_type', note: 'Es su cédula' })).status).toBe(200);
+    const settled = await evaluateImportReview({ _id: company._id, tenantId: company.tenantId, importReview: { pausedAt: new Date() } });
+    expect(settled.get(contractId).problems.find((p) => p.key === 'document_type').mark.note).toBe('Es su cédula');
+
     // A type written later is one change; without the column it stays
     const typed = [...rows.slice(0, 4), unitRow(5, `733${tail}`, 'Pasaporte')];
     const diff = await applyAll(typed);
