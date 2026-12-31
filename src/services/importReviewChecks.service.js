@@ -49,6 +49,8 @@ export const PROBLEMS = {
   document_type: { level: 'complete', scope: 'client', label: 'Tipo de documento por confirmar' },
   no_email: { level: 'complete', scope: 'client', label: 'Sin correo' },
 };
+/** A figure someone can say is right as it is */
+export const canBeMarked = (key) => PROBLEMS[key].level === 'confirm' || key === 'document_type';
 export const REVIEW_LEVELS = ['critical', 'confirm', 'complete'];
 
 const ROUNDING = 1000;
@@ -300,7 +302,7 @@ export const evaluateImportReview = async (company, { contractIds, clientIds } =
     ].map((problem) => {
       const { level, scope: reach, label } = PROBLEMS[problem.key];
       const fingerprint = hash([problem.key, ...problem.fingerprint]);
-      const mark = level === 'confirm' ? markOf.get(`${problem.key}:${fingerprint}`) : null;
+      const mark = canBeMarked(problem.key) ? markOf.get(`${problem.key}:${fingerprint}`) : null;
       return {
         ...problem, label, level, scope: reach, fingerprint, ...(mark && { mark: { id: String(mark._id), note: mark.note, by: mark.by?.name || '', at: mark.updatedAt } }),
       };
