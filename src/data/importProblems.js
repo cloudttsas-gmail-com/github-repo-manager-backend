@@ -24,7 +24,7 @@ export const PROBLEM_TEXTS = {
   paidNotDue: problem('confirm', 'Cuotas pagadas que todavía no vencen', 'Con esa fecha de inicio, tres o más cuotas pagadas vencen después de hoy. Operix registra cada pago en la fecha de su cuota, o sea, en el futuro.', 'Confirma FECHA INICIO CUOTAS; suele ser el año.'),
   idWithTwoNames: problem('confirm', 'Una cédula con dos nombres', 'La misma cédula aparece con nombres distintos. Operix los une en un solo comprador.', 'Confirma de quién es la cédula.'),
   nameWithTwoIds: problem('confirm', 'Un nombre con dos cédulas', 'El mismo nombre aparece con cédulas distintas. Operix crea dos compradores.', 'Confirma la cédula correcta.'),
-  idLetters: problem('confirm', 'Cédula con letras', 'El documento trae letras. Se copia como está.', 'Confirma el tipo y el número de documento.'),
+  idLetters: problem('confirm', 'Documento con letras', 'El documento trae letras: el comprador entra con pasaporte, salvo que la columna TIPO DE DOCUMENTO diga otro tipo.', 'Confirma el tipo y el número de documento.'),
   phoneText: problem('confirm', 'Teléfono con texto', 'La celda del teléfono trae algo más que un número. Se copia como está y los mensajes no le llegarán.', 'Deja solo el número del celular.'),
   phoneLength: problem('confirm', 'Teléfono con un largo poco común', 'El número no tiene 10 dígitos. Pueden ser dos números juntos o faltarle uno.', 'Confirma el número.'),
   dateYear: problem('complete', 'Fecha con un año imposible', 'El año está fuera de 2000 a 2100. La fecha queda vacía: no se adivina.', 'Corrige la fecha en tu archivo.'),

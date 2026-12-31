@@ -8,6 +8,7 @@ import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
 import { overdueCutoff, daysLate } from '../utils/businessDays.js';
 import { contractLateInterest } from './lateInterest.service.js';
 import { graceRules } from './businessCalendar.service.js';
+import { documentLabel } from '../utils/identityDocument.js';
 
 /**
  * One account statement for every channel (panel, portal, public page, PDF,
@@ -299,7 +300,7 @@ export const toStatementPdfData = async ({ contract, client, company, summary })
   lotInfo: summary.lotLabel,
   client: {
     name: client?.name || '',
-    idNumber: client?.idNumber || '',
+    idNumber: documentLabel(client),
     phone: client?.phone || '',
     email: client?.email || '',
   },

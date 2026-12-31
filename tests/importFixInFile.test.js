@@ -186,6 +186,12 @@ describe('Correcting an import in the spreadsheet', () => {
     expect(untouched.seen).toMatchObject({ matches: true, reviewRows: true });
     expect(untouched.sync.counts).toMatchObject({ new: 0, changed: 0, careful: 0, same: lots.length });
 
+    // A file given out before the column of the document type existed is still read as it is
+    const older = await upload(XLSX.utils.aoa_to_sheet([header, ...rows].map((row) => row.filter((_, i) => i !== at('TIPO DE DOCUMENTO')))));
+    expect(at('TIPO DE DOCUMENTO')).toBeGreaterThan(0);
+    expect(older.seen).toMatchObject({ matches: true, reviewRows: true });
+    expect(older.sync.counts).toMatchObject({ new: 0, changed: 0, careful: 0, same: lots.length });
+
     // Corrected there, only that lot changes: the ones that are not in the file stay as they were
     const others = async () => JSON.stringify(await Promise.all([Contract, Quota, PaymentAttempt, Lot].map((Model) => Model.find({ companyId: org.companyId }).sort({ _id: 1 }).lean())));
     const before = await others();

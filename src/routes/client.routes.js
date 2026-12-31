@@ -26,6 +26,7 @@ import { LEGAL_STAGES } from '../models/Contract.js';
 import { graceRules } from '../services/businessCalendar.service.js';
 import { errorForLog, stackForLog } from '../utils/logPrivacy.js';
 import { ownerIdOf } from '../utils/actor.js';
+import { cleanDocumentNumber, documentProblem, documentSpellings, documentTypeAfter } from '../utils/identityDocument.js';
 
 const router = express.Router();
 
@@ -74,6 +75,8 @@ const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}
       $or: [
         { name: { $regex: pattern, $options: 'i' } },
         { idNumber: { $regex: pattern, $options: 'i' } },
+        // «52.345.678» or «a 1234567» find the number as it is kept
+        ...(/\d/.test(search) ? [{ idNumber: { $regex: escapeRegex(cleanDocumentNumber(search)), $options: 'i' } }] : []),
         { phone: { $regex: pattern, $options: 'i' } },
       ],
     };
@@ -176,6 +179,7 @@ const buildClientRowsPipeline = async (req, { search = '', behaviorFilter } = {}
       $group: {
         _id: '$_id',
         name: { $first: '$name' },
+        documentType: { $first: '$documentType' },
         idNumber: { $first: '$idNumber' },
         phone: { $first: '$phone' },
         email: { $first: '$email' },
@@ -490,20 +494,23 @@ router.get('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_DETAI
 router.post('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_CREATE), async (req, res) => {
   try {
     const { tenantId, companyId, userId } = req.user;
-    const { name, idNumber, phone, email, address, behavior, password } = req.body;
+    const { name, documentType, idNumber, phone, email, address, behavior, password } = req.body;
 
     if (!name || !idNumber) {
-      return res.status(400).json({ success: false, message: 'Nombre y Cédula son obligatorios' });
+      return res.status(400).json({ success: false, message: 'El nombre y el documento son obligatorios' });
     }
+    const problem = documentProblem(idNumber, documentType);
+    if (problem) return res.status(400).json({ success: false, message: problem });
 
     // Check if client already exists in this company
-    const existing = await Client.findOne({ idNumber, tenantId, companyId });
+    const existing = await Client.findOne({ idNumber: { $in: documentSpellings(idNumber) }, tenantId, companyId });
     if (existing) {
-      return res.status(400).json({ success: false, message: 'Ya existe un cliente con esta cédula' });
+      return res.status(400).json({ success: false, message: 'Ya existe un cliente con este documento' });
     }
 
     const client = await Client.create({
       name,
+      documentType: documentType || undefined,
       idNumber,
       phone,
       email,
@@ -526,7 +533,7 @@ router.post('/', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_CREATE)
       action: 'CREATE_CLIENT',
       module: 'CLIENTS',
       targetId: client._id,
-      details: { name, idNumber, portalAccess: !!(email && password) }
+      details: { name, documentType: client.documentType, idNumber: client.idNumber, portalAccess: !!(email && password) }
     });
 
     // The data-validation token only travels in the message to the buyer
@@ -544,12 +551,24 @@ router.put('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_EDIT)
   try {
     const { tenantId, companyId } = req.user;
     const { id } = req.params;
-    const { name, idNumber, phone, email, address, behavior } = req.body;
+    const { name, phone, email, address, behavior } = req.body;
 
-    const previous = await Client.findOne({ _id: id, tenantId, companyId }).select('email');
+    const previous = await Client.findOne({ _id: id, tenantId, companyId }).select('email documentType idNumber');
+    if (!previous) {
+      return res.status(404).json({ success: false, message: 'Cliente no encontrado' });
+    }
+    // Only a new document is checked: an old one that is not right never blocks a change of phone
+    const chosen = req.body.documentType || undefined;
+    const idNumber = req.body.idNumber === undefined ? undefined : cleanDocumentNumber(req.body.idNumber);
+    const documentChanged = (idNumber !== undefined && idNumber !== previous.idNumber) || (chosen && chosen !== previous.documentType);
+    if (documentChanged) {
+      const problem = documentProblem(idNumber ?? previous.idNumber, chosen);
+      if (problem) return res.status(400).json({ success: false, message: problem });
+    }
+    const documentType = documentChanged ? documentTypeAfter(previous, idNumber ?? previous.idNumber, chosen) : previous.documentType;
     const client = await Client.findOneAndUpdate(
       { _id: id, tenantId, companyId },
-      { name, idNumber, phone, email, address, behavior },
+      { name, documentType, idNumber, phone, email, address, behavior },
       { new: true, runValidators: true }
     );
 
@@ -570,7 +589,7 @@ router.put('/:id', companyMiddleware, checkPermission(PERMISSIONS.CLIENTES_EDIT)
       action: 'UPDATE_CLIENT',
       module: 'CLIENTS',
       targetId: client._id,
-      details: { name, idNumber }
+      details: { name, documentType: client.documentType, idNumber: client.idNumber }
     });
 
     res.json({ success: true, data: client, portalAccess });

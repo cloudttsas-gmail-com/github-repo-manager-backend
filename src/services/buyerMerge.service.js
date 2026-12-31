@@ -14,6 +14,7 @@ import User from '../models/User.js';
 import UserCompany from '../models/UserCompany.js';
 import VerificationToken from '../models/VerificationToken.js';
 import AppError from '../utils/AppError.js';
+import { documentProblem, documentSpellings } from '../utils/identityDocument.js';
 import { assertContractOpen } from './contractTermination.service.js';
 
 /**
@@ -46,7 +47,7 @@ const text = (value) => (typeof value === 'string' || typeof value === 'number' 
 
 /**
  * Moves a contract, with its payments and notices, to another buyer of the project: `clientId`, or
- * `buyer` ({ name, idNumber, phone, email }), which is created unless its cédula already exists.
+ * `buyer` ({ name, documentType, idNumber, phone, email }), which is created unless its document already exists.
  * Returns { contract, from, to, created }.
  */
 export const moveContractToBuyer = async ({ tenantId, companyId, contractId, clientId, buyer, userId }) => inTransaction(async (session) => {
@@ -62,11 +63,14 @@ export const moveContractToBuyer = async ({ tenantId, companyId, contractId, cli
     if (!target) throw new AppError('Comprador no encontrado', 404);
   } else {
     const [name, idNumber] = [text(buyer?.name), text(buyer?.idNumber)];
-    if (!name || !idNumber) throw new AppError('Escribe el nombre y la cédula del comprador', 400);
-    target = await Client.findOne({ idNumber, ...scope }).session(session);
+    if (!name || !idNumber) throw new AppError('Escribe el nombre y el documento del comprador', 400);
+    const documentType = text(buyer.documentType) || undefined;
+    const problem = documentProblem(idNumber, documentType);
+    if (problem) throw new AppError(problem, 400);
+    target = await Client.findOne({ idNumber: { $in: documentSpellings(idNumber) }, ...scope }).session(session);
     if (!target) {
       [target] = await Client.create([{
-        ...scope, name, idNumber, phone: text(buyer.phone) || undefined, email: text(buyer.email) || undefined, createdBy: userId,
+        ...scope, name, documentType, idNumber, phone: text(buyer.phone) || undefined, email: text(buyer.email) || undefined, createdBy: userId,
       }], { session });
       created = true;
     }

@@ -14,6 +14,7 @@ import { plain } from '../utils/portfolioSheet.js';
 import { graceRules } from './businessCalendar.service.js';
 import { mobilePhone } from './campaignAudience.service.js';
 import { money, shortDate } from './whatsappTemplates.service.js';
+import { documentTypeOf } from '../utils/identityDocument.js';
 
 /**
  * What is wrong in the contracts an Excel import brought, and which ones get no automatic message
@@ -45,6 +46,7 @@ export const PROBLEMS = {
   same_payment: { level: 'confirm', scope: 'contract', label: 'El mismo pago en varios lotes' },
   price_gap: { level: 'confirm', scope: 'contract', label: 'Contrato muy distinto del precio de lista' },
   no_advisor: { level: 'complete', scope: 'contract', label: 'Sin asesor' },
+  document_type: { level: 'complete', scope: 'client', label: 'Tipo de documento por confirmar' },
   no_email: { level: 'complete', scope: 'client', label: 'Sin correo' },
 };
 export const REVIEW_LEVELS = ['critical', 'confirm', 'complete'];
@@ -118,7 +120,7 @@ const clientProblems = (client, { byId, byName }) => {
   const digits = idDigits(client.idNumber);
   if (!digits) add('no_id', 'El comprador no tiene cédula', [id]);
   const others = (group) => (group || []).filter((c) => String(c._id) !== id);
-  const related = (list) => list.map((c) => ({ clientId: String(c._id), name: c.name, idNumber: idDigits(c.idNumber) ? c.idNumber : '' }));
+  const related = (list) => list.map((c) => ({ clientId: String(c._id), name: c.name, documentType: documentTypeOf(c), idNumber: idDigits(c.idNumber) ? c.idNumber : '' }));
   const sameId = others(digits && byId.get(digits));
   if (sameId.length) {
     add('same_id', `También la tiene ${sameId.map((c) => c.name).join(', ')}`, [digits, id, ...sameId.map((c) => String(c._id))].sort(), { related: related(sameId) });
@@ -130,6 +132,10 @@ const clientProblems = (client, { byId, byName }) => {
   if (sameName.length) {
     add('same_name', `Puede ser una sola persona con la cédula mal escrita: también está con la ${sameName.map((c) => c.idNumber).join(', ')}`,
       [client, ...sameName].map((c) => `${c._id}:${idDigits(c.idNumber)}`).sort(), { related: related(sameName) });
+  }
+  // Cédulas have up to 8 digits or 10: one of 9 is another document or has a digit missing
+  if (documentTypeOf(client) === 'CC' && /^\d{9}$/.test(digits)) {
+    add('document_type', `${client.idNumber} está como cédula de ciudadanía y tiene 9 números: puede ser un pasaporte, un NIT u otro documento`, [id, digits]);
   }
   if (!String(client.email || '').includes('@')) add('no_email', 'Sin correo', [id]);
   return problems;
@@ -216,7 +222,7 @@ const contractProblems = (contract, { quotas, importedQuotas, importedPaid, repe
 
 /**
  * Checks the imported contracts in force of a project (or only those of `contractIds` / `clientIds`).
- * Returns Map(contractId → { contractId, clientId, name, idNumber, phone, email, lot, lotId, level, held,
+ * Returns Map(contractId → { contractId, clientId, name, documentType, idNumber, phone, email, lot, lotId, level, held,
  * problems: [{ key, label, level, scope, detail, fingerprint, mark?, related?, nameInFile? }] }).
  * `level` is the worst open problem (a marked one no longer counts) and `held` whether it stops the
  * automatic messages. `company` needs `tenantId` and `importReview`.
@@ -232,7 +238,7 @@ export const evaluateImportReview = async (company, { contractIds, clientIds } =
 
   const contracts = await Contract.find(imported)
     .select('client lot totalValue contractDate startDate installmentsCount paymentDay status sellerId commercial importedAt')
-    .populate('client', 'name idNumber phone email')
+    .populate('client', 'name documentType idNumber phone email')
     .populate('lot', 'manzana lotNumber price')
     .sort({ _id: 1 })
     .lean();
@@ -245,7 +251,7 @@ export const evaluateImportReview = async (company, { contractIds, clientIds } =
     Quota.find({ ...scope, contract: { $in: ids } }).select('contract number type value amountPaid dueDate status concept').lean(),
     PaymentAttempt.find({ ...scope, contractId: { $in: ids }, source: 'import', status: 'APROBADO' })
       .select('contractId clientId amount quotaValue fechaPago paymentMethod quotas.quotaId').lean(),
-    Client.find(scope).select('name idNumber').lean(),
+    Client.find(scope).select('name documentType idNumber').lean(),
     ImportIssue.find({ companyId: company._id, kind: ISSUE_KINDS.SHARED_ID, status: 'open', 'contracts.contractId': { $in: ids } }).select('contracts').lean(),
     ImportReviewMark.find({ companyId: company._id }).lean(),
   ]);
@@ -302,6 +308,7 @@ export const evaluateImportReview = async (company, { contractIds, clientIds } =
       contractId: id,
       clientId,
       name: client.name,
+      documentType: documentTypeOf(client),
       idNumber: PLACEHOLDER_ID.test(client.idNumber || '') ? '' : client.idNumber || '',
       phone: client.phone || '',
       email: client.email || '',

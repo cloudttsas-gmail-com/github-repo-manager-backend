@@ -116,7 +116,7 @@ router.get('/call-logs/client/:clientId', protect, teamOnly, requireBusinessType
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
-        .populate('client', 'name idNumber phone'),
+        .populate('client', 'name documentType idNumber phone'),
       CallLog.countDocuments(filter),
     ]);
 

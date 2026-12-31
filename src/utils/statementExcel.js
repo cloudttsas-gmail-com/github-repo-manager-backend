@@ -1,6 +1,7 @@
 import XLSX from 'xlsx';
 import { agencyName } from './agency.js';
 import { bogotaDay, fileDisposition, statementTitle } from '../services/statementSummary.service.js';
+import { documentLabel } from './identityDocument.js';
 
 const day = (date) => (date ? bogotaDay(date) : '');
 
@@ -17,7 +18,7 @@ export const buildStatementWorkbook = ({ contract, client, company, summary, age
     ['Inmobiliaria', agency || ''],
     ['Proyecto', company?.name || ''],
     ['Cliente', client?.name || ''],
-    ['Identificación', client?.idNumber || ''],
+    ['Identificación', documentLabel(client)],
     ['Negociación', summary.negotiation || ''],
     ['Inmueble', summary.lotLabel],
     ['Generado', day(summary.generatedAt)],

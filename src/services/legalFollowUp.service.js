@@ -532,7 +532,7 @@ export const listLegalFollowUp = async ({ tenantId, companyId, user, query = {},
     Contract.countDocuments(filter),
     Contract.find(filter).sort({ 'legalFollowUp.since': -1, _id: -1 }).skip((page - 1) * limit).limit(limit)
       .select('client lot sellerId totalValue status legalFollowUp juridicalRequirement')
-      .populate('client', 'name idNumber')
+      .populate('client', 'name documentType idNumber')
       .populate('lot', 'lotNumber manzana stage tower floor propertyType')
       .lean(),
   ]);

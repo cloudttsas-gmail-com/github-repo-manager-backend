@@ -5,9 +5,10 @@ import AppError from '../utils/AppError.js';
 import { parseExcelDate } from '../utils/date.js';
 import { parseNumStringWithLocalization } from '../utils/math.js';
 import { couldBeSamePerson } from '../utils/personName.js';
-import { normalizeHeader, plain } from '../utils/portfolioSheet.js';
+import { DOCUMENT_TYPE_HEADERS, normalizeHeader, plain } from '../utils/portfolioSheet.js';
 import { TERMINABLE_STATUSES } from './contractTermination.service.js';
 import { bogotaDay } from './statementSummary.service.js';
+import { cleanDocumentNumber, documentProblem, parseDocumentType, readDocument } from '../utils/identityDocument.js';
 
 /**
  * Finishing in Operix a lot whose row of the file did not get in complete: the row as it came is shown
@@ -23,6 +24,7 @@ const TEXT = (value) => String(value).trim() || null;
 const FIELDS = {
   state: { read: (value) => plain(value) || null, headers: ['ESTADO DEL LOTE'] },
   name: { read: TEXT, headers: ['NOMBRE', 'CLIENTE'] },
+  documentType: { read: parseDocumentType, headers: DOCUMENT_TYPE_HEADERS },
   idNumber: { read: TEXT, headers: ['CEDULA'] },
   phone: { read: TEXT, headers: ['TELEFONO N1', 'TELÉFONO N1', 'TELEFONO', 'TELÉFONO'] },
   email: { read: TEXT, headers: ['CORREO ELECTRONICO', 'CORREO ELECTRÓNICO'] },
@@ -44,6 +46,12 @@ export const rowFields = (rowData) => Object.fromEntries(Object.entries(FIELDS).
     .find((value) => value !== undefined && value !== null && value !== '');
   return [key, cell === undefined ? null : read(cell)];
 }));
+
+/** The form of a row with its document as it is kept: the type may be written next to the number */
+export const rowFieldsOf = (rowData) => {
+  const fields = rowFields(rowData);
+  return { ...fields, ...(fields.idNumber && readDocument(fields.idNumber, fields.documentType)) };
+};
 
 /** The row of an issue; an issue without one (a lot that exists) starts with only its lot. */
 export const rowOfIssue = async (issue) => {
@@ -79,9 +87,13 @@ export const parseRowFix = (body = {}, { paid = 0 } = {}) => {
   if (paid > 0 && state !== 'vendido') throw new AppError('Este lote tiene pagos: solo se registran si queda vendido', 400);
   if (state === 'disponible') return { state };
   const write = (key) => (typeof body[key] === 'string' || typeof body[key] === 'number' ? String(body[key]).trim().slice(0, 150) : '');
-  const [name, idNumber] = [write('name'), write('idNumber').replace(/[\s.]/g, '')];
-  if (!name || !idNumber) throw new AppError('Escribe el nombre y la cédula del comprador', 400);
-  const buyer = { state, name, idNumber, phone: write('phone') || null, email: write('email') || null };
+  const [name, idNumber] = [write('name'), cleanDocumentNumber(write('idNumber'))];
+  if (!name || !idNumber) throw new AppError('Escribe el nombre y el documento del comprador', 400);
+  const problem = documentProblem(idNumber, write('documentType') || null);
+  if (problem) throw new AppError(problem, 400);
+  // Without a type, the one the row had still counts only for the number it came with
+  const { documentType } = readDocument(idNumber, write('documentType'));
+  const buyer = { state, name, documentType, idNumber, phone: write('phone') || null, email: write('email') || null };
   const given = (key) => body[key] !== undefined && body[key] !== null && body[key] !== '';
   if (state === 'apartado') {
     return { ...buyer, ...(given('totalValue') && { totalValue: amountOf(body.totalValue, 'el valor del contrato') }), ...(given('contractDate') && { contractDate: dayOf(body.contractDate, 'la fecha del contrato') }) };
@@ -121,7 +133,7 @@ export const completeFromProject = async (fields, { companyId, lotId }) => {
   const buyer = await Client.findOne({ companyId, idNumber: fields.idNumber }).lean();
   if (!buyer) return [];
   if (!couldBeSamePerson(buyer.name, fields.name)) {
-    throw new AppError(`La cédula ${fields.idNumber} ya es de ${buyer.name} en este proyecto. Revisa la cédula o el nombre.`, 409);
+    throw new AppError(`El documento ${fields.idNumber} ya es de ${buyer.name} en este proyecto. Revisa el número o el nombre.`, 409);
   }
   const kept = { name: buyer.name, phone: fields.phone || buyer.phone || null, email: fields.email || buyer.email || null };
   Object.assign(fields, kept);

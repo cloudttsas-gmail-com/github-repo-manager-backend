@@ -230,10 +230,10 @@ const contractDocumentSchema = new mongoose.Schema({
   templateVersionId: { type: mongoose.Schema.Types.ObjectId, ref: 'ContractTemplateVersion' },
   templateVersion: Number,
   templateName: String,
-  // { fieldKey: text } and coBuyers [{ name, idNumber, expeditionPlace, address, phone, email }]
+  // { fieldKey: text } and coBuyers [{ name, documentType, idNumber, expeditionPlace, address, phone, email }]
   fields: { type: mongoose.Schema.Types.Mixed, default: undefined },
   coBuyers: {
-    type: [{ name: String, idNumber: String, expeditionPlace: String, address: String, phone: String, email: String }],
+    type: [{ name: String, documentType: String, idNumber: String, expeditionPlace: String, address: String, phone: String, email: String }],
     default: undefined,
   },
   extraClauses: { type: [contractClauseSchema], default: undefined },

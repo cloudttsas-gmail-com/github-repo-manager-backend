@@ -14,6 +14,7 @@ import {
   stageLabel,
   validateLegalSettings,
 } from '../services/legalFollowUp.service.js';
+import { documentLabel } from '../utils/identityDocument.js';
 
 /** «Alarma: para requerimiento»: settings, evaluation, lists and the manual stage changes. */
 
@@ -116,11 +117,11 @@ export const exportContracts = async (req, res, next) => {
   try {
     const { tenantId, companyId } = req.user;
     const { data } = await listLegalFollowUp({ tenantId, companyId, user: req.user, query: { ...req.query, page: 1, limit: 500 } });
-    const headers = ['INMUEBLE', 'COMPRADOR', 'CEDULA', 'ETAPA JURIDICA', 'DESDE', 'ORIGEN', 'CUOTAS VENCIDAS AL ENTRAR', 'CUOTAS VENCIDAS HOY', 'DIAS DE MORA', 'PROCESO JURIDICO'];
+    const headers = ['INMUEBLE', 'COMPRADOR', 'DOCUMENTO', 'ETAPA JURIDICA', 'DESDE', 'ORIGEN', 'CUOTAS VENCIDAS AL ENTRAR', 'CUOTAS VENCIDAS HOY', 'DIAS DE MORA', 'PROCESO JURIDICO'];
     const rows = data.map((row) => [
       lotLabel(row.lot),
       row.client?.name || '',
-      row.client?.idNumber || '',
+      documentLabel(row.client),
       stageLabel(row.legalFollowUp.stage),
       bogotaDate(row.legalFollowUp.since),
       row.legalFollowUp.triggeredBy === 'auto' ? 'Automático' : 'Manual',

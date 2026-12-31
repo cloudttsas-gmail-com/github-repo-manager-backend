@@ -15,6 +15,7 @@ import { bogotaDay, lotLabel, quotaPaidAmount, quotaPendingAmount } from './stat
 import { terminationInputSchema } from '../validators/contract.validators.js';
 import { differs, loadCompanyClauses, terminationProposal } from './contractClauses.service.js';
 import { buildRefund } from './contractRefund.service.js';
+import { documentTypeOf } from '../utils/identityDocument.js';
 
 /**
  * «Terminar contrato» (desistimiento, incumplimiento or mutuo acuerdo). Spec: planes/2026-12-11-importacion-marbella-terminaciones-asesores.md (1).
@@ -293,6 +294,7 @@ const terminatedRow = (contract) => ({
   _id: String(contract._id),
   clientId: contract.client?._id ? String(contract.client._id) : null,
   clientName: contract.client?.name || '',
+  clientDocumentType: contract.client ? documentTypeOf(contract.client) : null,
   clientIdNumber: contract.client?.idNumber || '',
   lotId: contract.lot?._id ? String(contract.lot._id) : null,
   lotLabel: contract.lot?._id ? lotLabel(contract.lot) : '',
@@ -334,7 +336,7 @@ export const listTerminatedContracts = async ({ tenantId, companyId, user = {}, 
       .sort({ 'termination.date': -1, updatedAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
-      .populate('client', 'name idNumber')
+      .populate('client', 'name documentType idNumber')
       .populate('lot', 'stage manzana lotNumber nomenclature propertyType status')
       .lean(),
   ]);
@@ -350,13 +352,14 @@ export const lotTerminationHistory = async ({ lotId, tenantId, user = {} }) => {
   if (SELLER_ROLES.includes(user.role)) match.sellerId = user.userId;
   const contracts = await Contract.find(match)
     .sort({ 'termination.date': -1 })
-    .populate('client', 'name idNumber')
+    .populate('client', 'name documentType idNumber')
     .select('client lot contractDate totalValue termination sellerId')
     .lean();
   return contracts.map((c) => ({
     _id: String(c._id),
     clientId: c.client?._id ? String(c.client._id) : null,
     clientName: c.client?.name || '',
+    clientDocumentType: c.client ? documentTypeOf(c.client) : null,
     clientIdNumber: c.client?.idNumber || '',
     contractDate: c.contractDate || null,
     totalValue: c.totalValue || 0,

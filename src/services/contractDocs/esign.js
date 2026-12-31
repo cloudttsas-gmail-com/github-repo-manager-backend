@@ -1,4 +1,5 @@
 import AppError from '../../utils/AppError.js';
+import { documentTypeOf } from '../../utils/identityDocument.js';
 
 /**
  * Electronic signature providers. None is connected yet (phase 2 of the contracts plan): the
@@ -33,7 +34,7 @@ export const signatureProvider = (name = process.env.ESIGN_PROVIDER) => {
 
 /** Signers of a contract: each buyer and the agency's legal representative. */
 export const signersOf = ({ buyers = [], tenant = {} }) => [
-  ...buyers.filter((b) => b?.name).map((b) => ({ role: 'comprador', name: b.name, documentNumber: b.idNumber || '', email: b.email || '', phone: b.phone || '', status: 'pendiente' })),
+  ...buyers.filter((b) => b?.name).map((b) => ({ role: 'comprador', name: b.name, documentType: documentTypeOf(b), documentNumber: b.idNumber || '', email: b.email || '', phone: b.phone || '', status: 'pendiente' })),
   ...(tenant.legalRepresentative?.name
     ? [{ role: 'representante_legal', name: tenant.legalRepresentative.name, documentNumber: tenant.legalRepresentative.idNumber || '', email: tenant.email || '', phone: tenant.phone || '', status: 'pendiente' }]
     : []),

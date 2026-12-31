@@ -27,7 +27,7 @@ import { editImportedDates } from '../services/importedContractDates.service.js'
 import { evaluateContractLegalFollowUp } from '../services/legalFollowUp.service.js';
 import { kickNotices, planProjectReminders } from '../services/automaticNotices.service.js';
 import { kickCampaigns } from '../services/campaignSender.service.js';
-import { applyRowFix, completeFromProject, parseRowFix, rowFields, rowOfIssue } from '../services/importRowFix.service.js';
+import { applyRowFix, completeFromProject, parseRowFix, rowFieldsOf, rowOfIssue } from '../services/importRowFix.service.js';
 import { importCorrectedRow } from './import.controller.js';
 import { fileNameOf, longDay, sendFile, XLSX_TYPE } from './importWizard.controller.js';
 
@@ -315,7 +315,7 @@ export const listIssues = async (req, res, next) => {
     const contractOf = new Map(contracts.map((contract) => [String(contract.lot), contract]));
     // Without a contract, the buyer the file had: the form of the lot starts with it
     const rowsLeftOut = await ImportIssue.find({ _id: { $in: shown.map((issue) => issue._id) }, rowData: { $exists: true } }).select('rowData').lean();
-    const fileBuyerOf = new Map(rowsLeftOut.map((issue) => [String(issue._id), rowFields(issue.rowData).name]));
+    const fileBuyerOf = new Map(rowsLeftOut.map((issue) => [String(issue._id), rowFieldsOf(issue.rowData).name]));
     res.json({
       success: true,
       data: shown.map((issue) => {
@@ -355,12 +355,12 @@ export const getIssue = async (req, res, next) => {
     if (!issue) throw new AppError('Este aviso ya estaba resuelto', 409);
     const rowData = await rowOfIssue(issue);
     if (!rowData) throw new AppError('Este aviso no guarda los datos del lote: créalo desde Lotes', 409);
-    res.json({ success: true, data: { id: String(issue._id), lot: issue.lot, message: issue.message, paid: paidInRow(Object.fromEntries(rowData)), fields: rowFields(rowData) } });
+    res.json({ success: true, data: { id: String(issue._id), lot: issue.lot, message: issue.message, paid: paidInRow(Object.fromEntries(rowData)), fields: rowFieldsOf(rowData) } });
   } catch (error) { next(error); }
 };
 
 /**
- * POST /api/import-review/issues/:id/fix { state, name, idNumber, phone, email, contractDate, totalValue,
+ * POST /api/import-review/issues/:id/fix { state, name, documentType, idNumber, phone, email, contractDate, totalValue,
  * installmentsCount, installmentValue, startDate, paymentDay }: finishes a lot that did not get in
  * complete. Its row is imported again with these data, so its payments, advisor and notes come too; the
  * contract then goes through the same checks as the others.
@@ -406,7 +406,7 @@ export const fixIssue = async (req, res, next) => {
 
 // ---------------------------------------------------------------- fixes
 
-/** PUT /api/import-review/contracts/:id/buyer { clientId } or { buyer: { name, idNumber, phone, email } } */
+/** PUT /api/import-review/contracts/:id/buyer { clientId } or { buyer: { name, documentType, idNumber, phone, email } } */
 export const changeContractBuyer = async (req, res, next) => {
   try {
     const { tenantId, companyId, userId } = req.user;

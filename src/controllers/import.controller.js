@@ -29,13 +29,14 @@ import { buildUnitKey, buildNomenclature, missingIdentityFields, normalizeProper
 import { parseNumStringWithLocalization } from '../utils/math.js';
 import { parseExcelDate, excelDateSerial, EXCEL_DATE_FORMAT } from '../utils/date.js';
 import {
-  getVal, getValMulti, hasColumn, isBlank, normalizeHeader, paidInRow, parseBehavior, parseIdentity, parsePazYSalvo, plain, yesNo, buildLotIndex, findLot, portfolioSheetName,
+  buyerDocumentOf, getVal, getValMulti, hasColumn, isBlank, normalizeHeader, paidInRow, parseBehavior, parseIdentity, parsePazYSalvo, plain, yesNo, buildLotIndex, findLot, portfolioSheetName,
 } from '../utils/portfolioSheet.js';
 import {
   applyColumnUpdate, columnCatalog, parseColumnUpdateOptions, planColumnUpdate, planResponse,
 } from '../services/columnUpdate.service.js';
 import { errorForLog, stackForLog } from '../utils/logPrivacy.js';
 import { spreadOverpayments } from '../services/importOverpayment.service.js';
+import { cleanDocumentNumber, documentTypeName } from '../utils/identityDocument.js';
 
 const quotaSlot = (q) => `${q.contract}|${q.type}|${q.number}`;
 
@@ -524,7 +525,9 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
   const clientByCedula = new Map();
   const clientByExcelId = new Map();
   existingClients.forEach((c) => {
-    if (c.idNumber) clientByCedula.set(c.idNumber, c);
+    // Two buyers that only differ in how the number is written keep their own record
+    const cedula = cleanDocumentNumber(c.idNumber);
+    if (cedula && (!clientByCedula.has(cedula) || c.idNumber === cedula)) clientByCedula.set(cedula, c);
     if (c.excelRowId) clientByExcelId.set(c.excelRowId.toString(), c);
   });
 
@@ -618,7 +621,7 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
     const excelRowId = getValMulti(row, 'No.', '#') || rowNum;
 
     try {
-      const realCedula = getValMulti(row, 'CEDULA')?.toString().trim() || undefined;
+      const { idNumber: realCedula, documentType, written: writtenType } = buyerDocumentOf(row);
       // New format uses 'NOMBRE', old format uses 'CLIENTE'
       const clienteNombre = getValMulti(row, 'CLIENTE', 'NOMBRE')?.toString().trim();
 
@@ -722,6 +725,8 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
       const clientData = {
         name: effectiveName,
         idNumber: cedula,
+        // A file that does not say the type never changes the one the buyer has
+        ...(writtenType && { documentType: writtenType }),
         ...clientDataOf(row),
         excelRowId,
         tenantId,
@@ -730,7 +735,7 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
 
       if (!client) {
         const newId = new mongoose.Types.ObjectId();
-        client = { ...clientData, _id: newId };
+        client = { ...clientData, ...(documentType && { documentType }), _id: newId };
         if (cedula) clientByCedula.set(cedula, client);
         clientByExcelId.set(excelRowId.toString(), client);
         clientOps.push({ insertOne: { document: client } });
@@ -941,7 +946,7 @@ export const portfolioExportTable = async ({ tenantId, companyId }) => {
   const lots = await Lot.find({ tenantId, companyId, isDeleted: { $ne: true } })
     .populate({
       path: 'reservationBy',
-      select: 'name idNumber phone phones email address expeditionPlace behavior excelRowId'
+      select: 'name documentType idNumber phone phones email address expeditionPlace behavior excelRowId'
     })
     .lean();
   
@@ -1037,6 +1042,7 @@ export const portfolioExportTable = async ({ tenantId, companyId }) => {
       valorM2,
       contract ? emptyIfEmpty(contract.commercial) : '',
       contract?.sellerId ? sellerDocuments.get(String(contract.sellerId)) || '' : '', // CEDULA ASESOR
+      documentTypeName(client), // TIPO DE DOCUMENTO
       emptyIfEmpty(client?.idNumber),
       emptyIfEmpty(client?.expeditionPlace),
       emptyIfEmpty(client?.name),
@@ -1096,7 +1102,7 @@ export const portfolioExportTable = async ({ tenantId, companyId }) => {
 
   // Define the headers exactly as requested
   const headers = [
-    ...identityColumns, 'FECHA CONTRATO (SELECCIONAR)', 'AREA TOTAL', 'CONTRATOS', 'CONTRATO FIRMADO', 'OTRO SI', 'NEGOCIACIÓN', 'PRECIO LOTE', 'VALOR TOTAL', 'VALOR M2', 'ASESOR', 'CEDULA ASESOR', 'CEDULA', 'LUGAR DE EXPEDICIÓN', 'NOMBRE', 'DIRECCIÓN', 'CORREO ELECTRONICO', 'TELEFONO N1', 'TELEFONO N2', 'NUMERO DE CUOTAS ', 'FECHA INICIO CUOTAS', 'VALOR CUOTA', 'DIA DE PAGO', 'BONO', 'VALOR BONO', '# CUOTA INICIAL',
+    ...identityColumns, 'FECHA CONTRATO (SELECCIONAR)', 'AREA TOTAL', 'CONTRATOS', 'CONTRATO FIRMADO', 'OTRO SI', 'NEGOCIACIÓN', 'PRECIO LOTE', 'VALOR TOTAL', 'VALOR M2', 'ASESOR', 'CEDULA ASESOR', 'TIPO DE DOCUMENTO', 'CEDULA', 'LUGAR DE EXPEDICIÓN', 'NOMBRE', 'DIRECCIÓN', 'CORREO ELECTRONICO', 'TELEFONO N1', 'TELEFONO N2', 'NUMERO DE CUOTAS ', 'FECHA INICIO CUOTAS', 'VALOR CUOTA', 'DIA DE PAGO', 'BONO', 'VALOR BONO', '# CUOTA INICIAL',
   ];
   for (let j = 1; j <= initialColumns; j++) {
     headers.push(`CUOTA INICIAL ${j}`, 'METODO DE PAGO');
@@ -1167,7 +1173,7 @@ const TEMPLATE_INITIAL_QUOTAS = 5;
 const portfolioTemplateHeaders = (identityColumns) => {
   const headers = [
     ...identityColumns, 'FECHA CONTRATO (SELECCIONAR)', 'AREA TOTAL', 'ESTADO DEL LOTE', 'CONTRATO FIRMADO', 'OTRO SI', 'NEGOCIACIÓN', 'PRECIO LOTE', 'VALOR TOTAL', 'VALOR M2',
-    'ASESOR', 'CEDULA ASESOR', 'CEDULA', 'LUGAR DE EXPEDICIÓN', 'NOMBRE', 'DIRECCIÓN', 'CORREO ELECTRONICO', 'TELEFONO N1', 'TELEFONO N2', 'NUMERO DE CUOTAS ',
+    'ASESOR', 'CEDULA ASESOR', 'TIPO DE DOCUMENTO', 'CEDULA', 'LUGAR DE EXPEDICIÓN', 'NOMBRE', 'DIRECCIÓN', 'CORREO ELECTRONICO', 'TELEFONO N1', 'TELEFONO N2', 'NUMERO DE CUOTAS ',
     'FECHA INICIO CUOTAS', 'VALOR CUOTA', 'DIA DE PAGO', 'BONO', 'VALOR BONO', '# CUOTA INICIAL',
   ];
   for (let j = 1; j <= TEMPLATE_INITIAL_QUOTAS; j++) headers.push(`CUOTA INICIAL ${j}`, 'METODO DE PAGO');
@@ -1204,7 +1210,7 @@ export const downloadTemplate = async (req, res) => {
     // Sample data row: a signed sale (Vendido) with its advisor, two initial quotas and six quotas paid
     const sample = {
       'FECHA CONTRATO (SELECCIONAR)': '15-01-24', 'AREA TOTAL': 100, 'ESTADO DEL LOTE': 'Vendido', 'CONTRATO FIRMADO': 'Si', 'NEGOCIACIÓN': 'Crédito Directo',
-      'PRECIO LOTE': 26000000, 'VALOR TOTAL': 25000000, 'VALOR M2': 250000, ASESOR: 'Asesor 1', 'CEDULA ASESOR': '1020304050', CEDULA: '12345678',
+      'PRECIO LOTE': 26000000, 'VALOR TOTAL': 25000000, 'VALOR M2': 250000, ASESOR: 'Asesor 1', 'CEDULA ASESOR': '1020304050', 'TIPO DE DOCUMENTO': 'Cédula de ciudadanía', CEDULA: '12345678',
       'LUGAR DE EXPEDICIÓN': 'Bogotá', NOMBRE: 'Juan Pérez', 'DIRECCIÓN': 'Calle 123', 'CORREO ELECTRONICO': 'juan@email.com', 'TELEFONO N1': '3101234567',
       'NUMERO DE CUOTAS ': 24, 'FECHA INICIO CUOTAS': '01-02-24', 'VALOR CUOTA': 791666.67, 'DIA DE PAGO': 5, BONO: 'Bono 1', 'VALOR BONO': 500000,
       '# CUOTA INICIAL': 2, 'RECAUDADO': 10750000, 'POR RECAUDAR': 14250000, '% RECAUDO': '43%', 'Comportamiento Cliente': 'Excelente',

@@ -37,7 +37,7 @@ router.get('/', checkPermission(PERMISSIONS.CARTERA_FOLLOWUP), companyMiddleware
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
-        .populate('client', 'name idNumber phone'),
+        .populate('client', 'name documentType idNumber phone'),
       Escalation.countDocuments(filter),
     ]);
 

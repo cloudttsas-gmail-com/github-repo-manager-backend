@@ -8,6 +8,7 @@ import { startBusinessCalendarRefresh } from './src/services/businessCalendar.se
 import { refreshServerWhatsApp } from './src/services/platformWhatsapp.service.js';
 import { startTenantMessagesWorker } from './src/services/tenantMessages.service.js';
 import { startLegalRequirementWorker } from './src/services/legalFollowUp.service.js';
+import { runDocumentTypeMigration } from './src/services/documentTypeMigration.service.js';
 import { startComplexBillingWorker } from './src/services/complex/billingRuns.service.js';
 
 const PORT = process.env.PORT || 5000;
@@ -17,6 +18,8 @@ const PORT = process.env.PORT || 5000;
 const startServer = async () => {
   try {
     await connectDB();
+    // One-time adjustment of the buyers' documents, before the imports and the notices read them
+    await runDocumentTypeMigration();
     // Operix's sender number (panel or WHATSAPP_* variables), read once before the first send
     await refreshServerWhatsApp().catch((error) => console.error('[PLATFORM WHATSAPP] not loaded:', error.message));
     // Whether Saturday is a payment day in each project, before the first overdue check

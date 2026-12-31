@@ -1,6 +1,7 @@
 import { buildNomenclature, buildUnitKey, stripFieldPrefix } from './propertyIdentifier.js';
 import { parseExcelDate } from './date.js';
 import { parseNumStringWithLocalization } from './math.js';
+import { readDocument, writtenDocumentType } from './identityDocument.js';
 
 /**
  * Reading the rows of the plantilla de cobranza (portfolio sheet). Shared by the full import
@@ -33,6 +34,20 @@ export const getValMulti = (row, ...keys) => {
     if (val !== undefined && val !== null && val !== '') return val;
   }
   return undefined;
+};
+
+/** The titles of the column with the type of the buyer's document */
+export const DOCUMENT_TYPE_HEADERS = ['TIPO DE DOCUMENTO', 'TIPO DOCUMENTO', 'TIPO DE CEDULA'];
+
+/**
+ * The buyer's document of a row: { idNumber, documentType, written }. `written` is the type the file
+ * says, in its column or next to the number; null when the type only comes from the number.
+ */
+export const buyerDocumentOf = (row) => {
+  const raw = getValMulti(row, 'CEDULA');
+  if (raw === undefined || String(raw).trim() === '') return { idNumber: undefined, documentType: null, written: null };
+  const typeCell = getValMulti(row, ...DOCUMENT_TYPE_HEADERS);
+  return { ...readDocument(raw, typeCell), written: writtenDocumentType(raw, typeCell) };
 };
 
 export const isBlank = (value) => value === undefined || value === null || String(value).trim() === '';

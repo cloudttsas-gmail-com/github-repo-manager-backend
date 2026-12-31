@@ -24,6 +24,8 @@ const HELPERS = [WHAT_HEADER, PLACE_HEADER];
 const BLOCK_SLOT = { initialQuotas: 'inicial', quotas: 'normal' };
 // What builds the quotas of the sale again: never from a file when the sale has movements of its own
 const PLAN_FIELDS = new Set(['totalValue', 'quotaCount', 'quotaValue', 'initialCount', 'startDate', 'contractDate']);
+// Columns added to the template after these files began to be given out
+const LATER_FIELDS = ['documentType'];
 const NO_BASE = 'Operix no tiene guardado el Excel con el que se importó este proyecto. Súbelo en Importar datos › Emparejar columnas, guárdalo como línea base en Revisión y vuelve a descargar.';
 
 /** The payments of a row: 'normal:3' → { paid, method } */
@@ -167,6 +169,8 @@ export const matchRowsFile = (inspected, catalog) => {
     ...Object.values(fields), ...ignored,
     ...Object.values(repeated).flatMap(({ start, size, count }) => Array.from({ length: size * count }, (_, i) => start + i)),
   ]);
+  // Files given out before a column existed still come back without it
+  LATER_FIELDS.forEach((key) => fields[key] === undefined && delete fields[key]);
   const whole = Object.values(fields).every((index) => index !== undefined)
     && Object.keys(BLOCK_SLOT).every((key) => repeated[key]) && columns.every(({ index }) => covered.has(index));
   if (!whole) return null;

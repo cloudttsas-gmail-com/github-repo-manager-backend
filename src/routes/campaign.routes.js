@@ -22,6 +22,7 @@ import { OVERDUE_STEPS, REMINDER_DAYS_BEFORE, resolveReminders, validateReminder
 import { agencyName } from '../utils/agency.js';
 import { companyWhatsAppAccount } from '../services/whatsappTemplates.service.js';
 import { whatsappService } from '../services/whatsapp.service.js';
+import { documentTypeOf } from '../utils/identityDocument.js';
 
 const router = express.Router();
 
@@ -323,14 +324,14 @@ router.get('/:id/recipients', canSend, async (req, res, next) => {
     else if (req.query.status === 'reached') filter.status = { $in: ['sent', 'delivered', 'read'] };
     else if (req.query.status) filter.status = String(req.query.status);
     const [rows, total] = await Promise.all([
-      CampaignRecipient.find(filter).sort({ _id: 1 }).skip((page - 1) * limit).limit(limit).populate('clientId', 'name idNumber').lean(),
+      CampaignRecipient.find(filter).sort({ _id: 1 }).skip((page - 1) * limit).limit(limit).populate('clientId', 'name documentType idNumber').lean(),
       CampaignRecipient.countDocuments(filter),
     ]);
     res.json({
       success: true,
       data: rows.map((r) => ({
         id: r._id,
-        client: r.clientId ? { id: r.clientId._id, name: r.clientId.name, idNumber: r.clientId.idNumber } : null,
+        client: r.clientId ? { id: r.clientId._id, name: r.clientId.name, documentType: documentTypeOf(r.clientId), idNumber: r.clientId.idNumber } : null,
         phone: maskPhone(r.phone),
         status: r.status,
         skipReason: r.skipReason ? SKIP_LABELS[r.skipReason] || r.skipReason : null,

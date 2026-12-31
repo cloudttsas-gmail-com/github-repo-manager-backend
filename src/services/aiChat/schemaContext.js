@@ -33,7 +33,8 @@ export const COLLECTIONS_SCHEMA = `
 - tenantId: ObjectId
 - companyId: ObjectId
 - name: String (nombre del cliente)
-- idNumber: String (número de identificación / cédula)
+- documentType: String (tipo de documento: CC, CE, PASAPORTE, PPT, NIT, TI, DOC_EXTRANJERO)
+- idNumber: String (número del documento; un pasaporte lleva letras)
 - phone: String (teléfono)
 - email: String (correo electrónico)
 - behavior: String (comportamiento de pago)

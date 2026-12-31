@@ -11,6 +11,7 @@ import {
 import { lotLabel } from '../statementSummary.service.js';
 import { formatStageName } from '../../utils/propertyIdentifier.js';
 import { amortizationTable, initialQuotasTable, initialQuotasDetail, bankAccountsList } from './blocks.js';
+import { legalDocumentName } from '../../utils/identityDocument.js';
 
 /**
  * Fields a contract template can insert with {{clave}}. Each one reads the document context
@@ -49,7 +50,7 @@ const buyerIdentification = (buyer) => {
   const name = upper(buyer.name) || '__________________';
   const doc = present(buyer.idNumber) || '__________';
   const place = present(buyer.expeditionPlace);
-  return `${name}, mayor de edad, identificado (a) con cédula de ciudadanía No. ${doc}${place ? ` de ${place}` : ''}`;
+  return `${name}, mayor de edad, identificado (a) con ${legalDocumentName(buyer)} No. ${doc}${place ? ` de ${place}` : ''}`;
 };
 
 const accountLines = (ctx) => (ctx.bankAccounts || []).map((a) => {
@@ -73,8 +74,9 @@ const lastQuota = (ctx) => ctx.amortization?.rows?.[ctx.amortization.rows.length
 export const CONTRACT_FIELDS = [
   // Comprador (the contract's client; more buyers are added per contract)
   field('comprador_nombre', 'Nombre del comprador', 'Comprador', (ctx) => upper(buyerAt(ctx, 0).name), { sample: 'LAURA GÓMEZ RÍOS' }),
-  field('comprador_documento', 'Cédula del comprador', 'Comprador', (ctx) => present(buyerAt(ctx, 0).idNumber), { sample: '1.020.304.050' }),
-  field('comprador_lugar_expedicion', 'Lugar de expedición de la cédula', 'Comprador', (ctx) => present(buyerAt(ctx, 0).expeditionPlace), { sample: 'Villavicencio' }),
+  field('comprador_documento', 'Número de documento del comprador', 'Comprador', (ctx) => present(buyerAt(ctx, 0).idNumber), { sample: '1.020.304.050' }),
+  field('comprador_tipo_documento', 'Tipo de documento del comprador', 'Comprador', (ctx) => (ctx.buyers?.[0] ? legalDocumentName(buyerAt(ctx, 0)) : null), { sample: 'cédula de ciudadanía' }),
+  field('comprador_lugar_expedicion', 'Lugar de expedición del documento', 'Comprador', (ctx) => present(buyerAt(ctx, 0).expeditionPlace), { sample: 'Villavicencio' }),
   field('comprador_direccion', 'Dirección del comprador', 'Comprador', (ctx) => present(buyerAt(ctx, 0).address), { sample: 'Calle 10 # 20-30, Acacías' }),
   field('comprador_celular', 'Celular del comprador', 'Comprador', (ctx) => present(buyerAt(ctx, 0).phone), { sample: '300 123 4567' }),
   field('comprador_correo', 'Correo del comprador', 'Comprador', (ctx) => present(buyerAt(ctx, 0).email), { sample: 'laura@correo.com' }),
