@@ -534,6 +534,13 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
   const contractMap = new Map(); // key: clientId|lotId
   // A terminated contract is history: a row for the same buyer and lot creates a new contract
   existingContracts.filter((c) => c.status !== 'TERMINADO').forEach((c) => contractMap.set(`${c.client}|${c.lot}`, c));
+  // Two records can have one number written in two ways: the row of a sold lot belongs to the one that bought it
+  const clientById = new Map(existingClients.map((c) => [String(c._id), c]));
+  const buyerOnLot = new Map();
+  existingContracts.filter((c) => c.status !== 'TERMINADO').forEach((c) => {
+    const cedula = cleanDocumentNumber(clientById.get(String(c.client))?.idNumber);
+    if (cedula) buyerOnLot.set(`${c.lot}|${cedula}`, clientById.get(String(c.client)));
+  });
 
   // Advisors by cédula: the inmobiliaria's team, plus the profiles this import will create
   const memberByDocument = new Map(documentedMembers.map((m) => [m.documentNumber, m]));
@@ -721,10 +728,12 @@ async function importWorkbook(req, { workbook, fileName, dryRun = false, createC
       const effectiveName = clienteNombre || (realCedula ? `CLIENTE_CEDULA_${realCedula}` : `CLIENTE_REF_${reference || nomenclature}`);
 
       // 2. Client Management (Logic: cedula or excelRowId)
-      let client = cedula ? clientByCedula.get(cedula) : clientByExcelId.get(excelRowId.toString());
+      const sameNumber = clientByCedula.get(cedula);
+      let client = cedula ? buyerOnLot.get(`${lot._id}|${cedula}`) || sameNumber : clientByExcelId.get(excelRowId.toString());
       const clientData = {
         name: effectiveName,
-        idNumber: cedula,
+        // The second record of a number keeps it as it was: they are not made equal here
+        idNumber: client && sameNumber && client !== sameNumber ? client.idNumber : cedula,
         // A file that does not say the type never changes the one the buyer has
         ...(writtenType && { documentType: writtenType }),
         ...clientDataOf(row),

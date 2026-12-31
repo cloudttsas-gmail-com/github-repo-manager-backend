@@ -134,7 +134,9 @@ const clientProblems = (client, { byId, byName }) => {
       [client, ...sameName].map((c) => `${c._id}:${idDigits(c.idNumber)}`).sort(), { related: related(sameName) });
   }
   // Cédulas have up to 8 digits or 10: one of 9 is another document or has a digit missing
-  if (documentTypeOf(client) === 'CC' && /^\d{9}$/.test(digits)) {
+  if (digits && !documentTypeOf(client)) {
+    add('document_type', `«${client.idNumber}» no parece el número de un solo documento: corrígelo y elige su tipo`, [id, client.idNumber]);
+  } else if (documentTypeOf(client) === 'CC' && /^\d{9}$/.test(digits)) {
     add('document_type', `${client.idNumber} está como cédula de ciudadanía y tiene 9 números: puede ser un pasaporte, un NIT u otro documento`, [id, digits]);
   }
   if (!String(client.email || '').includes('@')) add('no_email', 'Sin correo', [id]);

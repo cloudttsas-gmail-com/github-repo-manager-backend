@@ -8,7 +8,7 @@ import AppError from '../utils/AppError.js';
 import { businessTypeOf } from '../config/businessTypes.js';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
-import { visibleEmail, MIN_PORTAL_PASSWORD } from '../utils/portalAccount.js';
+import { visibleEmail, passwordMatches, MIN_PORTAL_PASSWORD } from '../utils/portalAccount.js';
 import { findPasswordSetupAccount, consumePasswordSetupToken } from '../utils/passwordSetup.js';
 import { consumeEmailChange, emailNotice, escapeHtml } from '../utils/emailChange.js';
 import { sendEmail } from '../utils/notifications.js';
@@ -31,7 +31,7 @@ import { canResetByPhone, phoneKey, phoneProof } from '../utils/sharedAccount.js
 import { MEMBERSHIP_TENANT_FIELDS, teamMembershipsOf } from '../services/businesses.service.js';
 import { companyFor, tenantFor } from '../utils/companyView.js';
 import { stackForLog } from '../utils/logPrivacy.js';
-import { documentSpellings } from '../utils/identityDocument.js';
+import { documentSpellings, exactFirst } from '../utils/identityDocument.js';
 
 /**
  * Build JWT payload for a given membership.
@@ -280,12 +280,14 @@ export const login = async (req, res, next) => {
       ? { email: email.toLowerCase() }
       : { documentoIdentidad: { $in: documentSpellings(email) } };
 
-    let account = await UserAccount.findOne(query).select('+passwordHash');
+    // Two accounts can have one document written in two ways: the one written as typed goes first
+    const accounts = await UserAccount.find(query).select('+passwordHash');
+    let account = exactFirst(accounts, email, 'documentoIdentidad');
 
     // On-the-fly auto-onboarding for clients loaded via Excel/massive upload
     if (!account && !email.includes('@')) {
       const Client = (await import('../models/Client.js')).default;
-      const client = await Client.findOne({ idNumber: { $in: documentSpellings(email) } });
+      const client = exactFirst(await Client.find({ idNumber: { $in: documentSpellings(email) } }), email);
       const emailValue = client && (client.email || `${client.idNumber}@portal.com`);
 
       // The email may already be another person's account: then there is nothing to create here, and
@@ -317,9 +319,15 @@ export const login = async (req, res, next) => {
 
     // An unknown user costs the same hash check as a wrong password, so neither the message
     // nor the time tells whether the document or email has an account
-    const passwordOk = account
-      ? await account.comparePassword(password)
+    let passwordOk = account
+      ? await passwordMatches(account, password)
       : (await bcrypt.compare(String(password), DUMMY_HASH), false);
+    for (const other of accounts) {
+      if (passwordOk) break;
+      if (other === account || !await passwordMatches(other, password)) continue;
+      account = other;
+      passwordOk = true;
+    }
     // A profile without access (an advisor loaded by the import) never signs in, whatever is typed
     if (!passwordOk || account.noAccess) {
       return next(new AppError('Usuario o contraseña incorrectos', 401));
@@ -435,7 +443,7 @@ export const requestClientPasswordReset = async (req, res, next) => {
     const document = String(req.body?.document || '').trim();
     if (!document) return next(new AppError('Escribe tu número de documento', 400));
     let otpToken = crypto.randomBytes(32).toString('hex');
-    const account = await UserAccount.findOne({ documentoIdentidad: { $in: documentSpellings(document) } });
+    const account = exactFirst(await UserAccount.find({ documentoIdentidad: { $in: documentSpellings(document) } }), document, 'documentoIdentidad');
     const memberships = account && account.status === 'active' ? await activeClientMemberships(account._id) : [];
     if (memberships.length > 0 && await canResetByPhone(account, memberships.map((m) => m.clientId))) {
       try {

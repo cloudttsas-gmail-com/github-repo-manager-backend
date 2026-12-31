@@ -17,7 +17,7 @@ import { parsePositiveAmount } from '../utils/math.js';
 import { errorForLog } from '../utils/logPrivacy.js';
 import { isSamePhone } from '../utils/sharedAccount.js';
 import { clientOfValidationLink, closeValidationLink } from '../utils/validationLink.js';
-import { documentLabel, documentSpellings, documentTypeOf } from '../utils/identityDocument.js';
+import { documentLabel, documentSpellings, documentTypeOf, exactFirst } from '../utils/identityDocument.js';
 
 /**
  * Generate a dynamic PDF receipt for a paid quota (Public endpoint)
@@ -244,10 +244,10 @@ export const getClientInfo = async (req, res, next) => {
       return next(new AppError('Proyecto no encontrado', 404));
     }
 
-    const client = await Client.findOne({
+    const client = exactFirst(await Client.find({
       idNumber: { $in: documentSpellings(idNumber) },
       companyId: company._id,
-    }).select('email phone');
+    }).select('idNumber email phone'), idNumber);
 
     if (!client) {
       return next(new AppError('Cliente no encontrado en este proyecto', 404));
@@ -470,7 +470,7 @@ export const sendOTPCodePublic = async (req, res, next) => {
       return next(new AppError('Proyecto no encontrado', 404));
     }
 
-    const client = await Client.findOne({ idNumber: { $in: documentSpellings(idNumber) }, companyId: company._id });
+    const client = exactFirst(await Client.find({ idNumber: { $in: documentSpellings(idNumber) }, companyId: company._id }), idNumber);
     if (!client) {
       return next(new AppError('Cliente no encontrado en este proyecto', 404));
     }

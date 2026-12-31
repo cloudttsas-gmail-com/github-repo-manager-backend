@@ -258,7 +258,7 @@ export const readSyncRow = (row, propertyType, rowNum) => {
   const unit = parseIdentity(row, propertyType, rowNum);
   if (!unit) return null;
   const state = parseSaleState(row);
-  const { idNumber: writtenId = null, documentType } = buyerDocumentOf(row);
+  const { idNumber: writtenId = null, written } = buyerDocumentOf(row);
   const cedula = realId(writtenId);
   const paid = paymentsOf(row);
   // As the importer: a sale is a unit with a state of sale and a buyer's cédula or payments
@@ -266,7 +266,7 @@ export const readSyncRow = (row, propertyType, rowNum) => {
   // Only a signed sale has quotas: the payments of any other row are left out by the importer
   const signed = sale && String(state.contractStatus).toUpperCase() === 'FIRMADO';
   return {
-    raw: row, row: rowNum, key: unit.unitKey || unit.lotKey, unit, label: unit.nomenclature, state, writtenId, cedula, documentType: cedula ? documentType : null, buyerName: buyerNameOf(row), sale, signed, payments: signed ? paid : new Map(),
+    raw: row, row: rowNum, key: unit.unitKey || unit.lotKey, unit, label: unit.nomenclature, state, writtenId, cedula, documentType: cedula ? written : null, buyerName: buyerNameOf(row), sale, signed, payments: signed ? paid : new Map(),
   };
 };
 

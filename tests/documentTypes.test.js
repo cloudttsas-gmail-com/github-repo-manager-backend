@@ -99,11 +99,18 @@ describe('Document type of the buyer', () => {
 
   test('the buyers from before get their type and a clean number once, and keep how they sign in', async () => {
     const base = { tenantId: new mongoose.Types.ObjectId(org.tenantId), companyId: new mongoose.Types.ObjectId(org.companyId), name: 'Persona Vieja' };
-    const old = { passport: `Q${tail}7 PASAPORTE`, plain: `61${tail}`, dots: `62.${tail.slice(0, 3)}.${tail.slice(3)}`, twin: `Q${tail}8 PASAPORTE`, clean: `Q${tail}8`, none: `SIN_CEDULA_${tail}` };
+    const old = { passport: `Q${tail}7 PASAPORTE`, plain: `61${tail}`, dots: `62.${tail.slice(0, 3)}.${tail.slice(3)}`, twin: `Q${tail}8 PASAPORTE`, clean: `Q${tail}8`, none: `SIN_CEDULA_${tail}`, note: `63${tail} de Bogotá`, stopped: `Q${tail}9 PASAPORTE` };
     const { insertedIds } = await Client.collection.insertMany(Object.values(old).map((idNumber) => ({ ...base, idNumber })));
     const ids = Object.fromEntries(Object.keys(old).map((key, i) => [key, insertedIds[i]]));
     const account = await UserAccount.create({ email: `q${stamp}@portal.com`, passwordHash: password, fullName: 'Persona Vieja', documentoIdentidad: old.passport });
     await User.create({ accountId: account._id, tenantId: org.tenantId, role: 'cliente', clientId: ids.passport });
+
+    // The first password of a buyer is their document, saved as it was written then
+    const first = await UserAccount.create({ email: `d${stamp}@portal.com`, passwordHash: old.dots, fullName: 'Persona Vieja', documentoIdentidad: old.dots });
+    await User.create({ accountId: first._id, tenantId: org.tenantId, role: 'cliente', clientId: ids.dots });
+    // A run that stopped after changing the account and before the buyer
+    const halfway = await UserAccount.create({ email: `h${stamp}@portal.com`, passwordHash: password, fullName: 'Persona Vieja', documentoIdentidad: `Q${tail}9` });
+    await User.create({ accountId: halfway._id, tenantId: org.tenantId, role: 'cliente', clientId: ids.stopped });
 
     const preview = await previewDocumentTypes();
     expect((await Client.findById(ids.passport).lean()).idNumber).toBe(old.passport);
@@ -122,9 +129,12 @@ describe('Document type of the buyer', () => {
     // Two records of one passport are not joined
     expect(await now('twin')).toEqual(['PASAPORTE', old.twin]);
     expect(await now('clean')).toEqual(['PASAPORTE', `Q${tail}8`]);
+    expect(await now('stopped')).toEqual(['PASAPORTE', `Q${tail}9`]);
+    expect(await now('note')).toEqual([undefined, old.note]);
+    expect((one || two).unclear).toBeGreaterThan(0);
     expect(await now('none')).toEqual([undefined, old.none]);
     const changes = await DataMigrationChange.find({ tenantId: org.tenantId }).sort({ from: 1 }).lean();
-    expect(changes.map(({ from, to }) => [from, to]).sort()).toEqual([[old.dots, `62${tail}`], [old.passport, `Q${tail}7`]].sort());
+    expect(changes.map(({ from, to }) => [from, to]).sort()).toEqual([[old.dots, `62${tail}`], [old.passport, `Q${tail}7`], [old.stopped, `Q${tail}9`]].sort());
     expect(await runDocumentTypeMigration()).toBeNull();
 
     // The portal takes the passport as people write it, with the password they had
@@ -132,6 +142,17 @@ describe('Document type of the buyer', () => {
       // 403: the password is right and it is a buyer, who signs in at the portal. A wrong one gets 401
       expect((await request(app).post('/api/auth/login').send({ email: typed, password })).status).toBe(403);
     }
+    const enter = async (email, pass) => (await request(app).post('/api/auth/login').send({ email, password: pass })).status;
+    expect([await enter(`62${tail}`, `62${tail}`), await enter(old.dots, old.dots), await enter(`62${tail}`, `62${tail}0`), await enter(`q${tail}7`, `Q${tail}7`)]).toEqual([403, 403, 401, 401]);
+    // Two accounts with one document written in two ways: each one opens with its own password
+    const other = await UserAccount.create({ email: `o${stamp}@portal.com`, passwordHash: 'Another123!', fullName: 'Otra', documentoIdentidad: old.dots });
+    await User.create({ accountId: other._id, tenantId: org.tenantId, role: 'cliente', clientId: ids.plain });
+    expect([await enter(old.dots, 'Another123!'), await enter(old.dots, `62${tail}`), await enter(old.dots, 'nope')]).toEqual([403, 403, 401]);
+
+    // A change of phone never makes the two records of one number equal
+    const phoneOnly = await auth(request(app).put(url(`/clients/${ids.twin}`))).send({ name: 'Persona Vieja', phone: '3009998877', documentType: 'PASAPORTE', idNumber: old.twin });
+    expect([phoneOnly.status, phoneOnly.body.data.idNumber]).toEqual([200, old.twin]);
+    expect((await auth(request(app).put(url(`/clients/${ids.twin}`))).send({ name: 'Persona Vieja', idNumber: `Q${tail}8` })).body.message).toMatch(/Ya existe/);
     const link = await request(app).get(`/api/public/${org.slug}/client/${encodeURIComponent(`q${tail}7`)}`);
     expect(link.status).toBe(200);
   });
@@ -176,11 +197,25 @@ describe('Document type of the buyer', () => {
     await applyAll([rows[0], unitRow(2, `s${tail}2`), rows[2], rows[3], typed[4]]);
     expect(await read(2)).toEqual(['PASAPORTE', `S${tail}2`]);
 
+    // A type chosen in Operix stays when the file corrects the number without saying the type
+    const fixed = [rows[0], unitRow(2, `s${tail}2`), unitRow(3, `74${tail}`), rows[3], typed[4]];
+    await applyAll(fixed);
+    expect(await read(3)).toEqual(['CE', `74${tail}`]);
+
+    // Two records of one number, each with its lot: a row changes the contract of its own lot, never adds one
+    const [a, b] = [await buyerOf(2), await buyerOf(5)];
+    await Client.collection.updateOne({ _id: a._id }, { $set: { idNumber: `75${tail}`, documentType: 'CC' } });
+    await Client.collection.updateOne({ _id: b._id }, { $set: { idNumber: `75.${tail}`, documentType: 'CC' } });
+    const twins = [fixed[0], unitRow(2, `75${tail}`), fixed[2], fixed[3], [...unitRow(5, `75${tail}`).slice(0, 4), 3000000, ...unitRow(5, `75${tail}`).slice(5)]];
+    await applyAll(twins);
+    expect([(await buyerOf(2)).idNumber, (await buyerOf(5)).idNumber]).toEqual([`75${tail}`, `75.${tail}`]);
+    await Client.collection.updateOne({ _id: b._id }, { $set: { idNumber: `733${tail}`, documentType: 'PASAPORTE' } });
+
     const file = await auth(request(app).get(url('/import/export'))).buffer(true).parse((res, done) => { const parts = []; res.on('data', (d) => parts.push(d)); res.on('end', () => done(null, Buffer.concat(parts))); });
     if (file.status === 200) {
       const workbook = XLSX.read(file.body, { type: 'buffer' });
       const out = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
-      expect(out.map((r) => r['TIPO DE DOCUMENTO']).slice(0, 5)).toEqual(['Pasaporte', 'Pasaporte', 'Cédula de extranjería', 'Pasaporte', 'Pasaporte']);
+      expect(out.map((r) => r['TIPO DE DOCUMENTO']).slice(0, 5)).toEqual(['Pasaporte', 'Cédula de ciudadanía', 'Cédula de extranjería', 'Pasaporte', 'Pasaporte']);
     } else expect(file.status).toBe(200);
   });
 

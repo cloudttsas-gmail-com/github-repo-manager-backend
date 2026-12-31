@@ -22,6 +22,10 @@ describe('Buyer identity document', () => {
     ['X1234567', 'CC', 'PASAPORTE', 'X1234567'],
     ['X1234567', 'Documento extranjero', 'DOC_EXTRANJERO', 'X1234567'],
     ['52345678', 'algo', 'CC', '52345678'],
+    ['CC52345678', undefined, 'CC', '52345678'],
+    ['NIT900123456-7', undefined, 'NIT', '900123456-7'],
+    ['CEDULA EXTRANJERIA 123456', undefined, 'CE', '123456'],
+    ['V-12.345.678', undefined, 'PASAPORTE', 'V-12345678'],
   ])('reads %s (%s) as %s %s', (number, type, documentType, idNumber) => {
     expect(readDocument(number, type)).toEqual({ documentType, idNumber });
     // Reading it again changes nothing
@@ -36,6 +40,11 @@ describe('Buyer identity document', () => {
       expect(writtenDocumentType(value, 'Pasaporte')).toBeNull();
     });
     expect(documentLabel({ idNumber: 'SIN_CEDULA_1-A-5' })).toBe('');
+  });
+
+  it.each(['52.345.678 de Bogotá', '52345678 y 1020304050', '52345678\n1020304050', 'PASAPORTE VENEZOLANO 123456'])('leaves what is not one number as it was: %s', (value) => {
+    expect(readDocument(value)).toEqual({ documentType: null, idNumber: value });
+    expect(readDocument(value, 'PASAPORTE').documentType).toBe('PASAPORTE');
   });
 
   it('knows the names people use for each type', () => {
