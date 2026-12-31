@@ -18,10 +18,11 @@ import { escapeRegex } from '../utils/regex.js';
 import { lotTerminationHistory, lotsWithTerminations } from '../services/contractTermination.service.js';
 import { lotTransferHistory } from '../services/lotTransfer.service.js';
 import { stackForLog } from '../utils/logPrivacy.js';
+import { documentProblem, documentSpellings } from '../utils/identityDocument.js';
 
 // What a sale or a reservation may set on a new buyer: contact data only, never consent, verification
 // flags or ownership fields
-const BUYER_FIELDS = ['name', 'idNumber', 'phone', 'email', 'address', 'behavior'];
+const BUYER_FIELDS = ['name', 'documentType', 'idNumber', 'phone', 'email', 'address', 'behavior'];
 const buyerFields = (data = {}) => Object.fromEntries(BUYER_FIELDS.filter((key) => data[key] !== undefined).map((key) => [key, data[key]]));
 
 /** A buyer as the panel may see it: the data-validation token only travels in the message to the buyer */
@@ -326,7 +327,7 @@ export const getLot = async (req, res, next) => {
         populate: { path: 'accountId', select: 'fullName email' },
       })
       // Only what the record shows: never the whole buyer (it carries the data-validation token)
-      .populate('reservationBy', 'name idNumber phone email')
+      .populate('reservationBy', 'name documentType idNumber phone email')
       .populate('deletedBy', 'accountId')
       .lean();
 
@@ -892,9 +893,11 @@ export const sellLot = async (req, res, next) => {
       client = await Client.findOne({ _id: clientId, tenantId, companyId });
       if (!client) return res.status(404).json({ success: false, message: 'Cliente seleccionado no existe' });
     } else if (clientData) {
+      const problem = documentProblem(clientData.idNumber, clientData.documentType);
+      if (problem) return res.status(400).json({ success: false, message: problem });
       // Avoid creating duplicate clients if one with same ID number already exists
       if (clientData.idNumber) {
-        client = await Client.findOne({ idNumber: clientData.idNumber, tenantId, companyId });
+        client = await Client.findOne({ idNumber: { $in: documentSpellings(clientData.idNumber) }, tenantId, companyId });
       }
       
       if (!client) {
@@ -1064,7 +1067,7 @@ export const getLotSaleDetail = async (req, res, next) => {
       .sort({ createdAt: -1 })
       .populate({
         path: 'client',
-        select: 'name idNumber phone address email',
+        select: 'name documentType idNumber phone address email',
       })
       .populate({
         path: 'sellerId',
@@ -1185,8 +1188,10 @@ export const reserveLot = async (req, res, next) => {
       client = await Client.findOne({ _id: clientId, tenantId, companyId });
       if (!client) return res.status(404).json({ success: false, message: 'Cliente seleccionado no existe' });
     } else if (clientData) {
+      const problem = documentProblem(clientData.idNumber, clientData.documentType);
+      if (problem) return res.status(400).json({ success: false, message: problem });
       if (clientData.idNumber) {
-        client = await Client.findOne({ idNumber: clientData.idNumber, tenantId, companyId });
+        client = await Client.findOne({ idNumber: { $in: documentSpellings(clientData.idNumber) }, tenantId, companyId });
       }
       if (!client) {
         client = await Client.create({ ...buyerFields(clientData), tenantId, companyId });

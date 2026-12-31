@@ -1,4 +1,5 @@
 import { plain, yesNo, parseBehavior } from './portfolioSheet.js';
+import { documentTypeName, parseDocumentType } from './identityDocument.js';
 
 /**
  * The words of a list column of the template that Operix understands by itself (import wizard): the state of
@@ -18,6 +19,10 @@ export const knownValue = (field, raw) => {
   if (field.key === 'behavior') {
     const word = parseBehavior(raw);
     return field.values.find((value) => plain(value).startsWith(String(word).toLowerCase()));
+  }
+  if (field.key === 'documentType') {
+    const type = parseDocumentType(raw);
+    return type ? documentTypeName({ documentType: type }) : undefined;
   }
   if (field.key === 'clearance' && text.includes('paz y salvo')) return 'Si';
   const answer = yesNo(raw);

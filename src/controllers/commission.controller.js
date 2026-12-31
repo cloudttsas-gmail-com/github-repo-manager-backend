@@ -75,7 +75,7 @@ export const getCommissions = async (req, res, next) => {
       .populate({
         path: 'contractId',
         populate: [
-          { path: 'client', select: 'name idNumber' },
+          { path: 'client', select: 'name documentType idNumber' },
           { path: 'lot', select: 'nomenclature stage manzana lotNumber' },
         ],
       })

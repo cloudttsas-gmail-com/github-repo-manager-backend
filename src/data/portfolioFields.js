@@ -1,3 +1,4 @@
+import { DOCUMENT_TYPES } from '../utils/identityDocument.js';
 import { normalizePropertyType } from '../utils/propertyIdentifier.js';
 
 /**
@@ -265,14 +266,28 @@ const COMMON_FIELDS = [
     hints: ['cedula asesor', 'cédula asesor', 'cc asesor', 'documento asesor'],
   },
   {
+    key: 'documentType',
+    header: 'TIPO DE DOCUMENTO',
+    group: 'buyer',
+    type: 'choice',
+    requirement: 'optional',
+    what: 'El tipo de documento del comprador: cédula, pasaporte u otro.',
+    example: 'Cédula de ciudadanía',
+    format: 'Una de las opciones; también CC, CE, PPT, NIT o TI',
+    values: DOCUMENT_TYPES.map(({ label }) => label),
+    ifMissing: 'Un número con letras entra como pasaporte; los demás, como cédula de ciudadanía.',
+    aliases: ['TIPO DOCUMENTO', 'TIPO DE CEDULA'],
+    hints: ['tipo de documento', 'tipo documento', 'tipo doc', 'tipo de cedula', 'tipo de identificacion', 'tipo identificacion', 'clase de documento'],
+  },
+  {
     key: 'buyerId',
     header: 'CEDULA',
     group: 'buyer',
     type: 'id',
     requirement: 'sale',
-    what: 'El número de documento del comprador. Operix reconoce a cada comprador por su cédula.',
+    what: 'El número de documento del comprador. Operix reconoce a cada comprador por su documento.',
     example: '52345678',
-    format: 'Solo números, sin puntos',
+    format: 'El número sin puntos; un pasaporte, con sus letras',
     ifMissing: 'En una venta sin cédula y sin pagos, la unidad queda vendida pero sin comprador ni contrato. Si tiene pagos, el comprador se crea con un documento provisional y el contrato queda crítico en Revisión de datos.',
     hints: ['cedula', 'cédula', 'cc', 'documento', 'identificacion', 'identificación', 'nit'],
   },

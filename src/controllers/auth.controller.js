@@ -31,6 +31,7 @@ import { canResetByPhone, phoneKey, phoneProof } from '../utils/sharedAccount.js
 import { MEMBERSHIP_TENANT_FIELDS, teamMembershipsOf } from '../services/businesses.service.js';
 import { companyFor, tenantFor } from '../utils/companyView.js';
 import { stackForLog } from '../utils/logPrivacy.js';
+import { documentSpellings } from '../utils/identityDocument.js';
 
 /**
  * Build JWT payload for a given membership.
@@ -277,14 +278,14 @@ export const login = async (req, res, next) => {
     // Find account with password (supporting email or document number)
     const query = email.includes('@')
       ? { email: email.toLowerCase() }
-      : { documentoIdentidad: email.trim() };
+      : { documentoIdentidad: { $in: documentSpellings(email) } };
 
     let account = await UserAccount.findOne(query).select('+passwordHash');
 
     // On-the-fly auto-onboarding for clients loaded via Excel/massive upload
     if (!account && !email.includes('@')) {
       const Client = (await import('../models/Client.js')).default;
-      const client = await Client.findOne({ idNumber: email.trim() });
+      const client = await Client.findOne({ idNumber: { $in: documentSpellings(email) } });
       const emailValue = client && (client.email || `${client.idNumber}@portal.com`);
 
       // The email may already be another person's account: then there is nothing to create here, and
@@ -434,7 +435,7 @@ export const requestClientPasswordReset = async (req, res, next) => {
     const document = String(req.body?.document || '').trim();
     if (!document) return next(new AppError('Escribe tu número de documento', 400));
     let otpToken = crypto.randomBytes(32).toString('hex');
-    const account = await UserAccount.findOne({ documentoIdentidad: document });
+    const account = await UserAccount.findOne({ documentoIdentidad: { $in: documentSpellings(document) } });
     const memberships = account && account.status === 'active' ? await activeClientMemberships(account._id) : [];
     if (memberships.length > 0 && await canResetByPhone(account, memberships.map((m) => m.clientId))) {
       try {

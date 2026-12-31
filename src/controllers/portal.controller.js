@@ -22,6 +22,7 @@ import { parsePositiveAmount } from '../utils/math.js';
 import { isAppliedToQuotas } from '../services/paymentApplication.service.js';
 import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
 import { stackForLog } from '../utils/logPrivacy.js';
+import { documentLabel, documentTypeOf } from '../utils/identityDocument.js';
 
 /**
  * Get dashboard home data for the client portal
@@ -96,6 +97,7 @@ export const getPortalHome = async (req, res, next) => {
         client: {
           id: clientObj._id,
           fullName: clientObj.name,
+          documentType: documentTypeOf(clientObj),
           cedula: clientObj.idNumber,
           phone: clientObj.phone
         },
@@ -537,7 +539,7 @@ export const getPortalReceiptPDF = async (req, res, next) => {
       lateInterestPaid: attempt.lateInterestPaid || 0,
       date: attempt.fechaPago || attempt.createdAt,
       clientName: firstQuota.contract.client.name,
-      clientId: firstQuota.contract.client.idNumber,
+      clientId: documentLabel(firstQuota.contract.client),
       clientPhone: firstQuota.contract.client.phone || '',
       clientAddress: firstQuota.contract.client.address || '',
       clientCity: firstQuota.contract.client.expeditionPlace || '',

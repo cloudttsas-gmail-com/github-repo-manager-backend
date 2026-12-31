@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { DOCUMENT_TYPE_VALUES, readDocument } from '../utils/identityDocument.js';
 
 const clientSchema = new mongoose.Schema({
   tenantId: {
@@ -17,6 +18,11 @@ const clientSchema = new mongoose.Schema({
     type: String, 
     trim: true,
     default: 'Cliente sin nombre',
+  },
+  // CC, CE, passport… (utils/identityDocument.js). A buyer imported without a document has none
+  documentType: {
+    type: String,
+    enum: DOCUMENT_TYPE_VALUES,
   },
   idNumber: { 
     type: String, 
@@ -95,5 +101,13 @@ const clientSchema = new mongoose.Schema({
 clientSchema.index({ tenantId: 1, companyId: 1 });
 clientSchema.index({ companyId: 1, idNumber: 1 });
 clientSchema.index({ name: 'text' });
+
+// The number is always kept clean, and a buyer whose type nobody chose has the one the number says
+clientSchema.pre('validate', function keepDocument() {
+  if (!this.idNumber || !(this.isNew || this.isModified('idNumber') || this.isModified('documentType'))) return;
+  const { documentType, idNumber } = readDocument(this.idNumber, this.documentType);
+  this.idNumber = idNumber;
+  this.documentType = documentType || undefined;
+});
 
 export default mongoose.model('Client', clientSchema);

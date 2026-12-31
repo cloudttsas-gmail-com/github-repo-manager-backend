@@ -268,7 +268,7 @@ export const generateReceiptStream = async (data, res) => {
   doc.font('Helvetica-Bold').text((clientName || '').toUpperCase(), 115, gridY + 6);
   
   // Row 2
-  doc.font('Helvetica-Bold').text('C.C. / NIT', 38, gridY + 27);
+  doc.font('Helvetica-Bold').text('Documento', 38, gridY + 27);
   doc.font('Helvetica').text(clientId || '', 115, gridY + 27);
   doc.font('Helvetica-Bold').text('Teléfono', 233, gridY + 27);
   doc.font('Helvetica').text(clientPhone || '', 295, gridY + 27);

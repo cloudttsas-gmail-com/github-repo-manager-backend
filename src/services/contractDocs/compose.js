@@ -2,6 +2,7 @@ import { clauseOrdinal, longDate, shortDate } from '../../utils/numberToWords.js
 import { CONTRACT_FIELDS, FIELDS_BY_KEY, BLOCK_FIELD_KEYS, resolveFieldValues, money } from './fields.js';
 import { parseMarkup, newReport, BLANK } from './markup.js';
 import { run, bold, paragraph, amortizationTable, initialQuotasTable } from './blocks.js';
+import { signatureDocumentName } from '../../utils/identityDocument.js';
 
 /**
  * Turns a template version (or the built-in otrosí and amortization layouts) plus one contract's
@@ -97,7 +98,7 @@ const signatureParties = (ctx, values, settings) => {
   };
   const buyers = (ctx.buyers?.length ? ctx.buyers : [{}]).map((b) => ({
     heading: settings.buyerLabel,
-    lines: [String(b.name || BLANK).toLocaleUpperCase('es-CO'), `C.C. No. ${b.idNumber || '______________'}${b.expeditionPlace ? ` de ${b.expeditionPlace}` : ' de _________'}`],
+    lines: [String(b.name || BLANK).toLocaleUpperCase('es-CO'), `${signatureDocumentName(b)} No. ${b.idNumber || '______________'}${b.expeditionPlace ? ` de ${b.expeditionPlace}` : ' de _________'}`],
   }));
   return { type: 'signatures', parties: [seller, ...buyers] };
 };

@@ -9,6 +9,7 @@ import { parseBusinessDate } from '../utils/dates.js';
 import { escapeRegex } from '../utils/regex.js';
 import { bogotaDay, lotLabel } from './statementSummary.service.js';
 import { resolveContractClauses } from './contractClauses.service.js';
+import { documentTypeOf } from '../utils/identityDocument.js';
 
 /**
  * Refund to the buyer after a termination (contract clause, Marbella 12ª parágrafo 1): the amount to
@@ -367,7 +368,7 @@ export const listRefunds = async ({ tenantId, companyId, user = {}, query = {}, 
   // Few per project: filtered and ordered here, since the state depends on today
   const contracts = await Contract.find(match)
     .select('client lot sellerId totalValue termination')
-    .populate('client', 'name idNumber')
+    .populate('client', 'name documentType idNumber')
     .populate('lot', 'stage manzana lotNumber nomenclature propertyType')
     .lean();
 
@@ -377,6 +378,7 @@ export const listRefunds = async ({ tenantId, companyId, user = {}, query = {}, 
       _id: String(c._id),
       clientId: c.client?._id ? String(c.client._id) : null,
       clientName: c.client?.name || '',
+      clientDocumentType: c.client ? documentTypeOf(c.client) : null,
       clientIdNumber: c.client?.idNumber || '',
       lotLabel: c.lot?._id ? lotLabel(c.lot) : '',
       totalValue: c.totalValue || 0,

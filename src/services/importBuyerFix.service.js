@@ -7,6 +7,7 @@ import { errorForLog } from '../utils/logPrivacy.js';
 import { couldBeSamePerson, isSamePerson } from '../utils/personName.js';
 import { syncPortalAccount } from '../utils/portalAccount.js';
 import { mergeBuyers, moveContractToBuyer } from './buyerMerge.service.js';
+import { documentTypeAfter } from '../utils/identityDocument.js';
 
 /**
  * Cédulas corrected in the spreadsheet (the change `buyerId` of importSyncDiff.service.js, only when the
@@ -38,7 +39,7 @@ const portalFollows = (client, previousEmail) => syncPortalAccount(client, { pre
   .catch((error) => console.error('[IMPORT_SYNC] Could not update the portal account:', errorForLog(error)));
 
 /** Corrects the cédula of one buyer in the units of `group`. Returns the client each of them ends with. */
-const correctBuyer = async (req, { clientId, idNumber, units }) => {
+const correctBuyer = async (req, { clientId, idNumber, documentType, units }) => {
   const { tenantId, companyId, userId } = req.user;
   const scope = { tenantId, companyId };
   const [client, twin, contracts] = await Promise.all([
@@ -53,7 +54,7 @@ const correctBuyer = async (req, { clientId, idNumber, units }) => {
 
   const sameBuyer = units.every((unit) => unit.sameBuyer);
   if (sameBuyer && contracts === units.length) {
-    const before = { name: client.name, idNumber: client.idNumber };
+    const before = { name: client.name, documentType: client.documentType, idNumber: client.idNumber };
     // Every contract of the buyer follows: their record is corrected, or joins the one that already had the cédula
     if (twin) {
       const { kept, removed } = await mergeBuyers({ ...scope, keepId: twin._id, removeIds: [clientId] });
@@ -61,6 +62,7 @@ const correctBuyer = async (req, { clientId, idNumber, units }) => {
       await logAudit(req, { action: 'MERGE_CLIENTS', module: 'CLIENTS', targetId: kept._id, details: { kept: { name: kept.name, idNumber: kept.idNumber }, removed: [before], contracts, source: 'import' } });
       return units.map(() => kept._id);
     }
+    client.documentType = documentTypeAfter(before, idNumber, documentType);
     client.idNumber = idNumber;
     await client.save({ validateModifiedOnly: true });
     await portalFollows(client);
@@ -72,7 +74,7 @@ const correctBuyer = async (req, { clientId, idNumber, units }) => {
   const owners = [];
   for (const unit of units) {
     const { contract, from, to, created } = await moveContractToBuyer({
-      ...scope, userId, contractId: unit.ids.contract, buyer: { name: unit.next.buyerName || client.name, idNumber },
+      ...scope, userId, contractId: unit.ids.contract, buyer: { name: unit.next.buyerName || client.name, documentType, idNumber },
     });
     if (created) await Client.updateOne({ _id: to._id, ...scope }, { $set: withValue(contactOf(client, unit.sameBuyer, unit.next)) });
     else if (unit.sameBuyer) await keepOptOuts(scope, to._id, client);
@@ -93,7 +95,7 @@ export const applyBuyerFixes = async (req, units) => {
   const groups = new Map();
   units.forEach((unit) => {
     const key = `${unit.ids.client}|${unit.next.cedula}`;
-    if (!groups.has(key)) groups.set(key, { clientId: unit.ids.client, idNumber: unit.next.cedula, units: [] });
+    if (!groups.has(key)) groups.set(key, { clientId: unit.ids.client, idNumber: unit.next.cedula, documentType: unit.next.documentType, units: [] });
     groups.get(key).units.push(unit);
   });
   const clientOf = new Map();

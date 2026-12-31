@@ -21,6 +21,7 @@ import { renderPdf } from './contractDocs/renderPdf.js';
 import { renderAmortizationXlsx } from './contractDocs/renderXlsx.js';
 import { signersOf } from './contractDocs/esign.js';
 import { currentVersionFor } from './contractTemplate.service.js';
+import { documentProblem, readDocument } from '../utils/identityDocument.js';
 
 /**
  * The contract's documents: the contract generated from the project template (Word and PDF), the
@@ -61,7 +62,7 @@ const sellerNameOf = async (contract) => {
 
 const buyersOf = (contract) => {
   const client = plain(contract.client) || {};
-  const main = { name: client.name, idNumber: client.idNumber, expeditionPlace: client.expeditionPlace, address: client.address, phone: client.phone, email: client.email };
+  const main = { name: client.name, documentType: client.documentType, idNumber: client.idNumber, expeditionPlace: client.expeditionPlace, address: client.address, phone: client.phone, email: client.email };
   return [main, ...(contract.contractDocument?.coBuyers || []).map(plain)];
 };
 
@@ -249,7 +250,10 @@ export const updateContractDocument = async ({ contractId, tenantId, companyId, 
     doc.coBuyers = body.coBuyers.map((b, i) => {
       const name = clean(b?.name, 150).trim();
       if (!name) throw new AppError(`Escribe el nombre del comprador ${i + 2}.`, 400);
-      return { name, idNumber: clean(b.idNumber, 40).trim(), expeditionPlace: clean(b.expeditionPlace, 120).trim(), address: clean(b.address, 200).trim(), phone: clean(b.phone, 40).trim(), email: clean(b.email, 150).trim() };
+      const problem = documentProblem(b.idNumber, b.documentType || null);
+      if (problem) throw new AppError(`Comprador ${i + 2}: ${problem}`, 400);
+      const { documentType, idNumber } = readDocument(clean(b.idNumber, 40), b.documentType);
+      return { name, documentType: documentType || undefined, idNumber, expeditionPlace: clean(b.expeditionPlace, 120).trim(), address: clean(b.address, 200).trim(), phone: clean(b.phone, 40).trim(), email: clean(b.email, 150).trim() };
     });
   }
 

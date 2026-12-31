@@ -14,13 +14,14 @@ import { parseExcelDate } from '../utils/date.js';
 import { parseNumStringWithLocalization } from '../utils/math.js';
 import { couldBeSamePerson, isSamePerson } from '../utils/personName.js';
 import {
-  buildLotIndex, findLot, getVal, getValMulti, isBlank, normalizeHeader, parseBehavior, parseIdentity, plain,
+  buildLotIndex, buyerDocumentOf, DOCUMENT_TYPE_HEADERS, findLot, getVal, getValMulti, isBlank, normalizeHeader, parseBehavior, parseIdentity, plain,
 } from '../utils/portfolioSheet.js';
 import { UPDATABLE_COLUMNS } from './columnUpdate.service.js';
 import { normalizedWorkbook } from './importNormalize.service.js';
 import { ID_TAKEN } from './importBuyerFix.service.js';
 import { bogotaDay } from './statementSummary.service.js';
 import { paidAfterSpread } from './importOverpayment.service.js';
+import { cleanDocumentNumber, documentTypeName, documentTypeOf, isPlaceholderId } from '../utils/identityDocument.js';
 
 /**
  * What changed in a project's spreadsheet since its last import, unit by unit (import wizard, step C,
@@ -54,7 +55,8 @@ const capital = (value) => (value ? value.charAt(0).toUpperCase() + value.slice(
 const PLACEHOLDER_NAME = /^CLIENTE_(REF|CEDULA)_/;
 // The cédula the importer looks a buyer up by: the one of the row, or the one it makes up for a row without it
 const importerIdOf = ({ writtenId, unit, row }) => writtenId || `SIN_CEDULA_${unit.reference || unit.nomenclature || row}`;
-const realId = (idNumber) => (idNumber && !String(idNumber).startsWith('SIN_CEDULA') ? String(idNumber) : null);
+// Both sides are read clean: a photo or a buyer from before the types may have the number as it was written
+const realId = (idNumber) => (idNumber && !isPlaceholderId(idNumber) ? cleanDocumentNumber(idNumber) : null);
 
 // ---------------------------------------------------------------- the columns that are compared
 
@@ -76,6 +78,7 @@ const KINDS = {
  * A column of the comparison. `read` gives its value in a row of the file; `current`, in Operix;
  * `same(fileValue, operixValue)` compares them; `write(value, ctx)` gives the update of its target
  * (client, contract or lot) and is null when the column cannot be changed alone (the payment plan).
+ * `silent(row)` tells a row that says nothing of the column, whatever `read` gives: it is not compared.
  * `imported(row)` is what the importer saved when it differs from the cell, and `derived` marks a
  * column Operix fills by itself when the cell is empty. `key` is the field of the catalog
  * (data/portfolioFields.js) when it has one.
@@ -147,6 +150,13 @@ export const SYNC_COLUMNS = [
   },
   column({ key: 'email', label: 'Correo', group: 'buyer', target: 'client', path: 'email', kind: 'email', headers: ['CORREO ELECTRONICO', 'Correo electrónico'] }),
   column({ key: 'address', label: 'Dirección', group: 'buyer', target: 'client', path: 'address', headers: ['DIRECCION', 'Dirección'] }),
+  column({
+    key: 'documentType', label: 'Tipo de documento', group: 'buyer', target: 'client', path: 'documentType', headers: DOCUMENT_TYPE_HEADERS,
+    read: (row) => buyerDocumentOf(row).documentType,
+    silent: (row) => !buyerDocumentOf(row).written,
+    current: ({ client }) => (client ? documentTypeOf(client) : null),
+    show: (value) => documentTypeName({ documentType: value }),
+  }),
   column({ key: 'idPlace', label: 'Lugar de expedición', group: 'buyer', target: 'client', path: 'expeditionPlace', headers: ['Lugar de expedición', 'LUGAR DE EXPEDICIÓN'] }),
   column({
     key: 'behavior', label: 'Comportamiento', group: 'buyer', target: 'client', path: 'behavior', headers: ['COMPORTAMIENTO CLIENTE', 'Comportamiento Cliente'],
@@ -248,7 +258,7 @@ export const readSyncRow = (row, propertyType, rowNum) => {
   const unit = parseIdentity(row, propertyType, rowNum);
   if (!unit) return null;
   const state = parseSaleState(row);
-  const writtenId = text(getValMulti(row, 'CEDULA'));
+  const { idNumber: writtenId = null, documentType } = buyerDocumentOf(row);
   const cedula = realId(writtenId);
   const paid = paymentsOf(row);
   // As the importer: a sale is a unit with a state of sale and a buyer's cédula or payments
@@ -256,7 +266,7 @@ export const readSyncRow = (row, propertyType, rowNum) => {
   // Only a signed sale has quotas: the payments of any other row are left out by the importer
   const signed = sale && String(state.contractStatus).toUpperCase() === 'FIRMADO';
   return {
-    raw: row, row: rowNum, key: unit.unitKey || unit.lotKey, unit, label: unit.nomenclature, state, writtenId, cedula, buyerName: buyerNameOf(row), sale, signed, payments: signed ? paid : new Map(),
+    raw: row, row: rowNum, key: unit.unitKey || unit.lotKey, unit, label: unit.nomenclature, state, writtenId, cedula, documentType: cedula ? documentType : null, buyerName: buyerNameOf(row), sale, signed, payments: signed ? paid : new Map(),
   };
 };
 
@@ -294,7 +304,7 @@ export const loadOperix = async ({ tenantId, companyId, propertyType }) => {
     Contract.find({ tenantId, companyId })
       .select('lot client status contractDate negotiation appendix totalValue initialQuotasCount installmentsCount installmentValue paymentDay startDate bonus bonusValue recaudadoSiigo2024 recaudadoSiigo2025 '
         + 'commercial juridicalRequirement observations importedAt legalStatus pazYSalvo planHistory.kind lotTransfers.date')
-      .populate('client', 'name idNumber phone phones email address expeditionPlace behavior')
+      .populate('client', 'name documentType idNumber phone phones email address expeditionPlace behavior')
       .lean(),
   ]);
   const inForce = contracts.filter((c) => c.status !== CONTRACT_TERMINATED);
@@ -372,7 +382,7 @@ export const diffUnit = (next, base, { lot, sales = [], ended, twin }) => {
   const out = { key: next.key, unit: next.label, row: next.row, changes, ahead, tags, apply: null, protect: null };
   const add = (change) => { changes.push(change); if (change.group) tags.add(change.group); return change; };
   const manual = (id, label, note, extra = {}) => add({ id, label, status: 'manual', before: '', after: '', operix: '', note, whole: true, ...extra });
-  const matrixChanged = (col) => !base || !sameValue(col, col.read(next.raw), col.read(base.raw));
+  const matrixChanged = (col) => !col.silent?.(next.raw) && (!base || !sameValue(col, col.read(next.raw), col.read(base.raw)));
   const rowChanged = () => !base || base.sale !== next.sale || base.cedula !== next.cedula || SYNC_COLUMNS.some(matrixChanged) || paymentsChanged(next, base);
 
   if (!lot) {
@@ -395,7 +405,7 @@ export const diffUnit = (next, base, { lot, sales = [], ended, twin }) => {
   const ctx = { lot, contract: sale?.contract, client: sale?.client, quotas: sale?.quotas };
   // The importer finds the sale of a row by its buyer: with another cédula (or none where Operix has one) it would
   // create a second buyer and a second contract on the unit, so that row never goes through it
-  let rowFindsSale = !sale || importerIdOf(next) === String(sale.client?.idNumber || '');
+  let rowFindsSale = !sale || importerIdOf(next) === cleanDocumentNumber(sale.client?.idNumber);
   out.ids = { lot: lot._id, contract: sale?.contract._id, client: sale?.client?._id };
 
   /** How the unit is applied, once every change is known */
@@ -420,6 +430,7 @@ export const diffUnit = (next, base, { lot, sales = [], ended, twin }) => {
 
   /** One column, three ways. Returns the change it adds, if any. */
   const compare = (col) => {
+    if (col.silent?.(next.raw)) return null;
     const r = col.read(next.raw);
     const o = col.current(ctx);
     const show = (value) => (empty(value) ? '' : col.show(value));
@@ -617,7 +628,7 @@ export const diffImport = async ({ tenantId, companyId, propertyType, normalized
   rows.forEach((next) => {
     const lot = findLot(operix.lotIndex, next.unit);
     (lot ? operix.salesOf.get(String(lot._id)) || [] : []).forEach(({ client }) => {
-      const twin = twinOf.get(String(client?.idNumber || ''));
+      const twin = twinOf.get(cleanDocumentNumber(client?.idNumber));
       if (twin && next.cedula && next.cedula !== twin.idNumber) twin.leaves = true;
     });
   });

@@ -14,6 +14,7 @@ import { quotaPaidAmount, quotaPendingAmount } from '../services/statementSummar
 import {
   collectionLedger, collectedBetween, collectedByBank, portfolioFigures, dueBetween, unpaidOfDueBetween, pesos,
 } from '../services/collections.service.js';
+import { documentTypeOf } from '../utils/identityDocument.js';
 
 /**
  * The period of a report in Bogotá days (both ends included), as the inclusive bounds the queries
@@ -366,13 +367,14 @@ export const getAdvancedReports = async (req, res, next) => {
     const delinquentClients = [];
     for (const item of overdue.byContract.slice(0, 10)) {
       const contract = await Contract.findById(item.contract)
-        .populate({ path: 'client', select: 'name idNumber phone email' })
+        .populate({ path: 'client', select: 'name documentType idNumber phone email' })
         .populate({ path: 'lot', select: 'lotNumber stage manzana nomenclatura propertyType tower floor' });
 
       if (contract && contract.client) {
         delinquentClients.push({
           clientId: contract.client._id,
           clientName: contract.client.name,
+          documentType: documentTypeOf(contract.client),
           clientDocument: contract.client.idNumber,
           lotNumber: contract.lot ? contract.lot.lotNumber : 'N/A',
           lotStage: contract.lot ? contract.lot.stage : 'N/A',
@@ -408,13 +410,14 @@ export const getAdvancedReports = async (req, res, next) => {
     for (const item of behaviorContractsAggregate) {
       if (item.paidQuotasCount === 0) continue; // Skip contracts with no payments
       const contract = await Contract.findById(item._id)
-        .populate({ path: 'client', select: 'name idNumber phone email' })
+        .populate({ path: 'client', select: 'name documentType idNumber phone email' })
         .populate({ path: 'lot', select: 'lotNumber stage propertyType tower floor' });
 
       if (contract && contract.client) {
         bestClients.push({
           clientId: contract.client._id,
           clientName: contract.client.name,
+          documentType: documentTypeOf(contract.client),
           clientDocument: contract.client.idNumber,
           lotNumber: contract.lot ? contract.lot.lotNumber : 'N/A',
           lotStage: contract.lot ? contract.lot.stage : 'N/A',
@@ -454,12 +457,12 @@ export const getLotsReport = async (req, res, next) => {
 
     const lots = await Lot.find({ tenantId, companyId, isDeleted: { $ne: true } })
       .populate('sellerId', { path: 'accountId', select: 'fullName' })
-      .populate('reservationBy', 'name idNumber')
+      .populate('reservationBy', 'name documentType idNumber')
       .sort({ stage: 1, manzana: 1, lotNumber: 1 });
 
     // The sale in force of each lot (a terminated contract is history, not the lot's buyer)
     const contracts = await Contract.find({ tenantId, companyId, status: NOT_TERMINATED })
-      .populate('client', 'name idNumber phone')
+      .populate('client', 'name documentType idNumber phone')
       .populate('lot', 'nomenclature stage manzana lotNumber status')
       .populate({ path: 'sellerId', select: 'accountId', populate: { path: 'accountId', select: 'fullName' } });
 

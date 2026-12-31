@@ -26,7 +26,7 @@ const CONFIRM = 'Si está mal, corrígelo en tu archivo. Si está bien, no lo ca
  */
 export const IN_THE_FILE = {
   no_phone: { columns: ['phone1'], what: 'El comprador no tiene un celular válido: no recibe avisos.', todo: 'Escribe su celular de 10 dígitos.' },
-  no_id: { columns: ['buyerId'], what: 'El comprador entró sin cédula: no recibe avisos.', todo: 'Escribe su cédula, solo números.' },
+  no_id: { columns: ['buyerId'], what: 'El comprador entró sin cédula: no recibe avisos.', todo: 'Escribe el número de su documento, sin puntos.' },
   no_value: { columns: ['totalValue'], detail: true, what: 'El contrato entró sin valor.', todo: 'Escribe el valor total del contrato.' },
   no_start_date: { columns: ['startDate'], detail: true, what: 'Operix no sabe desde cuándo se cobran las cuotas.', todo: 'Escribe la fecha de la primera cuota, como día/mes/año.' },
   zero_quota: { columns: ['quotaValue', 'quotaCount'], detail: true, what: 'Hay cuotas que quedaron en $ 0.', todo: 'Escribe el valor de la cuota y revisa el número de cuotas.' },
@@ -43,6 +43,7 @@ export const IN_THE_FILE = {
   same_payment: { columns: [], detail: true, what: 'El mismo pago está en varios lotes del comprador.', todo: `Deja el pago solo en la fila que corresponde. ${CONFIRM}` },
   price_gap: { columns: ['totalValue', 'listPrice'], detail: true, what: 'El valor del contrato es muy distinto del precio de lista.', todo: CONFIRM },
   no_advisor: { columns: ['advisorName', 'advisorId'], what: 'La venta no tiene un asesor del equipo. No detiene los avisos.', todo: 'Escribe el asesor y su cédula en tu archivo y súbelo en Importar datos › Actualizar columnas.' },
+  document_type: { columns: ['documentType', 'buyerId'], what: 'Está como cédula de ciudadanía y tiene 9 números. No detiene los avisos.', todo: 'Escribe el tipo en la columna TIPO DE DOCUMENTO (Pasaporte, NIT…) o corrige el número.' },
   no_email: { columns: ['email'], what: 'El comprador no tiene correo. No detiene los avisos.', todo: 'Escribe su correo, si lo tienes.' },
   [ISSUE_KINDS.AVAILABLE_WITH_PAYMENTS]: { columns: ['unitState'], detail: true, what: 'El lote está disponible y tiene pagos: no se registraron.', todo: 'Si se vendió, escribe el estado Vendido con los datos del comprador y del contrato. Si no, borra los pagos de la fila.' },
   [ISSUE_KINDS.RESERVED_WITH_PAYMENTS]: { columns: ['unitState'], detail: true, what: 'El lote está apartado y tiene pagos: no se registraron.', todo: 'Si ya se firmó, escribe el estado Vendido con los datos del contrato. Si no, borra los pagos de la fila.' },

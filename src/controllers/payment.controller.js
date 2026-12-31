@@ -26,6 +26,7 @@ import { escapeRegex } from '../utils/regex.js';
 import { formatStageName, withStageName } from '../utils/propertyIdentifier.js';
 import { assertContractOpen, assertQuotaOpen } from '../services/contractTermination.service.js';
 import { errorForLog, stackForLog } from '../utils/logPrivacy.js';
+import { documentTypeOf } from '../utils/identityDocument.js';
 
 const SELLER_ROLES = ['vendedor', 'ejecutivo_comercial', 'agent'];
 
@@ -129,7 +130,7 @@ export const getPayments = async (req, res, next) => {
           select: 'lotNumber stage nomenclature area manzana',
         },
       })
-      .populate('clientId', 'name idNumber phone')
+      .populate('clientId', 'name documentType idNumber phone')
       .populate('quotas.quotaId', 'number type receiptUrl receiptNumber value')
       .sort(sortObj)
       .skip(skip)
@@ -162,6 +163,7 @@ export const getPayments = async (req, res, next) => {
         contract: {
           client: {
             fullName: qObj.clientId?.name || 'Sin nombre',
+            documentType: qObj.clientId ? documentTypeOf(qObj.clientId) : null,
             cedula: qObj.clientId?.idNumber || '',
             phone: qObj.clientId?.phone || '',
           },
@@ -828,12 +830,12 @@ export const exportSiigoExcel = async (req, res, next) => {
       .populate({
         path: 'contractId',
         populate: [
-          { path: 'client', select: 'name idNumber' },
+          { path: 'client', select: 'name documentType idNumber' },
           { path: 'lot', select: 'lotNumber stage manzana propertyType tower floor' },
           { path: 'companyId', select: 'name' }
         ]
       })
-      .populate('clientId', 'name idNumber')
+      .populate('clientId', 'name documentType idNumber')
       .populate('quotas.quotaId')
       .sort({ fechaPago: 1 });
 

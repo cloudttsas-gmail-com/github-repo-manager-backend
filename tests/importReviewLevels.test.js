@@ -541,7 +541,7 @@ describe('Review of imported data by levels', () => {
       expect([error.fileBuyer, noBuyer.fileBuyer]).toEqual(['Darío Peña', undefined]);
       const fix = (issue, body, token) => api('post', project, `/issues/${issue.id}/fix`, token).send(body);
 
-      expect((await fix(noBuyer, { ...SALE, idNumber: '' })).body.message).toBe('Escribe el nombre y la cédula del comprador');
+      expect((await fix(noBuyer, { ...SALE, idNumber: '' })).body.message).toBe('Escribe el nombre y el documento del comprador');
       expect((await fix(noBuyer, { ...SALE, startDate: '' })).body.message).toBe('Escribe el inicio de las cuotas');
       // A cédula of another person of the project
       const other = await Client.findOne({ companyId: project._id }).lean();

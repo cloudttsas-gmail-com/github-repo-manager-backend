@@ -11,11 +11,12 @@ import { logAudit } from '../utils/auditLogger.js';
 import { normalizePropertyType } from '../utils/propertyIdentifier.js';
 import { normalizeDocumentNumber } from '../utils/teamProfile.js';
 import {
-  buildLotIndex, findLot, getVal, getValMulti, isBlank, parseBehavior, parseIdentity, parsePazYSalvo, plain, portfolioSheetName, yesNo,
+  buyerDocumentOf, buildLotIndex, findLot, getVal, getValMulti, isBlank, parseBehavior, parseIdentity, parsePazYSalvo, plain, portfolioSheetName, yesNo,
 } from '../utils/portfolioSheet.js';
 import { bogotaDay } from './statementSummary.service.js';
 import { SELLER_COMMISSION_FAILED, syncCommissionSeller } from './commission.service.js';
 import { stackForLog } from '../utils/logPrivacy.js';
+import { cleanDocumentNumber } from '../utils/identityDocument.js';
 
 /**
  * «Actualizar columnas»: upload again a portfolio file that was already imported (plantilla de
@@ -260,7 +261,7 @@ export const planColumnUpdate = async ({ buffer, tenantId, companyId, columns, c
       return;
     }
     const lot = findLot(lotIndex, unit);
-    const cedula = text(getValMulti(row, 'CEDULA'));
+    const cedula = buyerDocumentOf(row).idNumber;
     const hasBuyer = Boolean(cedula || text(getValMulti(row, 'CLIENTE', 'NOMBRE')));
     const miss = (reason) => {
       summary.unmatchedRows++;
@@ -273,10 +274,10 @@ export const planColumnUpdate = async ({ buffer, tenantId, companyId, columns, c
       summary.rowsWithoutSale++;
       return undefined;
     }
-    const contract = inForce.length === 1 ? inForce[0] : inForce.find((c) => cedula && c.client?.idNumber === cedula);
+    const contract = inForce.length === 1 ? inForce[0] : inForce.find((c) => cedula && cleanDocumentNumber(c.client?.idNumber) === cedula);
     if (!contract) return miss('El lote tiene varios contratos vigentes y la cédula del comprador no coincide con ninguno');
     // A row of another buyer (the lot was sold again) never changes the contract in force
-    if (cedula && contract.client?.idNumber && contract.client.idNumber !== cedula && !contract.client.idNumber.startsWith('SIN_CEDULA')) {
+    if (cedula && contract.client?.idNumber && cleanDocumentNumber(contract.client.idNumber) !== cedula && !contract.client.idNumber.startsWith('SIN_CEDULA')) {
       return miss('La cédula del comprador no coincide con la del contrato vigente');
     }
     const seen = rowOfContract.get(String(contract._id));

@@ -9,6 +9,7 @@ import { parseBusinessDate } from '../utils/dates.js';
 import { bogotaDay, lotLabel } from './statementSummary.service.js';
 import { clauseBase, differs, loadCompanyClauses, roundPeso, transferFeeProposal } from './contractClauses.service.js';
 import { isTerminable } from './contractTermination.service.js';
+import { documentTypeOf } from '../utils/identityDocument.js';
 
 /**
  * «Cambio de lote / traslado» (contract clause, Marbella 10ª): a contract in force moves to another
@@ -235,7 +236,7 @@ export const lotTransferHistory = async ({ lotId, tenantId, user = {} }) => {
   const match = { tenantId, 'lotTransfers.fromLot': lotId };
   if (['vendedor', 'ejecutivo_comercial', 'agent'].includes(user.role)) match.sellerId = user.userId;
   const contracts = await Contract.find(match)
-    .populate('client', 'name idNumber')
+    .populate('client', 'name documentType idNumber')
     .select('client lot status lotTransfers')
     .lean();
   return contracts.flatMap((c) => (c.lotTransfers || [])
@@ -245,6 +246,7 @@ export const lotTransferHistory = async ({ lotId, tenantId, user = {} }) => {
       transferId: String(t._id),
       clientId: c.client?._id ? String(c.client._id) : null,
       clientName: c.client?.name || '',
+      clientDocumentType: c.client ? documentTypeOf(c.client) : null,
       clientIdNumber: c.client?.idNumber || '',
       date: t.date,
       toLotId: String(t.toLot),

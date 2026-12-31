@@ -17,6 +17,7 @@ import { parsePositiveAmount } from '../utils/math.js';
 import { errorForLog } from '../utils/logPrivacy.js';
 import { isSamePhone } from '../utils/sharedAccount.js';
 import { clientOfValidationLink, closeValidationLink } from '../utils/validationLink.js';
+import { documentLabel, documentSpellings, documentTypeOf } from '../utils/identityDocument.js';
 
 /**
  * Generate a dynamic PDF receipt for a paid quota (Public endpoint)
@@ -139,7 +140,7 @@ export const getReceiptPDF = async (req, res, next) => {
           lateInterestPaid: attempt.lateInterestPaid || 0,
           date: attempt.fechaPago || attempt.createdAt,
           clientName: firstQuota.contract.client.name,
-          clientId: firstQuota.contract.client.idNumber,
+          clientId: documentLabel(firstQuota.contract.client),
           clientPhone: firstQuota.contract.client.phone || '',
           clientAddress: firstQuota.contract.client.address || '',
           clientCity: firstQuota.contract.client.expeditionPlace || '',
@@ -187,7 +188,7 @@ export const getReceiptPDF = async (req, res, next) => {
       amount: quota.amountPaid || quota.value,
       date: quota.paymentDate || quota.updatedAt,
       clientName: quota.contract.client.name,
-      clientId: quota.contract.client.idNumber,
+      clientId: documentLabel(quota.contract.client),
       clientPhone: quota.contract.client.phone || '',
       clientAddress: quota.contract.client.address || '',
       clientCity: quota.contract.client.expeditionPlace || '',
@@ -244,7 +245,7 @@ export const getClientInfo = async (req, res, next) => {
     }
 
     const client = await Client.findOne({
-      idNumber: String(idNumber),
+      idNumber: { $in: documentSpellings(idNumber) },
       companyId: company._id,
     }).select('email phone');
 
@@ -461,7 +462,7 @@ export const sendOTPCodePublic = async (req, res, next) => {
     const purpose = req.body.purpose === 'statement' ? 'statement' : 'payment';
 
     if (!idNumber || !type) {
-      return next(new AppError('Cédula y tipo de envío (email/phone) son requeridos', 400));
+      return next(new AppError('El documento y el tipo de envío (email/phone) son requeridos', 400));
     }
 
     const company = await Company.findOne({ slug: companySlug });
@@ -469,7 +470,7 @@ export const sendOTPCodePublic = async (req, res, next) => {
       return next(new AppError('Proyecto no encontrado', 404));
     }
 
-    const client = await Client.findOne({ idNumber, companyId: company._id });
+    const client = await Client.findOne({ idNumber: { $in: documentSpellings(idNumber) }, companyId: company._id });
     if (!client) {
       return next(new AppError('Cliente no encontrado en este proyecto', 404));
     }
@@ -586,6 +587,7 @@ export const verifyOTPCodePublic = async (req, res, next) => {
         otpToken: token, // This will be sent back during reportPayment
         client: {
           name: client.name,
+          documentType: documentTypeOf(client),
           idNumber: client.idNumber,
           phone: client.phone,
           email: client.email,
@@ -618,6 +620,7 @@ export const getClientByValidationToken = async (req, res, next) => {
       success: true,
       data: {
         name: client.name,
+        documentType: documentTypeOf(client),
         idNumber: client.idNumber,
         email: client.email || '',
         phone: client.phone || '',

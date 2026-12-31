@@ -68,7 +68,7 @@ router.get('/', companyMiddleware, checkPermission(PERMISSIONS.CARTERA_FOLLOWUP)
 
     const query = CollectionAction.find(filter)
       .sort(promise || dueToday ? { 'promise.dueDate': promise === 'incumplida' || promise === 'cumplida' ? -1 : 1, createdAt: -1 } : { createdAt: -1 })
-      .populate('clientId', 'name idNumber phone')
+      .populate('clientId', 'name documentType idNumber phone')
       .lean();
 
     let rows;
